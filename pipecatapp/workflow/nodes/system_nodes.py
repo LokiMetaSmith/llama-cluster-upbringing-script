@@ -378,3 +378,44 @@ class ComfyUIBridgeNode(Node):
             # Fallback for offline environments
             self.set_output(context, "image_url", f"/static/assets/generated_placeholder.png")
             self.set_output(context, "status", f"ComfyUI offline fallback ({str(e)})")
+
+
+@registry.register
+class ConsulServiceDiscoveryNode(Node):
+    """A node that discovers available services from a Consul agent."""
+    async def execute(self, context: WorkflowContext):
+        consul_http_addr = None
+        try:
+            consul_http_addr = self.get_input(context, "consul_http_addr")
+        except ValueError:
+            pass
+        if not consul_http_addr:
+            consul_http_addr = context.global_inputs.get("consul_http_addr") or os.getenv("CONSUL_HTTP_ADDR")
+        if not consul_http_addr:
+            raise ValueError("Consul HTTP address not provided in global inputs.")
+
+        token = os.getenv("CONSUL_HTTP_TOKEN")
+        headers = {"X-Consul-Token": token} if token else {}
+        service_names = set()
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.get(f"{consul_http_addr.rstrip('/')}/v1/catalog/services", headers=headers, timeout=5.0)
+                response.raise_for_status()
+                services = response.json()
+
+            for name, service_info in services.items():
+                if name.startswith("rpc-"):
+                    service_names.add(name.replace("rpc-", ""))
+                elif name.startswith("llamacpp-rpc-"):
+                    service_names.add(name.replace("llamacpp-rpc-", ""))
+
+                tags = service_info if isinstance(service_info, list) else service_info.get("Tags", []) if isinstance(service_info, dict) else []
+                if "expert" in tags:
+                    for tag in tags:
+                        if tag not in ["expert", "llm"]:
+                            service_names.add(tag)
+                            break
+        except Exception as e:
+            print(f"Could not connect to Consul for expert discovery: {e}")
+
+        self.set_output(context, "available_services", sorted(list(service_names)))
