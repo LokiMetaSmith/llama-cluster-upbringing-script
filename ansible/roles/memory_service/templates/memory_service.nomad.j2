@@ -48,7 +48,6 @@ job "memory-service" {
       config {
         image = "memory_service:local"
         force_pull = false
-        ports = ["http"]
       }
 
       volume_mount {

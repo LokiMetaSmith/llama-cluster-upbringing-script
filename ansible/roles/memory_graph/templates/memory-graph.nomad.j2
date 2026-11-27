@@ -41,7 +41,6 @@ job "memory-graph" {
       config {
         image = "{{ memory_graph_image }}"
         force_pull = false
-        ports = ["http"]
       }
 
       volume_mount {

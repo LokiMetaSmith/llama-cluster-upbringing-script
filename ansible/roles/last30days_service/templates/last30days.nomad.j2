@@ -35,7 +35,6 @@ job "last30days-service" {
       config {
         image = "last30days-service:local"
         force_pull = false
-        ports = ["http"]
       }
 
       env {

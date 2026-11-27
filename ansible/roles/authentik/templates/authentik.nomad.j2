@@ -40,7 +40,6 @@ update {
 
       config {
         image = "redis:7.2-alpine"
-        ports = ["redis"]
       }
 
       service {
@@ -100,7 +99,6 @@ update {
 
       config {
         image = "postgres:15-alpine"
-        ports = ["postgres"]
       }
 
       service {
@@ -155,7 +153,6 @@ EOH
       config {
         image        = "ghcr.io/goauthentik/server:2024.2.2"
         args         = ["server"]
-        ports        = ["http", "https"]
       }
 
       template {

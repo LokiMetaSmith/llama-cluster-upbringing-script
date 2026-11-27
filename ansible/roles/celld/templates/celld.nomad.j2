@@ -28,7 +28,6 @@ job "celld" {
           "--listen", "0.0.0.0:{{ celld_port | default(8080) }}",
           "--advertise", "${attr.unique.network.ip-address}:{{ celld_port | default(8080) }}"
         ]
-        ports = ["http"]
       }
 
       env {

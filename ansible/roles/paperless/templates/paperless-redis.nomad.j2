@@ -45,7 +45,6 @@ job "paperless-redis" {
 
       config {
         image = "redis:7.2-alpine"
-        ports = ["redis"]
         mounts = [
           {
             type     = "bind"

@@ -40,7 +40,6 @@ job "{{ app_name | default('nextcloud') }}" {
 
       config {
         image = "lscr.io/linuxserver/nextcloud:latest"
-        ports = ["http"]
       }
 
       volume_mount {

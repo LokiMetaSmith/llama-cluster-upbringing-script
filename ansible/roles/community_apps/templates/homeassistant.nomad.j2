@@ -40,7 +40,6 @@ job "{{ app_name | default('homeassistant') }}" {
 
       config {
         image = "ghcr.io/home-assistant/home-assistant:stable"
-        ports = ["http"]
       }
 
       volume_mount {

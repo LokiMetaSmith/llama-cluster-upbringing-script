@@ -19,7 +19,6 @@ job "minikeyvalue" {
         image = "minikeyvalue:latest"
         command = "python3"
         args = ["/app/start_master.py"]
-        ports = ["http"]
       }
 
       env {
@@ -64,7 +63,6 @@ job "minikeyvalue" {
         image = "minikeyvalue:latest"
         command = "/app/volume"
         args = ["/data/volume"]
-        ports = ["http"]
       }
 
       env {

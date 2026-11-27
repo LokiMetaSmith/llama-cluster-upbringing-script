@@ -15,7 +15,6 @@ job "statsping" {
 
       config {
         image = "statping/statping:latest"
-        ports = ["http"]
         mounts = [
           {
             type     = "bind"

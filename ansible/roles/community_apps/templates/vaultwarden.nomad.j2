@@ -40,7 +40,6 @@ job "{{ app_name | default('vaultwarden') }}" {
 
       config {
         image = "vaultwarden/server:latest"
-        ports = ["http"]
       }
 
       volume_mount {

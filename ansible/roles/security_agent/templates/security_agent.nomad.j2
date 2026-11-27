@@ -39,7 +39,6 @@ job "security-agent" {
 
       config {
         image = "local/security-agent:latest"
-        ports = ["tcp"]
       }
 
       volume_mount {

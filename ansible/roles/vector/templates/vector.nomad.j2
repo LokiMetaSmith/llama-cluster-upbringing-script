@@ -30,7 +30,6 @@ job "vector" {
 
       config {
         image = "vectordotdev/vector:0.38.0-alpine"
-        ports = ["api", "metrics"]
         args  = ["--config", "local/vector.yaml"]
 
         # We need to mount the host's log directories so Vector can tail them

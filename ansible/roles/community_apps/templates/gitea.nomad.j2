@@ -43,7 +43,6 @@ job "{{ app_name | default('gitea') }}" {
 
       config {
         image = "gitea/gitea:latest"
-        ports = ["http", "ssh"]
       }
 
       volume_mount {

@@ -45,7 +45,6 @@ job "paperless-db" {
 
       config {
         image = "postgres:16.0-alpine"
-        ports = ["db"]
         mounts = [
           {
             type     = "bind"

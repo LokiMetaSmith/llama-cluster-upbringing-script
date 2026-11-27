@@ -20,7 +20,6 @@ job "forgejo" {
 
       config {
         image = "codeberg.org/forgejo/forgejo:9-rootless"
-        ports = ["http", "ssh"]
 
         mounts = [
           {

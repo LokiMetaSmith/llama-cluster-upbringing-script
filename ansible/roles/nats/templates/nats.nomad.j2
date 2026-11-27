@@ -34,7 +34,6 @@ job "nats" {
 
       config {
         image = "nats:2.12.2-alpine3.22"
-        ports = ["client", "monitor"]
         args  = ["-m", "8222"]
       }
 

@@ -92,7 +92,6 @@ job "{{ app_name | default('pihole') }}" {
 
       config {
         image = "{{ container_image | default('pihole/pihole:latest') }}"
-        ports = ["dns_tcp", "dns_udp", "web"]
       }
 
       volume_mount {

@@ -23,7 +23,6 @@ job "openworkers-infra" {
 
       config {
         image = "ghcr.io/openworkers/postgate:v0.1.2"
-        ports = ["http"]
       }
 
       template {
@@ -78,7 +77,6 @@ EOH
 
       config {
         image = "ghcr.io/openworkers/openworkers-api:v1.1.7"
-        ports = ["http"]
       }
 
       template {
@@ -214,7 +212,6 @@ EOH
 
       config {
         image = "ghcr.io/openworkers/openworkers-dash:v1.1.13"
-        ports = ["http"]
       }
     }
   }

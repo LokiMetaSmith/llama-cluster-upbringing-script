@@ -9,7 +9,7 @@ node_tier: "mid"
 deploy_topology: "distributed"
 
 # Docker storage driver
-docker_storage_driver: "vfs"
+docker_storage_driver: "overlay2"
 
 expected_cluster_size: "{{ groups['worker_nodes'] | length if 'worker_nodes' in groups else 1 }}"
 

@@ -67,7 +67,6 @@ job "homebox" {
 
       config {
         image = "{{ homebox_image | default('ghcr.io/sysadminsmedia/homebox:latest') }}"
-        ports = ["http"]
       }
 
       env {

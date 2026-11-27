@@ -34,7 +34,6 @@ job "minio" {
       config {
         image = "minio/minio:latest"
         args  = ["server", "/data", "--console-address", ":{{ minio_console_port | default(9091) }}"]
-        ports = ["api", "console"]
       }
 
       env {

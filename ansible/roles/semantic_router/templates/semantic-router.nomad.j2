@@ -19,7 +19,6 @@ job "semantic-router" {
         image = "{{ semantic_router_image_name }}"
         force_pull = false # We build it locally
 
-        ports = ["http"]
 
         # Pass environment variables if needed for HuggingFace
         # env = {
