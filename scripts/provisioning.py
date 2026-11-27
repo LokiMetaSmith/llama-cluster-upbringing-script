@@ -205,15 +205,19 @@ def check_and_cleanup_disk_space():
     if free_mb < 20480:  # Less than 20 GB
         print(f"{Colors.WARNING}⚠️  Disk space is low ({free_mb} MB). Initiating safe cleanup...{Colors.ENDC}")
 
-        # 1. Docker Cleanup
+        # 1. Docker & Buildah Cleanup
         try:
             print("Pruning Docker system and build caches...")
             subprocess.run(["docker", "system", "prune", "-a", "--volumes", "--force"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(["docker", "builder", "prune", "-a", "--force"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if shutil.which("buildah"):
+                print("Pruning stale Buildah images...")
+                subprocess.run(["sudo", "-n", "buildah", "rmi", "-a", "-f"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
-            print_warning(f"Failed to prune Docker: {e}")
+            print_warning(f"Failed to prune Docker/Buildah: {e}")
 
         # 2. Cache & Temp Cleanup
         print("Cleaning temporary files and package caches...")
