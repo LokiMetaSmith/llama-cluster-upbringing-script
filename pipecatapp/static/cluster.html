@@ -743,8 +743,13 @@
 
                     let content = `<strong>${hovering.data.label || hovering.data.id}</strong>\n`;
                     content += `Type: ${hovering.data.type}\n`;
-                    if (hovering.data.cpu !== undefined) content += `CPU: ${(hovering.data.cpu * 100).toFixed(1)}%\n`;
-                    if (hovering.data.mem !== undefined) content += `Mem: ${(hovering.data.mem / (1024*1024)).toFixed(0)} MB\n`;
+                    const hasStats = (hovering.data.cpu && hovering.data.cpu > 0) || (hovering.data.mem && hovering.data.mem > 0);
+                    if (hasStats) {
+                        if (hovering.data.cpu !== undefined) content += `CPU: ${(hovering.data.cpu * 100).toFixed(1)}%\n`;
+                        if (hovering.data.mem !== undefined) content += `Mem: ${(hovering.data.mem / (1024*1024)).toFixed(0)} MB\n`;
+                    } else if (hovering.data.cpu !== undefined || hovering.data.mem !== undefined) {
+                        content += `Stats: N/A (external/container)\n`;
+                    }
                     if (hovering.data.status) content += `Status: ${hovering.data.status}\n`;
                     const resolvedUrl = resolveServiceUrl(hovering.data.url);
                     if (resolvedUrl) content += `\n<em>Double-click to open UI</em>`;

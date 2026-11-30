@@ -919,12 +919,12 @@ async def get_cluster_metrics(
                     svc_lower = svc_name.lower()
                     tokens = service_aliases.get(
                         svc_lower,
-                        (svc_lower, svc_lower.replace("-", "_"), svc_lower.split("-")[0]),
+                        (svc_lower, svc_lower.replace("-", "_")),
                     )
                     cpu_total = 0.0
                     mem_total = 0
                     for pcpu, rss_bytes, cmd in proc_rows:
-                        if any(tok and len(tok) >= 3 and tok in cmd for tok in tokens):
+                        if any(tok and len(tok) >= 5 and tok in cmd for tok in tokens):
                             cpu_total += pcpu
                             mem_total += rss_bytes
                     services.append(
