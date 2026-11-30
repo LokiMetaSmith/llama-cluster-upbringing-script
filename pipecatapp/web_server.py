@@ -844,60 +844,58 @@ async def get_cluster_metrics(
                     except (ValueError, IndexError):
                         continue
 
-            mem_data = {}
-            if mem_resp.status_code == 200:
-                data = mem_resp.json()
-                if data.get("status") == "success":
-                    results = data.get("data", {}).get("result", [])
-                    for res in results:
-                        task = res["metric"].get("task")
-                        try:
-                            val = float(res["value"][1])
-                            if task:
-                                mem_data[task] = val
-                        except (ValueError, IndexError):
-                            continue
+        mem_data = {}
+        if mem_resp.status_code == 200:
+            data = mem_resp.json()
+            if data.get("status") == "success":
+                results = data.get("data", {}).get("result", [])
+                for res in results:
+                    task = res["metric"].get("task")
+                    try:
+                        val = float(res["value"][1])
+                        if task:
+                            mem_data[task] = val
+                    except (ValueError, IndexError):
+                        continue
 
-            # Combine
-            all_tasks = set(cpu_data.keys()) | set(mem_data.keys())
-            for task in all_tasks:
-                services.append(
-                    {
-                        "id": task,
-                        "cpu": cpu_data.get(task, 0),
-                        "mem": mem_data.get(task, 0),
-                        "status": "running",
-                    }
-                )
-
-        # Fallback to Consul catalog services if Prometheus metrics are not available
-        if not services:
-            try:
-                consul_url = format_url(
-                    "http", os.getenv("CONSUL_HOST", os.getenv("CLUSTER_IP", "127.0.0.1")), 8500
-                )
-                consul_resp = await service_discovery_client.get(f"{consul_url}/v1/catalog/services")
-                if consul_resp.status_code == 200:
-                    catalog_services = consul_resp.json()
-                    for svc_name in catalog_services.keys():
-                        services.append(
-                            {
-                                "id": svc_name,
-                                "cpu": 0.1,
-                                "mem": 52428800,
-                                "status": "running",
-                            }
-                        )
-            except Exception as ex:
-                logging.warning(f"Consul catalog fallback for metrics failed: {ex}")
-
-        # Cache the result
-        if services:
-            await metrics_cache.set(services)
-
+        # Combine
+        all_tasks = set(cpu_data.keys()) | set(mem_data.keys())
+        for task in all_tasks:
+            services.append(
+                {
+                    "id": task,
+                    "cpu": cpu_data.get(task, 0),
+                    "mem": mem_data.get(task, 0),
+                    "status": "running",
+                }
+            )
     except Exception as e:
-        logging.error(f"Error fetching metrics: {e}")
-        pass
+        logging.debug(f"Prometheus metrics unavailable ({prom_url}), falling back to Consul: {e}")
+
+    # Fallback to Consul catalog services if Prometheus metrics are not available
+    if not services:
+        try:
+            consul_url = format_url(
+                "http", os.getenv("CONSUL_HOST", os.getenv("CLUSTER_IP", "127.0.0.1")), 8500
+            )
+            consul_resp = await service_discovery_client.get(f"{consul_url}/v1/catalog/services")
+            if consul_resp.status_code == 200:
+                catalog_services = consul_resp.json()
+                for svc_name in catalog_services.keys():
+                    services.append(
+                        {
+                            "id": svc_name,
+                            "cpu": 0.1,
+                            "mem": 52428800,
+                            "status": "running",
+                        }
+                    )
+        except Exception as ex:
+            logging.warning(f"Consul catalog fallback for metrics failed: {ex}")
+
+    # Cache the result
+    if services:
+        await metrics_cache.set(services)
 
     return JSONResponse(content=services)
 
