@@ -8,8 +8,10 @@ import glob
 import difflib
 try:
     from . import promote_agent
+    from .reward_utils import group_advantages
 except ImportError:
     import promote_agent
+    from reward_utils import group_advantages
 
 def load_archive_metadata():
     """Loads metadata for all agents in the archive.
@@ -195,6 +197,15 @@ def select_parent(archive, selection_method="weighted", tournament_size=3, novel
 
         best_agent = max(novelty_scores, key=lambda item: item[1])[0]
         return best_agent
+
+    # 7. Dr. GRPO Group-Centered Relative Advantage Selection
+    elif selection_method == "dr_grpo":
+        scores = [get_fitness_score(agent) for agent in archive]
+        advantages = group_advantages(scores, normalize=False)
+        positive_weights = [max(0.0, adv) for adv in advantages]
+        if sum(positive_weights) <= 0:
+            return random.choice(archive)
+        return random.choices(archive, weights=positive_weights, k=1)[0]
 
     # Default fallback
     return random.choice(archive)
