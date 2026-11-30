@@ -213,3 +213,29 @@ When these trigger phrases appear in prompt instructions or user requests, execu
 3. **Verification is non-negotiable:** Every task must terminate with concrete evidence (passing tests, clean build output, etc.) rather than "seems right".
 4. **Progressive disclosure:** Only load the skills and context relevant to the current phase of the task.
 5. **Scope discipline:** Touch only what you are asked to touch. Avoid refactoring adjacent systems or unrelated code without explicit instruction.
+
+---
+
+## 🏭 Agent Factory & Safe-Outputs Architecture (RFC & Scaffolding)
+
+Refer to [docs/AGENT_FACTORY_RFC.md](docs/AGENT_FACTORY_RFC.md) for the full design of privilege-separated agent execution, Forgejo issue-label state machines (`status/ready` + `stage/*`), ephemeral Git worktree isolation, and the knowledge persistence loop.
+
+### Key Scaffolding Files
+- `scripts/agent_worktree.sh` — Standalone CLI wrapper (`session-id`, `create`, `status`, `cleanup`) managing bare mirror clones, deterministic session IDs (`.agent_session.json`), and isolated per-issue worktrees.
+- `ansible/roles/lightweight_auth_proxy/files/safe_outputs_schema.json` — JSON Schema (Draft 2020-12) validating untrusted agent intent manifests (`create_issue`, `comment_issue`, `open_pull_request`, `add_label`, `promote_memory`) with hard caps (`max_issues <= 3`, `max_prs <= 1`) and branch protection (`agent/*` -> `main`).
+
+### Planned Ansible Variables
+| Variable | Default / Example | Purpose |
+| :--- | :--- | :--- |
+| `agent_factory_worktree_base_dir` | `/var/lib/agent-factory` | Base directory for bare mirror clones and ephemeral issue worktrees |
+| `agent_factory_max_daily_runs` | `10` | 24-hour rate cap for automated dispatcher runs |
+| `agent_factory_max_issues_per_run` | `3` | Maximum issues a single agent run may request via `safe-outputs` |
+| `agent_factory_max_prs_per_run` | `1` | Maximum pull requests a single agent run may request via `safe-outputs` |
+| `safe_outputs_proxy_port` | `8080` | Unprivileged-facing `lightweight_auth_proxy` listener port |
+| `safe_outputs_auth_port` | `9080` | HMAC-SHA256 challenge-response auth port for `lightweight_auth_proxy` |
+| `forgejo_http_port` | `3002` | Self-hosted Forgejo HTTP port (Consul service `forgejo-http`) |
+| `forgejo_webhook_secret_sops_path` | `secrets/forgejo_webhook.sops.yaml` | SOPS-encrypted Forgejo webhook HMAC secret path |
+
+### Planned Nomad Job Templates
+- `forgejo_dispatcher.nomad.j2` — Webhook listener & `stage/*` state machine dispatcher that verifies Forgejo HMAC signatures, enforces `agent_factory_max_daily_runs`, and dispatches parameterized agent runs.
+- `agent_runner.nomad.j2` — Parameterized Nomad batch job pairing an unprivileged `agent-worker` task (isolated worktree, no API tokens/SSH keys/`sudo`) with a privileged `safe-outputs` sidecar validating intents against `safe_outputs_schema.json`.
