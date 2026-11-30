@@ -872,9 +872,43 @@ async def get_cluster_metrics(
     except Exception as e:
         logging.debug(f"Prometheus metrics unavailable ({prom_url}), falling back to Consul: {e}")
 
-    # Fallback to Consul catalog services if Prometheus metrics are not available
+    # Fallback to Consul catalog services + live host process stats if Prometheus metrics are not available
     if not services:
         try:
+            proc_rows = []
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "ps",
+                    "-eo",
+                    "pcpu,rss,args",
+                    "--no-headers",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
+                for line in stdout.decode("utf-8", errors="ignore").splitlines():
+                    parts = line.strip().split(None, 2)
+                    if len(parts) == 3:
+                        try:
+                            proc_rows.append((float(parts[0]) / 100.0, int(parts[1]) * 1024, parts[2].lower()))
+                        except ValueError:
+                            continue
+            except Exception as ps_ex:
+                logging.debug(f"Process stats lookup failed: {ps_ex}")
+
+            service_aliases = {
+                "smol-agent-server": ("llama-server", "smol-agent"),
+                "pipecat-app": ("pipecatapp",),
+                "pipecat_app": ("pipecatapp",),
+                "moe-gateway": ("moe_gateway", "gateway.py"),
+                "archivist-api": ("archivist_service", "archivist"),
+                "opencode-api": ("opencode",),
+                "browser-runner": ("chromium", "chrome", "playwright"),
+                "nomad": ("nomad agent",),
+                "consul": ("consul agent",),
+                "docker": ("dockerd", "containerd"),
+            }
+
             consul_url = format_url(
                 "http", os.getenv("CONSUL_HOST", os.getenv("CLUSTER_IP", "127.0.0.1")), 8500
             )
@@ -882,11 +916,22 @@ async def get_cluster_metrics(
             if consul_resp.status_code == 200:
                 catalog_services = consul_resp.json()
                 for svc_name in catalog_services.keys():
+                    svc_lower = svc_name.lower()
+                    tokens = service_aliases.get(
+                        svc_lower,
+                        (svc_lower, svc_lower.replace("-", "_"), svc_lower.split("-")[0]),
+                    )
+                    cpu_total = 0.0
+                    mem_total = 0
+                    for pcpu, rss_bytes, cmd in proc_rows:
+                        if any(tok and len(tok) >= 3 and tok in cmd for tok in tokens):
+                            cpu_total += pcpu
+                            mem_total += rss_bytes
                     services.append(
                         {
                             "id": svc_name,
-                            "cpu": 0.1,
-                            "mem": 52428800,
+                            "cpu": round(cpu_total, 4),
+                            "mem": mem_total,
                             "status": "running",
                         }
                     )

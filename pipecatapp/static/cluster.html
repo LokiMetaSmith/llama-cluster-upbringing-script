@@ -175,6 +175,15 @@
 
     <div id="tooltip"></div>
 
+    <!-- Pan/Zoom Controls & Hint -->
+    <div id="nav-controls" style="position: fixed; bottom: 20px; right: 20px; z-index: 20; display: flex; align-items: center; gap: 6px; background: rgba(0, 0, 0, 0.78); border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; font-family: monospace; font-size: 11px; color: #c9d1d9; pointer-events: auto;">
+        <span style="color: #8b949e; margin-right: 6px;" title="Drag empty canvas to pan, scroll wheel to zoom, double-click a node to open its UI">Drag to pan • Scroll to zoom • Dbl-click node for UI</span>
+        <button id="zoom-out-btn" type="button" style="background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 4px; padding: 2px 7px; cursor: pointer;" title="Zoom out">-</button>
+        <span id="zoom-level" style="min-width: 38px; text-align: center; color: #58a6ff;">100%</span>
+        <button id="zoom-in-btn" type="button" style="background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 4px; padding: 2px 7px; cursor: pointer;" title="Zoom in">+</button>
+        <button id="zoom-reset-btn" type="button" style="background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 4px; padding: 2px 7px; cursor: pointer;" title="Reset pan and zoom">Reset</button>
+    </div>
+
     <!-- Palette UX Improvement: Accessible Progress Bar -->
     <div id="progress-container" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="progress-label">
         <div class="progress-bar-bg">
@@ -204,8 +213,32 @@
 
         // Interaction state
         let draggedParticle = null;
+        let isPanning = false;
+        let panStartX = 0;
+        let panStartY = 0;
+        let panX = 0;
+        let panY = 0;
+        let zoom = 1.0;
         let mouseX = 0;
         let mouseY = 0;
+
+        function screenToWorld(sx, sy) {
+            return { x: (sx - panX) / zoom, y: (sy - panY) / zoom };
+        }
+
+        function updateZoomLabel() {
+            const el = document.getElementById('zoom-level');
+            if (el) el.textContent = `${Math.round(zoom * 100)}%`;
+        }
+
+        function applyZoomAt(factor, centerX, centerY) {
+            const nextZoom = Math.min(3.0, Math.max(0.3, zoom * factor));
+            const ratio = nextZoom / zoom;
+            panX = centerX - (centerX - panX) * ratio;
+            panY = centerY - (centerY - panY) * ratio;
+            zoom = nextZoom;
+            updateZoomLabel();
+        }
 
         // Colors based on file type/role
         const COLORS = {
@@ -616,11 +649,36 @@
             return particles.find(p => p.data.id === id);
         }
 
+        function resolveServiceUrl(rawUrl) {
+            if (!rawUrl || rawUrl === '#') return null;
+            try {
+                const parsed = rawUrl.startsWith('http')
+                    ? new URL(rawUrl)
+                    : new URL(rawUrl, window.location.origin);
+                const host = parsed.hostname;
+                const browserHost = window.location.hostname;
+                const isInternalOrMesh =
+                    host === 'localhost' ||
+                    host === '127.0.0.1' ||
+                    host === '0.0.0.0' ||
+                    host.startsWith('100.64.') ||
+                    host.startsWith('10.0.0.');
+                if (isInternalOrMesh && browserHost && !browserHost.startsWith('100.64.')) {
+                    parsed.hostname = browserHost;
+                }
+                return parsed.toString();
+            } catch (err) {
+                return rawUrl;
+            }
+        }
+
         // --- INTERACTION HANDLERS ---
         canvas.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
             const rect = canvas.getBoundingClientRect();
-            mouseX = e.clientX - rect.left;
-            mouseY = e.clientY - rect.top;
+            const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+            mouseX = world.x;
+            mouseY = world.y;
 
             // Find clicked particle (iterate reverse to click top-most)
             for (let i = particles.length - 1; i >= 0; i--) {
@@ -637,15 +695,29 @@
                             else if (conn.to === p.data.id) emitSignal(conn.from, p.data.id, p.color, 1);
                         });
                     }
-                    break;
+                    return;
                 }
             }
+
+            isPanning = true;
+            panStartX = e.clientX - panX;
+            panStartY = e.clientY - panY;
+            canvas.style.cursor = 'grabbing';
         });
 
         canvas.addEventListener('mousemove', (e) => {
+            if (isPanning) {
+                panX = e.clientX - panStartX;
+                panY = e.clientY - panStartY;
+                tooltip.style.display = 'none';
+                canvas.style.cursor = 'grabbing';
+                return;
+            }
+
             const rect = canvas.getBoundingClientRect();
-            mouseX = e.clientX - rect.left;
-            mouseY = e.clientY - rect.top;
+            const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+            mouseX = world.x;
+            mouseY = world.y;
 
             // Change cursor on hover
             let hovering = null;
@@ -663,7 +735,7 @@
                 canvas.style.cursor = 'grabbing';
                 tooltip.style.display = 'none';
             } else {
-                canvas.style.cursor = hovering ? 'pointer' : 'default';
+                canvas.style.cursor = hovering ? 'pointer' : 'grab';
                 if (hovering) {
                     tooltip.style.display = 'block';
                     tooltip.style.left = (e.clientX + 15) + 'px';
@@ -674,7 +746,8 @@
                     if (hovering.data.cpu !== undefined) content += `CPU: ${(hovering.data.cpu * 100).toFixed(1)}%\n`;
                     if (hovering.data.mem !== undefined) content += `Mem: ${(hovering.data.mem / (1024*1024)).toFixed(0)} MB\n`;
                     if (hovering.data.status) content += `Status: ${hovering.data.status}\n`;
-                    if (hovering.data.url) content += `\n<em>Double-click to open UI</em>`;
+                    const resolvedUrl = resolveServiceUrl(hovering.data.url);
+                    if (resolvedUrl) content += `\n<em>Double-click to open UI</em>`;
 
                     tooltip.innerHTML = content;
                 } else {
@@ -685,37 +758,49 @@
 
         canvas.addEventListener('dblclick', (e) => {
             const rect = canvas.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
+            const world = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
 
-            for (const p of particles) {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
                 if (!p.visible) continue;
-                const dx = x - p.x;
-                const dy = y - p.y;
-                if (dx*dx + dy*dy < (p.radius + 5) * (p.radius + 5)) {
-                    if (p.data.url && p.data.url !== '#') {
-                        // Construct absolute URL if relative or handle different ports
-                        let url = p.data.url;
-                        if (!url.startsWith('http')) {
-                            // Assume it matches current host
-                            const proto = window.location.protocol;
-                            const host = window.location.hostname;
-                            // If url is just a port or path, logic needed.
-                            // But API returns full http://ip:port usually.
-                        }
-                        // Replace localhost/127.0.0.1 with window.location.hostname to support remote viewing
-                        url = url.replace('localhost', window.location.hostname).replace('127.0.0.1', window.location.hostname);
-
-                        window.open(url, '_blank');
+                const dx = world.x - p.x;
+                const dy = world.y - p.y;
+                if (dx*dx + dy*dy < (p.radius + 10) * (p.radius + 10)) {
+                    const url = resolveServiceUrl(p.data.url);
+                    if (url) {
+                        window.open(url, '_blank', 'noopener,noreferrer');
                     }
                     break;
                 }
             }
         });
 
+        canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const cx = e.clientX - rect.left;
+            const cy = e.clientY - rect.top;
+            const factor = e.deltaY < 0 ? 1.12 : 0.89;
+            applyZoomAt(factor, cx, cy);
+        }, { passive: false });
+
+        document.getElementById('zoom-in-btn')?.addEventListener('click', () => {
+            applyZoomAt(1.2, width / 2, height / 2);
+        });
+        document.getElementById('zoom-out-btn')?.addEventListener('click', () => {
+            applyZoomAt(0.83, width / 2, height / 2);
+        });
+        document.getElementById('zoom-reset-btn')?.addEventListener('click', () => {
+            panX = 0;
+            panY = 0;
+            zoom = 1.0;
+            updateZoomLabel();
+        });
+
         window.addEventListener('mouseup', () => {
             draggedParticle = null;
-            canvas.style.cursor = 'default';
+            isPanning = false;
+            canvas.style.cursor = 'grab';
         });
 
         // Timeline events
@@ -998,6 +1083,10 @@
             const currentEvent = scriptTimeline.find(e => e.t === time);
             if (currentEvent) currentEvent.fn();
 
+            ctx.save();
+            ctx.translate(panX, panY);
+            ctx.scale(zoom, zoom);
+
             // Draw Bootstrap Beam (Phase 3 only)
             if (phase === 3) {
                 const bs = getParticle('bootstrap');
@@ -1024,6 +1113,8 @@
             if (fullMesh) drawConnectionsAndSignals();
 
             particles.forEach(p => p.draw());
+
+            ctx.restore();
 
             time++;
             requestAnimationFrame(animate);
