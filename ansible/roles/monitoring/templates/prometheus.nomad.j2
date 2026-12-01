@@ -27,7 +27,8 @@ job "prometheus" {
       driver = "containerd-driver"
 
       config {
-        image = "prom/prometheus:v{{ prometheus_version }}"
+        image        = "prom/prometheus:v{{ prometheus_version }}"
+        host_network = true
         args = [
           "--config.file=/local/prometheus.yml",
           "--storage.tsdb.path=/prometheus",
