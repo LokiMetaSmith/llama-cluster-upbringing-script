@@ -95,14 +95,18 @@
             margin-right: 8px;
         }
 
-        #main-content { flex-grow: 1; position: relative; display: flex; flex-direction: column; }
+        #main-content { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
         #toolbar {
-            height: 40px;
+            min-height: 44px;
+            flex-shrink: 0;
             background-color: #252526;
             border-bottom: 1px solid #333;
             display: flex;
             align-items: center;
-            padding: 0 10px;
+            padding: 4px 10px;
+            overflow-x: auto;
+            white-space: nowrap;
+            z-index: 10;
         }
         #toolbar button {
             background: #0e639c;
@@ -131,7 +135,28 @@
             font-size: 13px;
         }
 
-        #editor-canvas { width: 100%; height: 100%; background-color: #1e1e1e; }
+        #canvas-wrap { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+        #editor-canvas { width: 100%; height: 100%; display: block; background-color: #1e1e1e; }
+        #live-inspector {
+            flex-shrink: 0;
+            background: #161b22;
+            border-top: 1px solid #30363d;
+            color: #c9d1d9;
+            font-family: monospace;
+            font-size: 12px;
+            padding: 8px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            max-height: 130px;
+            overflow-y: auto;
+        }
+        .inspector-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .badge-idle { background: #30363d; color: #8b949e; padding: 2px 6px; border-radius: 3px; font-weight: bold; }
+        .badge-run { background: #f59e0b; color: #111827; padding: 2px 6px; border-radius: 3px; font-weight: bold; }
+        .node-chip { background: #21262d; border: 1px solid #30363d; padding: 1px 6px; border-radius: 3px; font-size: 11px; }
+        .node-chip.done { border-color: #28a745; color: #3fb950; }
+        .node-chip.running { border-color: #f59e0b; color: #f59e0b; font-weight: bold; }
     </style>
 </head>
 <body>
@@ -176,7 +201,20 @@
 
                 <span id="status-text" role="status" aria-live="polite">Ready</span>
             </div>
-            <canvas id="editor-canvas"></canvas>
+            <div id="canvas-wrap">
+                <canvas id="editor-canvas"></canvas>
+            </div>
+            <div id="live-inspector" aria-live="polite">
+                <div class="inspector-row">
+                    <span id="insp-badge" class="badge-idle">IDLE</span>
+                    <span id="insp-active">Active node: none</span>
+                    <span id="insp-poll" style="margin-left: auto; color: #8b949e;">Poll: --</span>
+                </div>
+                <div class="inspector-row">
+                    <span id="insp-detail" style="color: #79c0ff; word-break: break-all;">Waiting for live workflow data...</span>
+                </div>
+                <div class="inspector-row" id="insp-chips"></div>
+            </div>
         </div>
     </div>
 
@@ -373,6 +411,59 @@
             let pollingInterval = null;
             const liveBtn = document.getElementById('live-btn');
 
+            function updateLiveInspector(state, runId) {
+                const badge = document.getElementById('insp-badge');
+                const activeEl = document.getElementById('insp-active');
+                const detailEl = document.getElementById('insp-detail');
+                const pollEl = document.getElementById('insp-poll');
+                const chipsEl = document.getElementById('insp-chips');
+                if (!badge || !activeEl || !detailEl || !pollEl || !chipsEl) return;
+
+                pollEl.textContent = `Poll: ${new Date().toLocaleTimeString()}`;
+
+                if (!state) {
+                    badge.className = 'badge-idle';
+                    badge.textContent = 'IDLE';
+                    activeEl.textContent = 'Active node: none';
+                    detailEl.textContent = 'No active workflow running.';
+                    chipsEl.innerHTML = '';
+                    return;
+                }
+
+                badge.className = 'badge-run';
+                badge.textContent = 'RUNNING';
+                const currentNode = state.current_node;
+                const elapsed = state.current_node_elapsed_s;
+                activeEl.textContent = currentNode
+                    ? `Active node: ${currentNode} (${elapsed !== undefined ? elapsed + 's' : '...'}) — Run ${String(runId).slice(0, 10)}`
+                    : `Run ${String(runId).slice(0, 10)} (transitioning...)`;
+
+                const outputs = state.node_outputs || {};
+                const toolCall = outputs.ToolParser && outputs.ToolParser.tool_call_data;
+                const userText = (outputs.Input && outputs.Input.user_text) || (state.global_inputs && state.global_inputs.user_text);
+                if (toolCall && typeof toolCall === 'object') {
+                    detailEl.textContent = `Tool call: ${toolCall.name || 'unknown'} | args: ${JSON.stringify(toolCall.arguments || toolCall)}`;
+                } else if (userText) {
+                    detailEl.textContent = `Query: ${String(userText).slice(0, 220)}`;
+                } else {
+                    detailEl.textContent = `Completed nodes: ${Object.keys(outputs).join(', ') || 'none'}`;
+                }
+
+                chipsEl.innerHTML = '';
+                Object.keys(outputs).forEach(nodeId => {
+                    const chip = document.createElement('span');
+                    chip.className = nodeId === currentNode ? 'node-chip running' : 'node-chip done';
+                    chip.textContent = nodeId === currentNode ? `${nodeId} ⏳` : `${nodeId} ✓`;
+                    chipsEl.appendChild(chip);
+                });
+                if (currentNode && !outputs[currentNode]) {
+                    const chip = document.createElement('span');
+                    chip.className = 'node-chip running';
+                    chip.textContent = `${currentNode} ⏳ (${elapsed !== undefined ? elapsed + 's' : '...'})`;
+                    chipsEl.appendChild(chip);
+                }
+            }
+
             function startPolling() {
                 liveBtn.textContent = "Stop Live View";
                 liveBtn.style.backgroundColor = "#28a745";
@@ -389,8 +480,10 @@
                         const runIds = Object.keys(data);
                         if (runIds.length > 0) {
                             WorkflowEditor.updateLiveStatus(data[runIds[0]]);
+                            updateLiveInspector(data[runIds[0]], runIds[0]);
                             document.getElementById('status-text').textContent = "Running: " + runIds[0];
                         } else {
+                            updateLiveInspector(null, null);
                             document.getElementById('status-text').textContent = "No active workflows";
                         }
                     } catch (e) { console.error(e); }

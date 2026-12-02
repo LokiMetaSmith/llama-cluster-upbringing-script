@@ -244,7 +244,23 @@ class WorkflowRunner:
         """Returns a serializable dictionary of the current workflow context."""
         # Use shared helper
         context = getattr(self, 'context', None)
-        return _safe_context_to_dict(context, sanitize=sanitize)
+        data = _safe_context_to_dict(context, sanitize=sanitize)
+        current_node = getattr(self, "current_node_id", None)
+        started_at = getattr(self, "current_node_started_at", None)
+        if current_node:
+            data["current_node"] = current_node
+            data["current_node_elapsed_s"] = round(max(0.0, time.time() - started_at), 1) if started_at else 0.0
+        return data
+
+    async def _execute_node_tracked(self, node_id: str, node: Any) -> None:
+        """Execute a node while recording active-node timing for live UI inspection."""
+        self.current_node_id = node_id
+        self.current_node_started_at = time.time()
+        try:
+            await node.execute(self.context)
+        finally:
+            self.current_node_id = None
+            self.current_node_started_at = None
 
     def _interpolate_variables(self, value: Any, global_inputs: Dict[str, Any], var_pattern=None) -> Any:
         """Recursively search for and interpolate {{ $vars.KEY }} variables in strings."""
@@ -344,7 +360,7 @@ class WorkflowRunner:
                 else:
                     for node_id in execution_order:
                         node = self.nodes[node_id]
-                        await node.execute(self.context)
+                        await self._execute_node_tracked(node_id, node)
 
                 return self.context.final_output or {}
             finally:
@@ -400,7 +416,7 @@ class WorkflowRunner:
 
                 # If this node crashes during execution we just let the error bubble up, keeping outputs clean.
                 try:
-                    await node.execute(self.context)
+                    await self._execute_node_tracked(node_id, node)
                 except ValueError as e:
                     pass
 

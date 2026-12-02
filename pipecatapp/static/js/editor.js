@@ -374,9 +374,33 @@ const WorkflowEditor = {
             };
 
 
-            // Override onDrawForeground to render image
+            // Override onDrawForeground to render status badge and image
             GenericNode.prototype.onDrawForeground = function(ctx) {
                 if (this.flags.collapsed) return;
+
+                if (this._execStatus === 'running') {
+                    const label = this._execElapsed !== undefined ? `RUN ${this._execElapsed}s` : 'RUNNING';
+                    ctx.save();
+                    ctx.font = 'bold 11px monospace';
+                    const padX = 6;
+                    const textW = ctx.measureText(label).width;
+                    const boxW = textW + padX * 2;
+                    const boxX = this.size[0] - boxW - 6;
+                    const boxY = -22;
+                    ctx.fillStyle = '#f59e0b';
+                    ctx.fillRect(boxX, boxY, boxW, 16);
+                    ctx.fillStyle = '#111827';
+                    ctx.fillText(label, boxX + padX, boxY + 12);
+                    ctx.restore();
+                } else if (this._execStatus === 'failed') {
+                    ctx.save();
+                    ctx.font = 'bold 10px monospace';
+                    ctx.fillStyle = '#dc3545';
+                    ctx.fillRect(this.size[0] - 36, -21, 30, 14);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillText('ERR', this.size[0] - 31, -10);
+                    ctx.restore();
+                }
 
                 if (this.image) {
                     // Draw image scaled to fit node width, maintaining aspect ratio
@@ -400,13 +424,29 @@ const WorkflowEditor = {
             };
 
             // Allow setting status for visualization
-            GenericNode.prototype.setExecutionStatus = function(status, outputData) {
-                if (status === 'executed') {
+            GenericNode.prototype.setExecutionStatus = function(status, outputData, meta) {
+                this._execStatus = status === 'default' ? null : status;
+                this._execElapsed = meta && meta.elapsed !== undefined ? meta.elapsed : undefined;
+
+                if (status === 'running') {
+                    this.boxcolor = "#f59e0b"; // Amber
+                    if (this.outputWidget) {
+                        const sec = this._execElapsed !== undefined ? `${this._execElapsed}s` : '...';
+                        this.outputWidget.value = `RUNNING (${sec})`;
+                    }
+                } else if (status === 'executed') {
                     this.boxcolor = "#28a745"; // Green
                 } else if (status === 'failed') {
                     this.boxcolor = "#dc3545"; // Red
                 } else {
                     this.boxcolor = "#666"; // Default
+                    if (this.outputWidget && String(this.outputWidget.value || '').startsWith('RUNNING')) {
+                        this.outputWidget.value = "";
+                    }
+                }
+
+                if (this.size && this.size[0] < 260) {
+                    this.size[0] = 260;
                 }
 
                 if (outputData) {
@@ -985,6 +1025,8 @@ const WorkflowEditor = {
         if (!runData || !runData.final_state) return;
         const context = runData.final_state;
         const nodeOutputs = context.node_outputs || {};
+        const currentNodeId = context.current_node || null;
+        const elapsed = context.current_node_elapsed_s;
 
         // Reset all nodes first
         this.graph._nodes.forEach(n => n.setExecutionStatus('default'));
@@ -992,7 +1034,9 @@ const WorkflowEditor = {
         // Loop through all nodes in the graph
         this.graph._nodes.forEach(node => {
             const nodeId = node.title; // Using title as ID per import logic
-            if (nodeOutputs[nodeId]) {
+            if (currentNodeId && nodeId === currentNodeId) {
+                node.setExecutionStatus('running', nodeOutputs[nodeId], { elapsed });
+            } else if (nodeOutputs[nodeId]) {
                 node.setExecutionStatus('executed', nodeOutputs[nodeId]);
             }
         });
