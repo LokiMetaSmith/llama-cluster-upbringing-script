@@ -26,7 +26,7 @@ job "opengist" {
             type     = "bind"
             source   = "/opt/opengist/data"
             target   = "/opengist"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }

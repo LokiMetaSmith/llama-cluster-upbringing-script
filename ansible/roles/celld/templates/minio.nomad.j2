@@ -97,7 +97,7 @@ job "minio" {
       }
 
       config {
-        image = "minio/mc:latest"
+        image = "cgr.dev/chainguard/minio-client:latest"
         command = "/bin/sh"
         args = ["-c", "sleep 10 && mc alias set myminio http://${NOMAD_ADDR_api} ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} && mc mb --ignore-existing myminio/${CELLD_BUCKET}"]
       }

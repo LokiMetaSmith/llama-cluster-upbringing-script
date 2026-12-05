@@ -31,7 +31,8 @@ job "alertmanager" {
           "--config.file=/local/alertmanager.yml",
           "--storage.path=/alertmanager",
           "--web.external-url=http://{{ cluster_ip }}:{{ alertmanager_port }}/alertmanager",
-          "--web.route-prefix=/alertmanager"
+          "--web.route-prefix=/alertmanager",
+          "--cluster.listen-address="
         ]
       }
 

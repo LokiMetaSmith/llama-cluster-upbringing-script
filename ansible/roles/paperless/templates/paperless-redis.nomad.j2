@@ -50,7 +50,7 @@ job "paperless-redis" {
             type     = "bind"
             source   = "/opt/paperless/redis"
             target   = "/data"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }

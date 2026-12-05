@@ -50,7 +50,7 @@ job "paperless-db" {
             type     = "bind"
             source   = "/opt/paperless/postgres"
             target   = "/var/lib/postgresql/data"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }
