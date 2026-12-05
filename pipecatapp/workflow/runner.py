@@ -297,6 +297,11 @@ class WorkflowRunner:
         try:
             original_def = self.workflow_definition
             self.workflow_definition = self._interpolate_variables(copy.deepcopy(self.workflow_definition), global_inputs)
+            if isinstance(self.workflow_definition.get("nodes"), list):
+                self.workflow_definition["nodes"] = [
+                    n for n in self.workflow_definition["nodes"]
+                    if n.get("type") not in ("scope", "group")
+                ]
 
             try:
                 self._instantiate_nodes()
