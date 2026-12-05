@@ -120,27 +120,35 @@ document.addEventListener('DOMContentLoaded', async function () {
         lastExecutedNodeIdsSignature = ""; // Reset optimization cache
         cy.elements().remove(); // Clear existing graph
 
-        // Add nodes
-        workflow.nodes.forEach(node => {
+        // Add executable nodes (skip visual-only scope/group containers)
+        const validNodes = (workflow.nodes || []).filter(n => n.type !== 'scope' && n.type !== 'group');
+        validNodes.forEach(node => {
             cy.add({
                 group: 'nodes',
                 data: { id: node.id }
             });
         });
 
-        // Add edges
-        workflow.nodes.forEach(node => {
+        // Add edges (deduplicated by unique source/target/slot id)
+        const addUniqueEdge = (source, target, suffix) => {
+            const edgeId = `${source}->${target}:${suffix}`;
+            if (cy.getElementById(source).length && cy.getElementById(target).length && !cy.getElementById(edgeId).length) {
+                cy.add({
+                    group: 'edges',
+                    data: { id: edgeId, source, target }
+                });
+            }
+        };
+
+        validNodes.forEach(node => {
             if (node.inputs) {
-                node.inputs.forEach(input => {
+                node.inputs.forEach((input, idx) => {
                     if (input.connection) {
-                        cy.add({
-                            group: 'edges',
-                            data: {
-                                id: `${input.connection.from_node}->${node.id}`,
-                                source: input.connection.from_node,
-                                target: node.id
-                            }
-                        });
+                        addUniqueEdge(
+                            input.connection.from_node,
+                            node.id,
+                            `${input.connection.from_output || idx}->${input.name || idx}`
+                        );
                     }
                      // Handle nested inputs
                     if (input.value && typeof input.value === 'object') {
@@ -150,14 +158,11 @@ document.addEventListener('DOMContentLoaded', async function () {
                                     const value = obj[key];
                                     if (value && typeof value === 'object') {
                                         if (value.connection) {
-                                            cy.add({
-                                                group: 'edges',
-                                                data: {
-                                                    id: `${value.connection.from_node}->${targetNodeId}`,
-                                                    source: value.connection.from_node,
-                                                    target: targetNodeId
-                                                }
-                                            });
+                                            addUniqueEdge(
+                                                value.connection.from_node,
+                                                targetNodeId,
+                                                `${value.connection.from_output || key}->${key}`
+                                            );
                                         }
                                         findConnections(value, targetNodeId);
                                     }

@@ -53,9 +53,9 @@ job "smol-agent-server" {
           "-m", "{{ nomad_models_dir }}/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
           "--host", "0.0.0.0",
           "--port", "${NOMAD_PORT_http}",
-          "-c", "4096",
+          "-c", "16384",
           "--alias", "LFM2.5-1.2B",
-          "-np", "4",
+          "-np", "2",
           "--cont-batching"
         ]
       }
