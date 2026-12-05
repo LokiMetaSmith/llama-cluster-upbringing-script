@@ -112,13 +112,9 @@ job "e2a" {
       }
 
       env {
-        PORT         = "8080"
-        SMTP_PORT    = "25"
-        DATABASE_URL = "postgres://e2a@${NOMAD_ADDR_postgres}/e2a?sslmode=disable"
-        PGHOST       = "${NOMAD_IP_postgres}"
-        PGPORT       = "${NOMAD_PORT_postgres}"
-        PGUSER       = "e2a"
-        PGDATABASE   = "e2a"
+        PORT             = "8080"
+        SMTP_PORT        = "25"
+        E2A_DATABASE_URL = "postgres://e2a@${NOMAD_ADDR_postgres}/e2a?sslmode=disable"
         # Additional required env vars for e2a can be configured here
       }
 
