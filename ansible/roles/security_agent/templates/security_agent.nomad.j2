@@ -8,7 +8,7 @@ job "security-agent" {
     # Pin to the controller node where the image was built
     constraint {
       attribute = "${attr.unique.hostname}"
-      value     = "{{ inventory_hostname }}"
+      value     = "{{ lookup('pipe', 'hostname') }}"
     }
 
     network {
@@ -35,10 +35,11 @@ job "security-agent" {
     }
 
     task "security-agent" {
-      driver = "containerd-driver"
+      driver = "docker"
 
       config {
-        image = "local/security-agent:latest"
+        image      = "local/security-agent:latest"
+        force_pull = false
       }
 
       volume_mount {

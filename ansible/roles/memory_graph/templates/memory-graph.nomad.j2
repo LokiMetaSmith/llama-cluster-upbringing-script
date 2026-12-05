@@ -37,9 +37,9 @@ job "memory-graph" {
     {% include 'load_image_task.nomad.j2' %}
 
     task "server" {
-      driver = "containerd-driver"
+      driver = "docker"
       config {
-        image = "{{ memory_graph_image }}"
+        image      = "{{ memory_graph_image }}"
         force_pull = false
       }
 

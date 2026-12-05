@@ -26,13 +26,13 @@ job "forgejo" {
             type     = "bind"
             source   = "/opt/forgejo/data"
             target   = "/var/lib/gitea"
-            readonly = false
+            options  = ["rbind", "rw"]
           },
           {
             type     = "bind"
             source   = "/opt/forgejo/config"
             target   = "/etc/gitea"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }

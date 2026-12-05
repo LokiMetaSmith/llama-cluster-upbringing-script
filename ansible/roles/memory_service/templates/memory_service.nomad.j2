@@ -43,10 +43,10 @@ job "memory-service" {
     {% include 'load_image_task.nomad.j2' %}
 
     task "api" {
-      driver = "containerd-driver"
+      driver = "docker"
 
       config {
-        image = "memory_service:local"
+        image      = "memory_service:local"
         force_pull = false
       }
 
