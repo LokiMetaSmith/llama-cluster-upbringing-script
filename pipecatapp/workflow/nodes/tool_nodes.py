@@ -49,17 +49,25 @@ class SystemPromptNode(Node):
             except FileNotFoundError:
                 base_prompt = "You are a helpful AI assistant."
 
-        tools_prompt = "You have access to the following tools:\\n"
+        tools_prompt = "You have access to the following tools:\n"
         tool_count = 0
         for tool_name, tool in tools.items():
             if tool_name == "vision":
-                tools_prompt += '- {"tool": "vision.get_observation"}: Get a real-time description of what is visible in the webcam.\\n'
+                tools_prompt += '- {"tool": "vision.get_observation", "args": {}}: Get a real-time description of what is visible in the webcam.\n'
                 tool_count += 1
             else:
                 for method_name, method in inspect.getmembers(tool, predicate=inspect.ismethod):
                     if not method_name.startswith('_'):
                         doc = ((method.__doc__ or "").strip().split("\n")[0]).strip()[:60]
-                        tools_prompt += f'- {{"tool": "{tool_name}.{method_name}", "args": {{...}}}}: {doc}\\n'
+                        sig = inspect.signature(method)
+                        arg_schema = {}
+                        for p_name, p in sig.parameters.items():
+                            if p_name == "self" or p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                                continue
+                            ann = p.annotation.__name__ if p.annotation is not inspect.Parameter.empty and hasattr(p.annotation, "__name__") else "str"
+                            arg_schema[p_name] = f"<{ann}>"
+                        example_json = json.dumps({"tool": f"{tool_name}.{method_name}", "args": arg_schema})
+                        tools_prompt += f'- {example_json}: {doc}\n'
                         tool_count += 1
                         if tool_count >= 15:
                             break
@@ -68,9 +76,9 @@ class SystemPromptNode(Node):
 
         # Dynamically add available expert services to the prompt
         for service_name in available_services:
-            tools_prompt += f'- {{"tool": "route_to_expert", "args": {{"expert": "{service_name}", "query": "<user_query>"}}}}: Use this for queries related to {service_name}.\\n'
+            tools_prompt += f'- {{"tool": "route_to_expert", "args": {{"expert": "{service_name}", "query": "<user_query>"}}}}: Use this for queries related to {service_name}.\n'
 
-        full_prompt = f"{base_prompt}\\n\\n{tools_prompt}\\n\\nIf the query doesn't fit a specific expert or tool, handle it yourself. Otherwise, respond with a JSON object with the 'tool' and 'args' keys."
+        full_prompt = f"{base_prompt}\n\n{tools_prompt}\n\nIf the query doesn't fit a specific expert or tool, handle it yourself. Otherwise, respond with a JSON object with the 'tool' and 'args' keys."
         self.set_output(context, "system_prompt", full_prompt)
 
 @registry.register
@@ -147,30 +155,6 @@ class ToolExecutorNode(Node):
 
         tool_string = tool_call_data.get("tool", "")
         args = tool_call_data.get("args", {})
-        if args is None:
-            args = {}
-        elif isinstance(args, str):
-            stripped = args.strip()
-            if not stripped:
-                args = {}
-            else:
-                try:
-                    args = json.loads(stripped)
-                except json.JSONDecodeError:
-                    error_result = (
-                        "Tool argument validation failed: `args` must be a JSON object, "
-                        "not an unparseable string. Please verify the required tool parameters."
-                    )
-                    self.set_output(context, "tool_result", error_result)
-                    return
-
-        if not isinstance(args, dict):
-            error_result = (
-                f"Tool argument validation failed: Expected a JSON object for `args`, "
-                f"got {type(args).__name__}. Please verify the required tool parameters."
-            )
-            self.set_output(context, "tool_result", error_result)
-            return
 
         if "." in tool_string:
             tool_name, method_name = tool_string.split(".", 1)
@@ -218,6 +202,32 @@ class ToolExecutorNode(Node):
             annotation = param.annotation if param.annotation is not inspect.Parameter.empty else str
             default = param.default if param.default is not inspect.Parameter.empty else ...
             fields[param_name] = (annotation, default)
+
+        expected_params = list(fields.keys())
+        if args is None:
+            args = {}
+        elif isinstance(args, str):
+            stripped = args.strip()
+            if not stripped:
+                args = {}
+            else:
+                try:
+                    args = json.loads(stripped)
+                except json.JSONDecodeError:
+                    error_result = (
+                        f"Tool argument validation failed: `args` must be a JSON object with keys {expected_params}, "
+                        "not an unparseable string."
+                    )
+                    self.set_output(context, "tool_result", error_result)
+                    return
+
+        if not isinstance(args, dict):
+            error_result = (
+                f"Tool argument validation failed: Expected a JSON object with keys {expected_params} for `{tool_string}`, "
+                f"got {type(args).__name__}."
+            )
+            self.set_output(context, "tool_result", error_result)
+            return
 
         try:
             DynamicModel = create_model("DynamicModel", **fields) # type: ignore # type: ignore
