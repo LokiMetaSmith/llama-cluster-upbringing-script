@@ -147,6 +147,30 @@ class ToolExecutorNode(Node):
 
         tool_string = tool_call_data.get("tool", "")
         args = tool_call_data.get("args", {})
+        if args is None:
+            args = {}
+        elif isinstance(args, str):
+            stripped = args.strip()
+            if not stripped:
+                args = {}
+            else:
+                try:
+                    args = json.loads(stripped)
+                except json.JSONDecodeError:
+                    error_result = (
+                        "Tool argument validation failed: `args` must be a JSON object, "
+                        "not an unparseable string. Please verify the required tool parameters."
+                    )
+                    self.set_output(context, "tool_result", error_result)
+                    return
+
+        if not isinstance(args, dict):
+            error_result = (
+                f"Tool argument validation failed: Expected a JSON object for `args`, "
+                f"got {type(args).__name__}. Please verify the required tool parameters."
+            )
+            self.set_output(context, "tool_result", error_result)
+            return
 
         if "." in tool_string:
             tool_name, method_name = tool_string.split(".", 1)

@@ -101,3 +101,48 @@ def test_agent_factory_safe_create():
     
     res = _safe_create("broken_tool", broken_factory)
     assert res is None
+
+@pytest.mark.asyncio
+async def test_tool_executor_handles_string_args():
+    """Verify ToolExecutorNode parses JSON-string args and rejects non-dict args cleanly."""
+    sandbox_tool = FrugalSandboxTool()
+
+    # 1. Valid JSON object string
+    node_config = {
+        "id": "test_executor_str_json",
+        "type": "ToolExecutorNode",
+        "inputs": [
+            {
+                "name": "tool_call_data",
+                "value": {
+                    "tool": "frugal_sandbox.run",
+                    "args": '{"task_query": "Calculate 5+5", "proposed_code": "print(5 + 5)"}'
+                }
+            }
+        ]
+    }
+    context = WorkflowContext({"nodes": [node_config]})
+    context.global_inputs["tools_dict"] = {"frugal_sandbox": sandbox_tool}
+    await ToolExecutorNode(node_config).execute(context)
+    result = context.node_outputs.get("test_executor_str_json", {}).get("tool_result")
+    assert "10" in str(result)
+
+    # 2. Unparseable plain string
+    node_config_bad = {
+        "id": "test_executor_str_bad",
+        "type": "ToolExecutorNode",
+        "inputs": [
+            {
+                "name": "tool_call_data",
+                "value": {
+                    "tool": "frugal_sandbox.run",
+                    "args": "not json"
+                }
+            }
+        ]
+    }
+    context_bad = WorkflowContext({"nodes": [node_config_bad]})
+    context_bad.global_inputs["tools_dict"] = {"frugal_sandbox": sandbox_tool}
+    await ToolExecutorNode(node_config_bad).execute(context_bad)
+    result_bad = context_bad.node_outputs.get("test_executor_str_bad", {}).get("tool_result")
+    assert "Tool argument validation failed" in str(result_bad)
