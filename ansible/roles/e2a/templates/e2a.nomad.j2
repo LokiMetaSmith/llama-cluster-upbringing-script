@@ -78,7 +78,7 @@ job "e2a" {
             type     = "bind"
             source   = "{{ nomad_volumes_dir }}/e2a/data"
             target   = "/data"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }

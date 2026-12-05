@@ -14,13 +14,13 @@ job "beszel-hub" {
 
       config {
         image        = "henrygd/beszel"
-        network_mode = "host"
+        host_network = true
         mounts = [
           {
             type     = "bind"
             source   = "{{ nomad_volumes_dir }}/beszel"
             target   = "/beszel_data"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }

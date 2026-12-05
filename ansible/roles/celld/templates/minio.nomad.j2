@@ -32,7 +32,7 @@ job "minio" {
       driver = "containerd-driver"
 
       config {
-        image = "minio/minio:latest"
+        image = "cgr.dev/chainguard/minio:latest"
         args  = ["server", "/data", "--console-address", ":{{ minio_console_port | default(9091) }}"]
       }
 

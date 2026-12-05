@@ -20,7 +20,7 @@ job "statsping" {
             type     = "bind"
             source   = "{{ nomad_volumes_dir }}/statsping"
             target   = "/app"
-            readonly = false
+            options  = ["rbind", "rw"]
           }
         ]
       }
