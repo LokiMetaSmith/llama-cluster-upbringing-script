@@ -20,6 +20,7 @@ job "e2a" {
     }
 
     network {
+      mode = "bridge"
       port "http" {
         to = 8080
       }
@@ -114,7 +115,7 @@ job "e2a" {
       env {
         PORT             = "8080"
         SMTP_PORT        = "25"
-        E2A_DATABASE_URL = "postgres://e2a@${NOMAD_ADDR_postgres}/e2a?sslmode=disable"
+        E2A_DATABASE_URL = "postgres://e2a@127.0.0.1:5433/e2a?sslmode=disable"
         # Additional required env vars for e2a can be configured here
       }
 
