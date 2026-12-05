@@ -784,8 +784,43 @@ document.addEventListener("DOMContentLoaded", function() {
             renderEffect(data.text, data.effect);
         } else if (type === "approval_request") {
             renderApprovalPrompt(data);
+        } else if (type === "audio") {
+            handleAudioMessage(data);
         } else {
             logToTerminal(escapeHtml(JSON.stringify(msg)));
+        }
+    }
+
+    function handleAudioMessage(base64Data) {
+        if (!base64Data || typeof base64Data !== "string") return;
+        try {
+            const binary = atob(base64Data);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            const blob = new Blob([bytes], { type: "audio/wav" });
+            const url = URL.createObjectURL(blob);
+
+            const wrapper = document.createElement("div");
+            wrapper.className = "agent-message";
+            const label = document.createElement("span");
+            label.innerHTML = "<strong>Agent Audio:</strong> ";
+            const audioEl = document.createElement("audio");
+            audioEl.controls = true;
+            audioEl.src = url;
+            audioEl.style.verticalAlign = "middle";
+            audioEl.style.height = "28px";
+            wrapper.appendChild(label);
+            wrapper.appendChild(audioEl);
+            terminal.appendChild(wrapper);
+            terminal.scrollTop = terminal.scrollHeight;
+
+            audioEl.play().catch(() => {
+                // Autoplay may be blocked by browser; user can click play on the inline control
+            });
+        } catch (err) {
+            logToTerminal("[Audio playback error: invalid audio payload]", "error");
         }
     }
 
