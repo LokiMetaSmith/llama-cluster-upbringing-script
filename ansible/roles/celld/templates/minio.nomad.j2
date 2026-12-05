@@ -8,7 +8,7 @@ job "minio" {
 
     network {
       port "api" {
-        static = {{ minio_api_port | default(9000) }}
+        static = {{ minio_api_port | default(9002) }}
       }
       port "console" {
         static = {{ minio_console_port | default(9091) }}
@@ -33,7 +33,7 @@ job "minio" {
 
       config {
         image = "cgr.dev/chainguard/minio:latest"
-        args  = ["server", "/data", "--console-address", ":{{ minio_console_port | default(9091) }}"]
+        args  = ["server", "/data", "--address", ":{{ minio_api_port | default(9002) }}", "--console-address", ":{{ minio_console_port | default(9091) }}"]
       }
 
       env {

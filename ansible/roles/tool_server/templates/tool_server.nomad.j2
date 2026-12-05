@@ -225,8 +225,9 @@ job "tool-server" {
       }
 
       resources {
-        cpu    = 1500
-        memory = 4096
+        cpu        = 1500
+        memory     = 1024
+        memory_max = 4096
       }
 
       service {
