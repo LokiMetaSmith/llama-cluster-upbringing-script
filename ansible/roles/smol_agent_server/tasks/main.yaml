@@ -24,6 +24,13 @@
   register: smol_job_run
   changed_when: "'Eval ID' in smol_job_run.stdout"
 
+- name: Allow smol-agent-server port in UFW
+  community.general.ufw:
+    rule: allow
+    port: "{{ smol_agent_server_port | default(8091) }}"
+    proto: tcp
+  become: true
+
 - name: Clean up temporary job file
   ansible.builtin.file:
     path: /tmp/smol-agent-server.nomad
