@@ -26,6 +26,9 @@ job "e2a" {
       port "smtp" {
         to = 25
       }
+      port "postgres" {
+        to = 5433
+      }
     }
 
     service {
@@ -76,6 +79,7 @@ job "e2a" {
 
       config {
         image = "docker.io/library/postgres:16.0-alpine"
+        ports = ["postgres"]
         args  = ["-p", "5433"]
       }
 
@@ -111,7 +115,11 @@ job "e2a" {
       env {
         PORT         = "8080"
         SMTP_PORT    = "25"
-        DATABASE_URL = "postgres://e2a@127.0.0.1:5433/e2a?sslmode=disable"
+        DATABASE_URL = "postgres://e2a@${NOMAD_ADDR_postgres}/e2a?sslmode=disable"
+        PGHOST       = "${NOMAD_IP_postgres}"
+        PGPORT       = "${NOMAD_PORT_postgres}"
+        PGUSER       = "e2a"
+        PGDATABASE   = "e2a"
         # Additional required env vars for e2a can be configured here
       }
 
