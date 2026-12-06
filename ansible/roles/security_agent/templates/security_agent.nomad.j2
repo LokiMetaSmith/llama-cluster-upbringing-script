@@ -36,6 +36,7 @@ job "security-agent" {
 
     task "security-agent" {
       driver = "docker"
+      user   = "999:988"
 
       config {
         image      = "local/security-agent:local"
