@@ -37,10 +37,11 @@ job "opengravity" {
     {% include 'load_image_task.nomad.j2' %}
 
     task "nginx" {
-      driver = "containerd-driver"
+      driver = "docker"
 
       config {
-        image = "opengravity:local"
+        image      = "opengravity:local"
+        force_pull = false
       }
 
       resources {

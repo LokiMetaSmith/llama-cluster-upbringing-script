@@ -38,7 +38,7 @@ job "security-agent" {
       driver = "docker"
 
       config {
-        image      = "local/security-agent:latest"
+        image      = "local/security-agent:local"
         force_pull = false
       }
 
