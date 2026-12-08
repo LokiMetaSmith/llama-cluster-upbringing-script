@@ -4,6 +4,8 @@ const WorkflowEditor = {
     graph: null,
     canvas: null,
     nodeTypes: {},
+    nodeSchemas: {},
+    suggestConnectionsActive: false,
     currentWorkflowName: 'default_agent_loop.yaml',
 
     // Dynamically derive the list of node types from nodeTypes object
@@ -188,6 +190,7 @@ const WorkflowEditor = {
                 if (data) {
                     backendMetadata = data.nodes || [];
                     backendSchemas = data.schemas || {};
+                    this.nodeSchemas = backendSchemas;
                 }
             } else {
                 // Fallback to legacy metadata endpoint
@@ -340,6 +343,18 @@ const WorkflowEditor = {
 
                 size[1] = this.widgets_start_y + widgetsHeight + outputsHeight + 10;
 
+                if (this.widgets && this.widgets.length) {
+                    let maxWidgetWidth = 0;
+                    for (let i = 0; i < this.widgets.length; ++i) {
+                        const w = this.widgets[i];
+                        const labelLen = w.name ? w.name.length : 0;
+                        const valLen = w.value != null ? String(w.value).length : 0;
+                        const estWidth = Math.min(420, (labelLen + Math.min(valLen, 28)) * 7 + 50);
+                        if (estWidth > maxWidgetWidth) maxWidgetWidth = estWidth;
+                    }
+                    if (maxWidgetWidth > size[0]) size[0] = maxWidgetWidth;
+                }
+
                 if (this.image) {
                     const margin = 10;
                     const requiredWidth = 240;
@@ -421,6 +436,50 @@ const WorkflowEditor = {
                         ctx.drawImage(this.image, margin, yOffset > 40 ? yOffset : 40, contentWidth, contentHeight);
                     }
                 }
+
+                // Draw '?' help badge in top-right titlebar when not covered by RUN/ERR badge
+                if (this._execStatus !== 'running' && this._execStatus !== 'failed') {
+                    ctx.save();
+                    ctx.font = 'bold 11px monospace';
+                    const qX = this.size[0] - 18;
+                    const qY = -20;
+                    ctx.fillStyle = '#30363d';
+                    ctx.fillRect(qX, qY, 14, 14);
+                    ctx.fillStyle = '#58a6ff';
+                    ctx.fillText('?', qX + 4, qY + 11);
+                    ctx.restore();
+                }
+            };
+
+            GenericNode.prototype.onMouseDown = function(e, localPos) {
+                if (localPos && localPos[1] < 0 && localPos[0] >= this.size[0] - 22) {
+                    if (typeof window.showNodeHelpModal === 'function') {
+                        window.showNodeHelpModal(this);
+                    }
+                    return true;
+                }
+                return false;
+            };
+
+            GenericNode.prototype.getExtraMenuOptions = function() {
+                return [
+                    {
+                        content: "Node Help / Docs",
+                        callback: () => {
+                            if (typeof window.showNodeHelpModal === 'function') {
+                                window.showNodeHelpModal(this);
+                            }
+                        }
+                    },
+                    {
+                        content: "Suggest Connections",
+                        callback: () => {
+                            if (typeof window.showConnectionSuggestions === 'function') {
+                                window.showConnectionSuggestions(this);
+                            }
+                        }
+                    }
+                ];
             };
 
             // Allow setting status for visualization
@@ -1076,6 +1135,131 @@ const WorkflowEditor = {
                 alert("Save failed: " + error);
             }
         }
+    },
+
+    getNodeHelp: function(nodeOrType) {
+        const typeName = typeof nodeOrType === 'string'
+            ? nodeOrType.replace(/^agent\//, '')
+            : (nodeOrType && (nodeOrType.agentNodeType || (nodeOrType.type || '').replace(/^agent\//, '')));
+        const schema = (this.nodeSchemas && this.nodeSchemas[typeName]) || {};
+        const ctor = this.nodeTypes[typeName];
+        return {
+            type: typeName || 'UnknownNode',
+            title: (nodeOrType && nodeOrType.title) || (ctor && ctor.title) || typeName,
+            category: schema.category || 'General',
+            description: schema.description || (ctor && ctor.desc) || 'No description available.',
+            help: schema.help || schema.description || (ctor && ctor.desc) || 'No documentation available.',
+            inputs: schema.expected_inputs && schema.expected_inputs.length
+                ? schema.expected_inputs
+                : ((nodeOrType && nodeOrType.inputs) || []).map(i => ({ name: i.name, type: i.type || 'any' })),
+            outputs: schema.expected_outputs && schema.expected_outputs.length
+                ? schema.expected_outputs
+                : ((nodeOrType && nodeOrType.outputs) || []).map(o => ({ name: o.name, type: o.type || 'any' }))
+        };
+    },
+
+    _portAliases: {
+        response: ['llm_response', 'current_result', 'input_value', 'result', 'payload', 'final_response', 'expert_response'],
+        llm_response: ['response', 'expert_response', 'response_text'],
+        user_text: ['query', 'prompt', 'task', 'input_value'],
+        query: ['user_text', 'prompt', 'task'],
+        prompt: ['user_text', 'query', 'task'],
+        task: ['user_text', 'query', 'prompt'],
+        tools_dict: ['tools'],
+        tools: ['tools_dict'],
+        tool_call_data: ['tool_call'],
+        tool_result: ['tool_results'],
+        final_response: ['final_output', 'merged_output', 'response'],
+        messages: ['payload']
+    },
+
+    _arePortsCompatible: function(outName, inName) {
+        if (!outName || !inName) return false;
+        const o = outName.toLowerCase();
+        const i = inName.toLowerCase();
+        if (o === i) return true;
+        const aliases = this._portAliases[o] || [];
+        return aliases.includes(i);
+    },
+
+    getConnectionSuggestions: function(targetNode) {
+        if (!this.graph || !this.graph._nodes) return [];
+        const nodes = this.graph._nodes;
+        const suggestions = [];
+        const seen = new Set();
+
+        const considerPair = (srcNode, outIdx, dstNode, inIdx) => {
+            if (!srcNode || !dstNode || srcNode === dstNode) return;
+            const outSlot = srcNode.outputs && srcNode.outputs[outIdx];
+            const inSlot = dstNode.inputs && dstNode.inputs[inIdx];
+            if (!outSlot || !inSlot || inSlot.link != null) return;
+            if (!this._arePortsCompatible(outSlot.name, inSlot.name)) return;
+            const key = `${srcNode.id}:${outIdx}->${dstNode.id}:${inIdx}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            suggestions.push({
+                fromNode: srcNode,
+                fromSlot: outIdx,
+                fromName: outSlot.name,
+                toNode: dstNode,
+                toSlot: inIdx,
+                toName: inSlot.name,
+                exact: outSlot.name.toLowerCase() === inSlot.name.toLowerCase()
+            });
+        };
+
+        for (const src of nodes) {
+            if (!src.outputs) continue;
+            for (const dst of nodes) {
+                if (!dst.inputs || src === dst) continue;
+                if (targetNode && src !== targetNode && dst !== targetNode) continue;
+                for (let oi = 0; oi < src.outputs.length; oi++) {
+                    for (let ii = 0; ii < dst.inputs.length; ii++) {
+                        considerPair(src, oi, dst, ii);
+                    }
+                }
+            }
+        }
+        suggestions.sort((a, b) => Number(b.exact) - Number(a.exact));
+        return suggestions;
+    },
+
+    applySuggestion: function(s) {
+        if (!s || !s.fromNode || !s.toNode) return false;
+        s.fromNode.connect(s.fromSlot, s.toNode, s.toSlot);
+        this.validateGraph();
+        if (this.graph) this.graph.setDirtyCanvas(true, true);
+        return true;
+    },
+
+    setConnectionSuggestionsActive: function(active, targetNode) {
+        this.suggestConnectionsActive = Boolean(active);
+        this._suggestionTargetNode = targetNode || null;
+        if (this.canvas && !this._suggestionDrawHooked) {
+            this._suggestionDrawHooked = true;
+            const origDraw = this.canvas.onDrawForeground;
+            const self = this;
+            this.canvas.onDrawForeground = function(ctx, visibleArea) {
+                if (origDraw) origDraw.call(this, ctx, visibleArea);
+                if (!self.suggestConnectionsActive) return;
+                const list = self.getConnectionSuggestions(self._suggestionTargetNode);
+                if (!list.length) return;
+                ctx.save();
+                ctx.setLineDash([6, 4]);
+                ctx.lineWidth = 2;
+                for (const s of list) {
+                    const p1 = s.fromNode.getConnectionPos(false, s.fromSlot);
+                    const p2 = s.toNode.getConnectionPos(true, s.toSlot);
+                    ctx.strokeStyle = s.exact ? '#00e5ff' : '#f59e0b';
+                    ctx.beginPath();
+                    ctx.moveTo(p1[0], p1[1]);
+                    ctx.bezierCurveTo(p1[0] + 60, p1[1], p2[0] - 60, p2[1], p2[0], p2[1]);
+                    ctx.stroke();
+                }
+                ctx.restore();
+            };
+        }
+        if (this.graph) this.graph.setDirtyCanvas(true, true);
     }
 };
 

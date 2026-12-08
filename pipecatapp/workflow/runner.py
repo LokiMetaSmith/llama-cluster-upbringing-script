@@ -152,6 +152,12 @@ class WorkflowRunner:
 
     def _load_workflow_definition(self, path: str) -> Dict[str, Any]:
         """Loads workflow definition from cache or file if updated."""
+        if not os.path.isabs(path) and not os.path.exists(path):
+            pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            candidate = os.path.join(pkg_root, path)
+            if os.path.exists(candidate):
+                path = candidate
+
         try:
             current_mtime = os.path.getmtime(path)
         except OSError:

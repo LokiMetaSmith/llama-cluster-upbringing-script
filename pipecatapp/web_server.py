@@ -1170,6 +1170,7 @@ async def get_workflow_node_schemas(
             "type": name,
             "category": category,
             "description": node_meta.get("description", ""),
+            "help": node_meta.get("full_doc", "") or node_meta.get("description", ""),
             "expected_inputs": node_meta.get("inputs", []),
             "expected_outputs": node_meta.get("outputs", []),
             "spatial": {

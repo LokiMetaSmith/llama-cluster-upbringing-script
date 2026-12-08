@@ -1,3 +1,5 @@
+import inspect
+import re
 from typing import Dict, Type, Any
 from ..node import Node
 
@@ -24,7 +26,8 @@ class NodeRegistry:
         """Returns metadata for all registered nodes for UI generation."""
         metadata = []
         for name, cls in self._registry.items():
-            doc = cls.__doc__ or ""
+            doc = inspect.getdoc(cls) or cls.__doc__ or ""
+            summary = doc.strip().split("\n")[0] if doc else "No description available."
 
             # Extract inputs/outputs if defined on the class or via generic config
             # (Fallback to empty arrays if not defined to prevent UI crashes)
@@ -42,9 +45,23 @@ class NodeRegistry:
             except Exception:
                 pass # Ignore if dummy instantiation fails
 
+            # Fallback: infer declared get_input / set_output ports from node source
+            if not inputs or not outputs:
+                try:
+                    src = inspect.getsource(cls)
+                except Exception:
+                    src = ""
+                if not inputs and src:
+                    inferred_in = list(dict.fromkeys(re.findall(r"self\.get_input\([^,]+,\s*['\"]([^'\"]+)['\"]", src)))
+                    inputs = [{"name": i, "type": "any"} for i in inferred_in]
+                if not outputs and src:
+                    inferred_out = list(dict.fromkeys(re.findall(r"self\.set_output\([^,]+,\s*['\"]([^'\"]+)['\"]", src)))
+                    outputs = [{"name": o, "type": "any"} for o in inferred_out]
+
             node_info: Dict[str, Any] = {
                 "name": name,
-                "description": doc.strip().split("\n")[0] if doc else "No description available.",
+                "description": summary,
+                "full_doc": doc.strip() if doc else "No documentation available.",
                 "category": getattr(cls, "category", "General"),
                 "icon": getattr(cls, "icon", "node.svg"),
                 "inputs": inputs,

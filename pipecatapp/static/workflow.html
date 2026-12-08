@@ -191,6 +191,8 @@
                 <button id="save-btn">Save / Deploy</button>
                 <button id="arrange-btn">Auto Arrange</button>
                 <button id="add-group-btn">Add Group</button>
+                <button id="suggest-conn-btn" title="Show compatible connection suggestions for selected node or graph">Suggest Connections</button>
+                <button id="node-help-btn" title="Show documentation for the selected node (or click ? on any node)">Node Help</button>
                 <button id="vr-btn" onclick="window.location.href='/vr_index'" style="background-color: #800080;">Enter VR</button>
 
                 <!-- Ouroboros Webring Navigation -->
@@ -201,8 +203,15 @@
 
                 <span id="status-text" role="status" aria-live="polite">Ready</span>
             </div>
-            <div id="canvas-wrap">
+            <div id="canvas-wrap" style="position: relative;">
                 <canvas id="editor-canvas"></canvas>
+                <div id="helper-drawer" style="display: none; position: absolute; top: 12px; right: 12px; width: 340px; max-height: 75%; overflow-y: auto; background: rgba(22, 27, 34, 0.96); border: 1px solid #30363d; border-radius: 6px; padding: 12px; color: #c9d1d9; font-family: monospace; font-size: 12px; z-index: 30; box-shadow: 0 8px 24px rgba(0,0,0,0.6);">
+                    <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #30363d; padding-bottom: 6px; margin-bottom: 8px;">
+                        <strong id="helper-drawer-title" style="color: #58a6ff;">Node Help</strong>
+                        <button id="helper-drawer-close" type="button" style="background: #21262d; border: 1px solid #30363d; color: #c9d1d9; border-radius: 3px; padding: 2px 7px; cursor: pointer;">x</button>
+                    </div>
+                    <div id="helper-drawer-body"></div>
+                </div>
             </div>
             <div id="live-inspector" aria-live="polite">
                 <div class="inspector-row">
@@ -306,15 +315,35 @@
                 }
 
                 filteredTypes.forEach(type => {
+                    const cleanName = type.replace("agent/", "");
+                    const helpInfo = WorkflowEditor.getNodeHelp(cleanName);
                     const li = document.createElement('li');
                     li.className = 'node-item';
-                    li.textContent = type.replace("agent/", ""); // Clean up name
+                    li.style.display = 'flex';
+                    li.style.justifyContent = 'space-between';
+                    li.style.alignItems = 'center';
+                    li.title = helpInfo.description;
                     li.draggable = true;
+
+                    const nameSpan = document.createElement('span');
+                    nameSpan.textContent = cleanName;
+                    li.appendChild(nameSpan);
+
+                    const helpBtn = document.createElement('button');
+                    helpBtn.type = 'button';
+                    helpBtn.textContent = '?';
+                    helpBtn.title = 'View documentation for ' + cleanName;
+                    helpBtn.style.cssText = 'background:#21262d;border:1px solid #30363d;color:#58a6ff;border-radius:3px;padding:0 5px;font-size:11px;cursor:pointer;margin-left:6px;';
+                    helpBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        window.showNodeHelpModal(cleanName);
+                    });
+                    li.appendChild(helpBtn);
 
                     // Palette UX: Accessibility for keyboard users
                     li.tabIndex = 0;
                     li.setAttribute('role', 'button');
-                    li.setAttribute('aria-label', "Add " + li.textContent + " node");
+                    li.setAttribute('aria-label', "Add " + cleanName + " node");
 
                     li.addEventListener('dragstart', (e) => {
                         e.dataTransfer.setData('nodeType', type);
@@ -405,6 +434,123 @@
                 group.pos = [x, y];
                 WorkflowEditor.graph.add(group);
                 showStatus('Added group', 'success');
+            });
+
+            // Helper Drawer: Node Help & Connection Suggestions
+            const helperDrawer = document.getElementById('helper-drawer');
+            const helperTitle = document.getElementById('helper-drawer-title');
+            const helperBody = document.getElementById('helper-drawer-body');
+            const suggestBtn = document.getElementById('suggest-conn-btn');
+
+            function closeHelperDrawer() {
+                helperDrawer.style.display = 'none';
+                WorkflowEditor.setConnectionSuggestionsActive(false);
+                suggestBtn.style.backgroundColor = '';
+            }
+            document.getElementById('helper-drawer-close').addEventListener('click', closeHelperDrawer);
+
+            function escapeHtml(str) {
+                return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            }
+
+            window.showNodeHelpModal = function(nodeOrType) {
+                const info = WorkflowEditor.getNodeHelp(nodeOrType);
+                WorkflowEditor.setConnectionSuggestionsActive(false);
+                suggestBtn.style.backgroundColor = '';
+                helperTitle.textContent = `${info.title} (${info.category})`;
+
+                const inHtml = info.inputs.length
+                    ? info.inputs.map(i => `<li><code>${escapeHtml(i.name)}</code> <span style="color:#8b949e">(${escapeHtml(i.type || 'any')})</span></li>`).join('')
+                    : '<li style="color:#8b949e">None</li>';
+                const outHtml = info.outputs.length
+                    ? info.outputs.map(o => `<li><code>${escapeHtml(o.name)}</code> <span style="color:#8b949e">(${escapeHtml(o.type || 'any')})</span></li>`).join('')
+                    : '<li style="color:#8b949e">None</li>';
+
+                let compatHtml = '';
+                if (typeof nodeOrType === 'object' && nodeOrType !== null) {
+                    const suggs = WorkflowEditor.getConnectionSuggestions(nodeOrType);
+                    if (suggs.length) {
+                        compatHtml = `<div style="margin-top:10px;"><strong style="color:#79c0ff;">Compatible Connections (${suggs.length}):</strong><ul style="padding-left:16px;margin:4px 0;">` +
+                            suggs.slice(0, 8).map(s => `<li><code>${escapeHtml(s.fromNode.title)}.${escapeHtml(s.fromName)}</code> &rarr; <code>${escapeHtml(s.toNode.title)}.${escapeHtml(s.toName)}</code></li>`).join('') +
+                            `</ul></div>`;
+                    }
+                }
+
+                helperBody.innerHTML = `
+                    <div style="white-space: pre-wrap; line-height: 1.45; margin-bottom: 10px;">${escapeHtml(info.help)}</div>
+                    <div><strong style="color:#7ee787;">Inputs:</strong><ul style="padding-left:16px;margin:4px 0;">${inHtml}</ul></div>
+                    <div style="margin-top:8px;"><strong style="color:#ffa657;">Outputs:</strong><ul style="padding-left:16px;margin:4px 0;">${outHtml}</ul></div>
+                    ${compatHtml}
+                `;
+                helperDrawer.style.display = 'block';
+            };
+
+            window.showConnectionSuggestions = function(targetNode) {
+                const suggs = WorkflowEditor.getConnectionSuggestions(targetNode);
+                WorkflowEditor.setConnectionSuggestionsActive(true, targetNode);
+                suggestBtn.style.backgroundColor = '#1f6feb';
+                helperTitle.textContent = targetNode
+                    ? `Suggestions for ${targetNode.title}`
+                    : 'Suggested Connections';
+
+                if (!suggs.length) {
+                    helperBody.innerHTML = '<div style="color:#8b949e;">No unconnected compatible ports found in the current graph.</div>';
+                    helperDrawer.style.display = 'block';
+                    return;
+                }
+
+                helperBody.innerHTML = `
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <span style="color:#8b949e;">${suggs.length} compatible link(s)</span>
+                        <button id="connect-all-sugg-btn" type="button" style="background:#238636;border:none;color:#fff;padding:3px 8px;border-radius:3px;cursor:pointer;">Connect All</button>
+                    </div>
+                    <div id="sugg-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+                `;
+                const listEl = document.getElementById('sugg-list');
+                suggs.forEach((s) => {
+                    const row = document.createElement('div');
+                    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;background:#0d1117;border:1px solid #30363d;padding:5px 7px;border-radius:4px;gap:6px;';
+                    const badgeColor = s.exact ? '#00e5ff' : '#f59e0b';
+                    row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;"><span style="color:${badgeColor};">&#9679;</span> <code>${escapeHtml(s.fromNode.title)}.${escapeHtml(s.fromName)}</code> &rarr; <code>${escapeHtml(s.toNode.title)}.${escapeHtml(s.toName)}</code></span>`;
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.textContent = 'Connect';
+                    btn.style.cssText = 'background:#1f6feb;border:none;color:#fff;padding:2px 7px;border-radius:3px;cursor:pointer;flex-shrink:0;';
+                    btn.addEventListener('click', () => {
+                        WorkflowEditor.applySuggestion(s);
+                        window.showConnectionSuggestions(targetNode);
+                    });
+                    row.appendChild(btn);
+                    listEl.appendChild(row);
+                });
+                document.getElementById('connect-all-sugg-btn').addEventListener('click', () => {
+                    suggs.forEach(s => WorkflowEditor.applySuggestion(s));
+                    window.showConnectionSuggestions(targetNode);
+                    showStatus(`Connected ${suggs.length} suggested link(s)`, 'success');
+                });
+                helperDrawer.style.display = 'block';
+            };
+
+            suggestBtn.addEventListener('click', () => {
+                if (WorkflowEditor.suggestConnectionsActive) {
+                    closeHelperDrawer();
+                } else {
+                    const selected = WorkflowEditor.canvas && WorkflowEditor.canvas.selected_nodes
+                        ? Object.values(WorkflowEditor.canvas.selected_nodes)[0]
+                        : null;
+                    window.showConnectionSuggestions(selected || null);
+                }
+            });
+
+            document.getElementById('node-help-btn').addEventListener('click', () => {
+                const selected = WorkflowEditor.canvas && WorkflowEditor.canvas.selected_nodes
+                    ? Object.values(WorkflowEditor.canvas.selected_nodes)[0]
+                    : null;
+                if (selected) {
+                    window.showNodeHelpModal(selected);
+                } else {
+                    showStatus('Select a node or click ? in the library to view docs', 'info');
+                }
             });
 
             // Live Polling Logic

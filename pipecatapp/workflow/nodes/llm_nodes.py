@@ -193,10 +193,12 @@ class SimpleLLMNode(Node):
                             if response.status_code == 200:
                                 services = response.json()
                                 if services:
-                                    address = services[0]['Service']['Address']
-                                    port = services[0]['Service']['Port']
+                                    svc = services[0]['Service']
+                                    address = svc['Address']
+                                    port = svc['Port']
                                     chat_url = f"http://{address}:{port}/v1/chat/completions"
-                                    target_service = srv
+                                    model_tag = next((t.split("=", 1)[1] for t in svc.get("Tags", []) if t.startswith("model=")), None)
+                                    target_service = model_tag or self.config.get("config", {}).get("model") or self.config.get("model") or srv
                                     break
                         except Exception:
                             continue

@@ -194,7 +194,7 @@ if not EXTERNAL_EXPERTS:
 # Ensure external llama.cpp provider is always registered as an available route
 if "external_llama_cpp" not in EXTERNAL_EXPERTS:
     EXTERNAL_EXPERTS["external_llama_cpp"] = {
-        "model": "Qwen3-30B-A3B-Instruct",
+        "model": "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
         "base_url": "http://192.168.1.214:8080/v1",
         "tier": "complex"
     }

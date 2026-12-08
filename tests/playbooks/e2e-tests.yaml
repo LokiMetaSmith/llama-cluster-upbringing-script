@@ -11,14 +11,17 @@
 
     - name: Check that Nomad is running and has a leader
       ansible.builtin.uri:
-        url: "http://{{ ansible_host }}:4646/v1/status/leader"
+        url: "https://{{ ansible_host }}:4646/v1/status/leader"
+        client_cert: "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
+        client_key: "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
+        ca_path: "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
         return_content: yes
       register: nomad_leader
       failed_when: nomad_leader.content == '""'
 
     - name: Check that the pipecat application is running
       ansible.builtin.uri:
-        url: "http://{{ ansible_host }}:8000/health"
+        url: "http://{{ ansible_host }}:8007/health"
         status_code: [200, 503]
       register: pipecat_status
       until: pipecat_status.status == 200

@@ -69,9 +69,11 @@ fi
 
 # Detect Controller IP if not passed
 if [ -z "$CONTROLLER_IP" ]; then
-    CONTROLLER_IP=$(ip -4 route get 8.8.8.8 2>/dev/null | grep -oP 'src \K\S+' || true)
+    if ip -4 addr show tailscale0 2>/dev/null | grep -q "100.64.0.1"; then
+        CONTROLLER_IP=$(ip -4 route get 8.8.8.8 2>/dev/null | grep -oP 'src \K\S+' || true)
+    fi
     if [ -z "$CONTROLLER_IP" ]; then
-        CONTROLLER_IP="192.168.1.148"
+        CONTROLLER_IP="192.168.1.216"
     fi
 fi
 
@@ -163,24 +165,92 @@ echo -e "${GREEN}✅ Joined mesh network with IP: $(remote_exec "tailscale ip -4
 echo -e "\n${BOLD}[6/8] Distributing Cluster TLS Certificates...${NC}"
 remote_sudo "mkdir -p /etc/consul.d /etc/nomad.d/tls /usr/local/share/ca-certificates"
 
-# Copy Root CAs
-scp -o StrictHostKeyChecking=accept-new /etc/consul.d/ca.pem "${SSH_USER}@${WORKER_IP}:/tmp/consul-ca.pem"
-scp -o StrictHostKeyChecking=accept-new /etc/nomad.d/tls/ca.pem "${SSH_USER}@${WORKER_IP}:/tmp/nomad-ca.pem"
+IS_CONTROLLER=false
+if ip -4 addr show tailscale0 2>/dev/null | grep -q "100.64.0.1"; then
+    IS_CONTROLLER=true
+fi
+
+TMP_CERT_BUNDLE=$(mktemp -d)
+trap 'rm -rf "$TMP_CERT_BUNDLE"' EXIT
+
+if [ "$IS_CONTROLLER" = true ]; then
+    sudo cp /etc/consul.d/ca.pem "$TMP_CERT_BUNDLE/consul-ca.pem"
+    sudo cp /etc/nomad.d/tls/ca.pem "$TMP_CERT_BUNDLE/nomad-ca.pem"
+    sudo cp /etc/nomad.d/tls/cli.cert.pem "$TMP_CERT_BUNDLE/cli.cert.pem"
+    sudo cp /etc/nomad.d/tls/cli.key.pem "$TMP_CERT_BUNDLE/cli.key.pem"
+    NOMAD_CA_KEY="/opt/cluster-infra/playbooks/services/.tmp_certs_nomad/ca.key"
+    if [ -f "$NOMAD_CA_KEY" ]; then
+        sudo cp "$NOMAD_CA_KEY" "$TMP_CERT_BUNDLE/nomad-ca.key"
+    fi
+else
+    echo -e "Fetching cluster CAs and CLI certs from controller (${CONTROLLER_IP})..."
+    ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${CONTROLLER_IP}" "sudo cat /etc/consul.d/ca.pem" > "$TMP_CERT_BUNDLE/consul-ca.pem"
+    ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${CONTROLLER_IP}" "sudo cat /etc/nomad.d/tls/ca.pem" > "$TMP_CERT_BUNDLE/nomad-ca.pem"
+    ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${CONTROLLER_IP}" "sudo cat /etc/nomad.d/tls/cli.cert.pem" > "$TMP_CERT_BUNDLE/cli.cert.pem"
+    ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${CONTROLLER_IP}" "sudo cat /etc/nomad.d/tls/cli.key.pem" > "$TMP_CERT_BUNDLE/cli.key.pem"
+    ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${CONTROLLER_IP}" "sudo cat /opt/cluster-infra/playbooks/services/.tmp_certs_nomad/ca.key 2>/dev/null || true" > "$TMP_CERT_BUNDLE/nomad-ca.key"
+fi
+
+# Generate a dedicated per-worker Nomad certificate with the worker's SANs
+if [ -s "$TMP_CERT_BUNDLE/nomad-ca.key" ]; then
+    echo -e "Signing dedicated Nomad mTLS certificate for ${HOSTNAME} (${MESH_IP}, ${UNDERLAY_IP}, ${WORKER_IP})..."
+    cat > "$TMP_CERT_BUNDLE/worker.cnf" << EOF
+[req]
+distinguished_name = req_distinguished_name
+req_extensions = v3_req
+prompt = no
+[req_distinguished_name]
+CN = client.global.nomad
+[v3_req]
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = clientAuth, serverAuth
+subjectAltName = @alt_names
+[alt_names]
+DNS.1 = client.global.nomad
+DNS.2 = localhost
+DNS.3 = consul.service.consul
+DNS.4 = ${HOSTNAME}
+IP.1 = 127.0.0.1
+IP.2 = ${MESH_IP}
+IP.3 = ${UNDERLAY_IP}
+IP.4 = ${WORKER_IP}
+EOF
+    openssl genrsa -out "$TMP_CERT_BUNDLE/node.key.pem" 2048 2>/dev/null
+    openssl req -new -key "$TMP_CERT_BUNDLE/node.key.pem" -out "$TMP_CERT_BUNDLE/node.csr" -config "$TMP_CERT_BUNDLE/worker.cnf"
+    openssl x509 -req -in "$TMP_CERT_BUNDLE/node.csr" -CA "$TMP_CERT_BUNDLE/nomad-ca.pem" -CAkey "$TMP_CERT_BUNDLE/nomad-ca.key" \
+        -CAcreateserial -out "$TMP_CERT_BUNDLE/node.cert.pem" -days 365 -extfile "$TMP_CERT_BUNDLE/worker.cnf" -extensions v3_req 2>/dev/null
+else
+    echo -e "${RED}❌ Error: Nomad CA key not found at /opt/cluster-infra/playbooks/services/.tmp_certs_nomad/ca.key on controller.${NC}"
+    echo -e "${YELLOW}   Cannot sign worker certificate with SAN for ${MESH_IP}. Aborting to preserve mTLS integrity.${NC}"
+    exit 1
+fi
+
+scp -o StrictHostKeyChecking=accept-new "$TMP_CERT_BUNDLE/consul-ca.pem" "${SSH_USER}@${WORKER_IP}:/tmp/consul-ca.pem"
+scp -o StrictHostKeyChecking=accept-new "$TMP_CERT_BUNDLE/nomad-ca.pem" "${SSH_USER}@${WORKER_IP}:/tmp/nomad-ca.pem"
+scp -o StrictHostKeyChecking=accept-new "$TMP_CERT_BUNDLE/cli.cert.pem" "${SSH_USER}@${WORKER_IP}:/tmp/cli.cert.pem"
+scp -o StrictHostKeyChecking=accept-new "$TMP_CERT_BUNDLE/cli.key.pem" "${SSH_USER}@${WORKER_IP}:/tmp/cli.key.pem"
+scp -o StrictHostKeyChecking=accept-new "$TMP_CERT_BUNDLE/node.cert.pem" "${SSH_USER}@${WORKER_IP}:/tmp/node.cert.pem"
+scp -o StrictHostKeyChecking=accept-new "$TMP_CERT_BUNDLE/node.key.pem" "${SSH_USER}@${WORKER_IP}:/tmp/node.key.pem"
+
 remote_sudo "cp /tmp/consul-ca.pem /etc/consul.d/ca.pem && cp /tmp/nomad-ca.pem /etc/nomad.d/tls/ca.pem"
 remote_sudo "cp /tmp/nomad-ca.pem /usr/local/share/ca-certificates/nomad-ca.crt && update-ca-certificates"
-
-# Copy Client Certs
-scp -o StrictHostKeyChecking=accept-new /etc/nomad.d/tls/cli.cert.pem "${SSH_USER}@${WORKER_IP}:/tmp/cli.cert.pem"
-scp -o StrictHostKeyChecking=accept-new /etc/nomad.d/tls/cli.key.pem "${SSH_USER}@${WORKER_IP}:/tmp/cli.key.pem"
-scp -o StrictHostKeyChecking=accept-new /etc/nomad.d/tls/cert.pem "${SSH_USER}@${WORKER_IP}:/tmp/node.cert.pem"
-scp -o StrictHostKeyChecking=accept-new /etc/nomad.d/tls/key.pem "${SSH_USER}@${WORKER_IP}:/tmp/node.key.pem"
-remote_sudo "cp /tmp/cli.cert.pem /etc/nomad.d/tls/cli.cert.pem && cp /tmp/cli.key.pem /etc/nomad.d/tls/cli.key.pem && chmod 644 /etc/nomad.d/tls/cli.key.pem"
+remote_sudo "cp /tmp/cli.cert.pem /etc/nomad.d/tls/cli.cert.pem && cp /tmp/cli.key.pem /etc/nomad.d/tls/cli.key.pem && chmod 640 /etc/nomad.d/tls/cli.key.pem"
 remote_sudo "cp /tmp/node.cert.pem /etc/nomad.d/tls/cert.pem && cp /tmp/node.key.pem /etc/nomad.d/tls/key.pem && chmod 600 /etc/nomad.d/tls/key.pem"
+remote_sudo "rm -f /tmp/consul-ca.pem /tmp/nomad-ca.pem /tmp/cli.cert.pem /tmp/cli.key.pem /tmp/node.cert.pem /tmp/node.key.pem"
 echo -e "${GREEN}✅ Mutual TLS cryptographic infrastructure established.${NC}"
 
 # 7. Configure and Start Consul & Nomad Clients
 echo -e "\n${BOLD}[7/8] Configuring and Launching Consul and Nomad Clients...${NC}"
-CONSUL_TOKEN="f6976354-9daa-251e-ef81-5fadb26f4fb5"
+if [ "$IS_CONTROLLER" = true ]; then
+    CONSUL_TOKEN=$(sudo cat /etc/consul.d/management_token 2>/dev/null | tr -d '[:space:]' || true)
+else
+    CONSUL_TOKEN=$(ssh -o StrictHostKeyChecking=accept-new "${SSH_USER}@${CONTROLLER_IP}" "sudo cat /etc/consul.d/management_token 2>/dev/null" | tr -d '[:space:]' || true)
+fi
+
+if [ -z "$CONSUL_TOKEN" ]; then
+    echo -e "${RED}❌ Error: Could not retrieve Consul management_token from controller (${CONTROLLER_IP}).${NC}"
+    exit 1
+fi
 
 remote_sudo "cat > /etc/consul.d/consul.hcl << 'EOF'
 datacenter = \"dc1\"

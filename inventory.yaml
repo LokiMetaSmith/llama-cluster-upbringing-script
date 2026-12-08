@@ -5,13 +5,13 @@ all:
       hosts:
         pipecat:
           ansible_host: 100.64.0.1
-          lan_ip: 192.168.1.148
+          lan_ip: 192.168.1.216
           underlay_ip: 10.0.0.11
     worker_nodes:
       hosts:
         pipecat:
           ansible_host: 100.64.0.1
-          lan_ip: 192.168.1.148
+          lan_ip: 192.168.1.216
           underlay_ip: 10.0.0.11
         pipecat-1-worker:
           ansible_host: 100.64.0.2

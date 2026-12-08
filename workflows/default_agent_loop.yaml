@@ -21,8 +21,8 @@ nodes:
     type: "SimpleLLMNode"
     config:
       stream: false
-      model: "gemma"
-      fallback_models: ["olmo"]
+      model: "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive:Q4_K_M"
+      fallback_models: ["Swift-1.5-Flash-Next-Heretic-ReverseEngineer", "LFM2.5-1.2B"]
       retry_on_403: true
       timeout: 60
     model_tier: "balanced"
