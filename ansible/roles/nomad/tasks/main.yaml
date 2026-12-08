@@ -10,6 +10,7 @@
   ansible.builtin.get_url:
     url: "{{ nomad_zip_url }}"
     dest: "/tmp/nomad.zip"
+    checksum: "{{ nomad_zip_checksum | default(omit) }}"
     mode: '0644'
     timeout: 30
   register: download_task

@@ -104,10 +104,23 @@
     - consul_configure
 
 # Task 4: Download and install Consul (using user snippet's var/when logic)
+- name: Download Consul archive with checksum verification
+  ansible.builtin.get_url:
+    url: "{{ consul_zip_url | default('https://releases.hashicorp.com/consul/' + consul_version + '/consul_' + consul_version + '_linux_amd64.zip') }}"
+    dest: "/tmp/consul_{{ consul_version }}.zip"
+    checksum: "{{ consul_zip_checksum | default(omit) }}"
+    mode: '0644'
+    timeout: 30
+  vars:
+    current_version: "{{ (consul_version_output.stdout | regex_search('[0-9]+\\.[0-9]+\\.[0-9]+')) or '0.0.0' }}"
+  when: current_version is version(consul_version, '<')
+  tags:
+    - consul_configure
+
 - name: Download and install Consul
   become: true
   ansible.builtin.unarchive:
-    src: "https://releases.hashicorp.com/consul/{{ consul_version }}/consul_{{ consul_version }}_linux_amd64.zip"
+    src: "/tmp/consul_{{ consul_version }}.zip"
     dest: /usr/local/bin
     remote_src: yes
     owner: root

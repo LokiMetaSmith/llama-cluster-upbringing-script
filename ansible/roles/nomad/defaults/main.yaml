@@ -1,5 +1,6 @@
 nomad_version: "1.7.7"
 nomad_zip_url: "https://releases.hashicorp.com/nomad/{{ nomad_version }}/nomad_{{ nomad_version }}_linux_amd64.zip"
+nomad_zip_checksum: "sha256:1d9939232b4700448f64615d352e21619a76f67847933ce8bb106ab182742bb9"
 nomad_data_dir: "/opt/nomad"
 nomad_config_dir: "/etc/nomad.d"
 nomad_bootstrap_expect: 1
