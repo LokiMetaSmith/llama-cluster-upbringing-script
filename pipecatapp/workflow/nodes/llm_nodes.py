@@ -46,6 +46,80 @@ def build_extensible_payload(base_payload: dict, context: WorkflowContext, node_
     payload["pipecat_extensions"] = extensions
     return payload
 
+def _select_available_model(models_data: list, requested_model: str | None = None) -> str | None:
+    """Selects a valid model ID from an OpenAI-compatible /v1/models response."""
+    if not isinstance(models_data, list) or not models_data:
+        return None
+
+    req_lower = (requested_model or "").lower()
+    loaded = []
+    all_ids = []
+    for entry in models_data:
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not model_id:
+            continue
+        all_ids.append(model_id)
+        status = entry.get("status")
+        if isinstance(status, dict) and status.get("value") == "loaded":
+            loaded.append(model_id)
+
+    if not all_ids:
+        return None
+
+    if req_lower:
+        for model_id in loaded:
+            if req_lower in model_id.lower():
+                return model_id
+    if loaded:
+        return loaded[0]
+    if req_lower:
+        for model_id in all_ids:
+            if req_lower in model_id.lower():
+                return model_id
+    return all_ids[0]
+
+async def _post_chat_with_model_fallback(
+    client: httpx.AsyncClient,
+    chat_url: str,
+    payload: dict,
+    timeout: float = 120,
+) -> httpx.Response:
+    """Posts a chat completion request, retrying once with a discovered model ID on 400 model-not-found."""
+    res = await client.post(chat_url, json=payload, timeout=timeout)
+    if res.status_code == 400:
+        err_text = (res.text or "").lower()
+        if "model" in err_text or "not found" in err_text or not err_text:
+            models_url = chat_url.rsplit("/chat/completions", 1)[0] + "/models"
+            try:
+                models_res = await client.get(models_url, timeout=5.0)
+                if models_res.status_code == 200:
+                    models_data = models_res.json().get("data", [])
+                    fallback_model = _select_available_model(models_data, payload.get("model"))
+                    if fallback_model and fallback_model != payload.get("model"):
+                        logging.warning(
+                            f"Model '{payload.get('model')}' rejected by {chat_url}; "
+                            f"retrying with available model '{fallback_model}'."
+                        )
+                        retry_payload = payload.copy()
+                        retry_payload["model"] = fallback_model
+                        res = await client.post(chat_url, json=retry_payload, timeout=timeout)
+            except Exception as lookup_err:
+                logging.debug(f"Model fallback lookup failed for {models_url}: {lookup_err}")
+    res.raise_for_status()
+    return res
+
+def _format_llm_error(tier: str, exc: Exception) -> str:
+    """Formats an LLM request exception, including HTTP response body details when available."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        detail = (exc.response.text or "").strip()
+        if detail:
+            if len(detail) > 300:
+                detail = detail[:300] + "..."
+            return f"Error interacting with {tier} model: {exc} | Response: {detail}"
+    return f"Error interacting with {tier} model: {exc}"
+
 # Discovers the main LLM service for agent inference
 async def discover_main_llm_service(consul_http_addr=None):
     env_override = os.getenv("LLM_BASE_URL")
@@ -242,8 +316,7 @@ class SimpleLLMNode(Node):
 
                         if ensemble_size <= 1:
                             # Standard Single Execution
-                            llm_res = await client.post(chat_url, json=payload, timeout=120)
-                            llm_res.raise_for_status()
+                            llm_res = await _post_chat_with_model_fallback(client, chat_url, payload, timeout=120)
                             response_data = llm_res.json()
                             response_text = response_data["choices"][0]["message"]["content"]
 
@@ -261,7 +334,7 @@ class SimpleLLMNode(Node):
                                 if i > 0:
                                     p["temperature"] = 0.8 # Slightly higher for candidates
 
-                                tasks.append(client.post(chat_url, json=p, timeout=120))
+                                tasks.append(_post_chat_with_model_fallback(client, chat_url, p, timeout=120))
 
                             results = await asyncio.gather(*tasks, return_exceptions=True)
                             candidates = []
@@ -305,7 +378,7 @@ class SimpleLLMNode(Node):
 
             except Exception as e:
                 print(f"Error in SimpleLLMNode ({tier}): {e}")
-                response_text = f"Error interacting with {tier} model: {e}"
+                response_text = _format_llm_error(tier, e)
 
         self.set_output(context, "response", response_text)
 
