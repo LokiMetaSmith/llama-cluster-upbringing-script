@@ -36,8 +36,10 @@ class V4L2FrameSource:
             self._cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
             
             # Force MJPG for USB 2.0 bandwidth (raw YUYV caps at ~5fps at 1080p)
-            fourcc = cv2.VideoWriter_fourcc(*'MJPG')
-            self._cap.set(cv2.CAP_PROP_FOURCC, fourcc)
+            # OpenCV 5.x removed the module-level VideoWriter_fourcc();
+            # fall back across versions.
+            fourcc_fn = getattr(cv2, "VideoWriter_fourcc", None) or cv2.VideoWriter.fourcc
+            self._cap.set(cv2.CAP_PROP_FOURCC, fourcc_fn(*'MJPG'))
             
             self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
