@@ -1,0 +1,22 @@
+# PlatformIO build artifacts
+.pio/
+sdkconfig
+sdkconfig.old
+*.map
+*.elf
+*.bin
+
+# Vendored ESP-IDF managed component (re-fetchable, see README):
+#   mkdir -p components && cd components
+#   curl -sSfL -o esp_tinyusb.zip \
+#     "https://components-file.espressif.com/components/espressif/esp_tinyusb/3.0.1/espressif__esp_tinyusb-v3.0.1.zip"
+#   unzip -q esp_tinyusb.zip && mkdir -p esp_tinyusb
+#   mv <extracted files> esp_tinyusb/ && rm esp_tinyusb.zip
+components/esp_tinyusb/
+
+# Local credentials (never commit)
+include/config.h
+
+# Python
+__pycache__/
+*.pyc

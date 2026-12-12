@@ -1,0 +1,21 @@
+# ESP-IDF configuration for Swarm KVM ESP32-S3 actuator
+# Copy to sdkconfig.defaults and adjust for your environment
+
+# TinyUSB configuration
+CONFIG_TINYUSB=y
+CONFIG_TINYUSB_HID=y
+CONFIG_TINYUSB_HID_COUNT=1
+
+# Disable USB modem sleep for instant wake
+CONFIG_ESP_WIFI_ENABLED=y
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_PM_ENABLE=n
+
+# MQTT client (will be linked via component or manual integration)
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=n
+
+# FreeRTOS settings
+CONFIG_FREERTOS_HZ=1000
+
+# Flash size (matches esp32-s3-devkitc-1 board default; adjust for your board)
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y

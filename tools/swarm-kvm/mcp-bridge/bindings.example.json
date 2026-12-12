@@ -1,0 +1,12 @@
+{
+  "targets": {
+    "node-1": {
+      "capture_url": "http://192.168.1.100:8095",
+      "actuator_id": "esp32-kvm-01"
+    },
+    "node-2": {
+      "capture_url": "http://192.168.1.101:8095",
+      "actuator_id": "esp32-kvm-02"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+mcp<2
+httpx
+paho-mqtt>=1.6.0

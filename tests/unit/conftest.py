@@ -29,6 +29,7 @@ modules_to_mock = [
     'opentelemetry.instrumentation.requests',
     'opentelemetry.sdk.trace.export',
     'pipecat.pipeline',
+    'pipecat.pipeline.worker',
     'pipecat.processors',
     'piper',
     'pipecat.vad',
