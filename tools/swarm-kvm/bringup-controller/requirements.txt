@@ -1,0 +1,4 @@
+# Runtime deps for the bringup-controller (keep lightweight).
+httpx>=0.27,<1
+PyYAML>=6.0,<7
+paho-mqtt>=1.6,<2

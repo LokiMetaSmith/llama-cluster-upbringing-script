@@ -145,6 +145,28 @@ else
     info "bindings.json not created yet (expected — copy from bindings.example.json)"
 fi
 
+# 6b. Bringup controller
+echo ""
+echo "6b. Bringup Controller"
+for f in "tools/swarm-kvm/bringup-controller/controller.py" \
+         "tools/swarm-kvm/bringup-controller/vlm_client.py" \
+         "tools/swarm-kvm/bringup-controller/targets.yaml" \
+         "tools/swarm-kvm/bringup-controller/Dockerfile" \
+         "tools/swarm-kvm/bringup-controller/bringup_controller.nomad" \
+         "tools/swarm-kvm/bringup-controller/profiles/dell_optiplex_7090.yaml"; do
+    if [ -f "$f" ]; then
+        pass "$f exists"
+    else
+        fail "$f missing"
+    fi
+done
+
+if python3 -c "import yaml" 2>/dev/null; then
+    pass "Module available: yaml (PyYAML)"
+else
+    fail "Missing dependency: PyYAML (run: uv pip install pyyaml)"
+fi
+
 # 7. Hardware smoke test
 echo ""
 echo "7. Hardware Smoke Test"

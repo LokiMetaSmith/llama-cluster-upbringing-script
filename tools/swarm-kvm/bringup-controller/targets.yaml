@@ -1,0 +1,35 @@
+# Swarm KVM bringup-controller target registry.
+#
+# Each target binds:
+#   capture_url   - capture-node HTTP base URL (Consul service DNS or IP:8095)
+#   actuator_id   - ESP32-S3 MQTT actuator id (topic prefix kvm/<actuator_id>/...)
+#   mac           - target NIC MAC for DHCP lease lookup / PXE matching
+#   board_profile - filename (without .yaml) under profiles/
+#   verification  - PXE polling + timeout tuning
+#
+# No secrets here. MQTT broker address comes from env (MQTT_HOST/MQTT_PORT).
+
+profiles_dir: profiles
+
+targets:
+  node-04:
+    capture_url: "http://capture-node.service.consul:8095"
+    actuator_id: "kvm-node-04"
+    mac: "52:54:00:aa:bb:04"
+    board_profile: "dell_optiplex_7090"
+    verification:
+      pxe_timeout_sec: 900
+      poll_interval_sec: 7
+      dhcp_lease_path: "/var/lib/dhcp/dhcpd.leases"
+      ssh_port: 22
+
+  node-05:
+    capture_url: "http://capture-node.service.consul:8095"
+    actuator_id: "kvm-node-05"
+    mac: "52:54:00:aa:bb:05"
+    board_profile: "dell_optiplex_7090"
+    verification:
+      pxe_timeout_sec: 900
+      poll_interval_sec: 7
+      dhcp_lease_path: "/var/lib/dhcp/dhcpd.leases"
+      ssh_port: 22

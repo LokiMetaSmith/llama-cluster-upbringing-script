@@ -117,7 +117,11 @@ def compute_diff(frame_a: bytes, frame_b: bytes) -> float:
 
         a = cv2.imdecode(np.frombuffer(frame_a, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
         b = cv2.imdecode(np.frombuffer(frame_b, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-        if a is None or b is None or a.shape != b.shape:
+        if a is None or b is None:
+            # Undecodable stream (corrupt JPEG): fall back to byte equality
+            # so identical frames still count as "settled".
+            return 0.0 if frame_a == frame_b else 255.0
+        if a.shape != b.shape:
             return 255.0
         return float(np.mean(cv2.absdiff(a, b)))
     except ImportError:

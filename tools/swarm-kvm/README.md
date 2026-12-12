@@ -151,6 +151,80 @@ python server.py --bindings bindings.json --mqtt-host mqtt.example.com --mqtt-po
 }
 ```
 
+### 4. Bringup Controller (Cluster-Native State Machine)
+
+The bringup-controller runs the deterministic **BIOS → PXE → SSH** state
+machine itself, so the cluster (not an interactive agent) brings up spare
+machines. It is a Nomad **parameterized batch job** — one dispatch per
+target — and only calls a local OpenAI-compatible VLM endpoint for visual
+reasoning (BIOS menu navigation, boot-failure diagnosis).
+
+**Phases** (strict order; the per-target lock is always released in
+`finally`, including on SIGTERM):
+
+1. `LOCK` — exclusive per-`target_id` lock: Consul KV session lock when
+   `CONSUL_HTTP_ADDR` is set, advisory file lock otherwise (`InMemoryLock`
+   in tests).
+2. `VERIFY` — capture-node `/health` green, actuator online, binding
+   verification (NumLock frame-diff) before any BIOS mutation.
+3. `BIOS` — settled frame; if not in BIOS/UEFI, ESP32 `spam_key` macro from
+   the board profile (`bios_entry_key`, then `fallback_entry_key` once).
+   Then a bounded VLM-guided step loop (`max_bios_steps`, default 40):
+   each step sends the settled JPEG + `target_settings` + `navigation` +
+   `forbidden_menus` and requires strict JSON back
+   (`screen_state` / `current_menu` / `action` / `key` / `verified_settings`
+   / `reason`). Actions targeting `safety_guards.forbidden_menus` are
+   **rejected controller-side** (ESC back-out + violation recorded).
+4. `PXE` — network-first polling (DHCP lease lookup + TCP/22) every
+   `poll_interval_sec` up to `pxe_timeout_sec`. The VLM is called only when
+   the machine stalls (no lease after 3 polls) and returns
+   `{root_cause, recoverable, recommended_action}`; a recoverable
+   `reenter_bios` diagnosis triggers exactly one re-entry retry.
+5. `SSH_HANDOFF` — stop KVM interaction, emit the JSON summary
+   (`target_id`, `bios_changes`, `pxe_status`, `ssh_host`, `diagnosis`,
+   `violations`), run optional `BRINGUP_HOOK_CMD`, exit 0.
+6. `RELEASE` — always runs.
+
+**Configuration** (`bringup-controller/targets.yaml` + `profiles/*.yaml`):
+
+| Env var | Purpose |
+| :-- | :-- |
+| `TARGET_ID` / `NOMAD_META_target_id` | target to bring up (required) |
+| `SWARM_KVM_TARGETS_FILE` | path to `targets.yaml` |
+| `VLM_API_BASE` | OpenAI-compatible base, e.g. `http://llama-vlm.service.consul:8080/v1` |
+| `VLM_MODEL` / `NOMAD_META_vlm_model` | VLM model name |
+| `VLM_API_KEY` | optional bearer token |
+| `MQTT_HOST` / `MQTT_PORT` | ESP32 actuator broker (default `localhost:1883`) |
+| `CONSUL_HTTP_ADDR` | enables Consul KV session locking |
+| `BRINGUP_HOOK_CMD` | optional shell hook after SSH handoff |
+| `DRY_RUN` / `NOMAD_META_dry_run` | record HID commands instead of sending |
+
+**Mock run (no hardware, no VLM):**
+
+```bash
+cd tools/swarm-kvm/bringup-controller
+SWARM_KVM_TARGETS_FILE=targets.yaml python controller.py --mock --target-id node-04
+```
+
+**Nomad dispatch:**
+
+```bash
+cd tools/swarm-kvm/bringup-controller
+docker build -t bringup-controller:local .
+nomad run bringup_controller.nomad   # register
+
+nomad job dispatch -meta target_id=node-04 bringup-controller
+nomad job dispatch -meta target_id=node-05 -meta vlm_model=llama-vlm-8b bringup-controller
+nomad job dispatch -meta target_id=node-05 -meta dry_run=true bringup-controller
+```
+
+Dispatch metadata arrives in the task as `NOMAD_META_*` env vars, which
+`controller.py` reads directly. The job uses Consul DNS service discovery
+(`llama-vlm.service.consul`, `mosquitto.service.consul`,
+`consul.service.consul`) — register your VLM job with a `llama-vlm` service
+block; note port 8080 on the controller node is Traefik's API, so keep the
+VLM on its own host/port and point `VLM_API_BASE` accordingly.
+
 ## Binding Configuration
 
 `bindings.json` maps logical target names to physical hardware:

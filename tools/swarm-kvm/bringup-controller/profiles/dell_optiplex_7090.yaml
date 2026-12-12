@@ -1,0 +1,54 @@
+# Board profile: Dell OptiPlex 7090 (UEFI)
+#
+# Deterministic BIOS entry + VLM-guided configuration contract for the
+# bringup-controller. The VLM never improvises outside target_settings and
+# navigation; safety_guards.forbidden_menus is enforced controller-side.
+
+name: dell_optiplex_7090
+
+post_and_entry:
+  # Key spammed during power-on to interrupt POST (Dell: F2 for setup).
+  bios_entry_key: "F2"
+  # Retry key if POST was missed (Dell: DEL also works on some boards).
+  fallback_entry_key: "DEL"
+  macro_interval_ms: 150
+  macro_duration_ms: 8000
+  # Seconds to wait after the macro before re-grabbing the screen.
+  post_settle_sec: 6
+
+target_settings:
+  - "Boot configuration: Boot List Option = UEFI"
+  - "Secure Boot: Secure Boot Enable = Disabled"
+  - "Performance: Enable UEFI Network Stack = Enabled"
+  - "POST behavior: Fastboot = Thorough (PXE needs full POST)"
+
+navigation:
+  - menu: "General"
+    note: "Landing page; System Information shows firmware version."
+  - menu: "Boot Configuration"
+    path: ["RIGHT to Boot section", "ENTER"]
+    note: "Set Boot List Option = UEFI."
+  - menu: "Security"
+    path: ["RIGHT to Security", "ENTER"]
+    note: "Secure Boot -> Secure Boot Enable = Disabled."
+  - menu: "POST Behavior"
+    path: ["RIGHT to POST Behavior", "ENTER"]
+    note: "Enable UEFI Network Stack; Fastboot = Thorough."
+  - menu: "Exit"
+    path: ["RIGHT to Exit", "ENTER"]
+    note: "Save Changes And Exit (F10) applies everything."
+
+safety_guards:
+  # Menus the VLM must never navigate into, even if asked by a bad prompt.
+  # Controller rejects any decision whose current_menu matches (case-insensitive
+  # substring) and forces an ESC back-out instead.
+  forbidden_menus:
+    - "Flash Update"
+    - "BIOS Downgrade"
+    - "BIOS Recovery"
+    - "Restore Settings"
+    - "Secure Erase"
+    - "Data Wipe"
+
+# Hard cap on VLM-guided BIOS steps (each step = one frame + one VLM call).
+max_bios_steps: 40

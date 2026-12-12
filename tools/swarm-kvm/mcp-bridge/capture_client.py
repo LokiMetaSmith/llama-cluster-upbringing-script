@@ -46,14 +46,23 @@ class CaptureClient:
 
 
 class MockCaptureClient:
-    """Returns canned frames; used in tests and mock mode."""
+    """Returns canned frames; used in tests and mock mode.
 
-    def __init__(self, frame: Optional[bytes] = None):
+    With vary=True each grab returns different bytes, so frame-diff
+    heuristics (e.g. verify_binding) observe a changing screen.
+    """
+
+    def __init__(self, frame: Optional[bytes] = None, vary: bool = False):
         self.frame = frame or b"\xff\xd8\xff\xe0" + b"\x00" * 50
+        self.vary = vary
         self.calls: list[dict] = []
+        self._counter = 0
 
     def grab_frame(self, settle: bool = False, **kwargs) -> bytes:
         self.calls.append({"settle": settle, **kwargs})
+        if self.vary:
+            self._counter += 1
+            return self.frame + self._counter.to_bytes(4, "big")
         return self.frame
 
     def ocr(self) -> str:

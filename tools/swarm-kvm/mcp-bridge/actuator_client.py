@@ -102,6 +102,14 @@ class MqttActuatorClient:
             self._client.loop_start()
             self._connected = True
 
+    def connect(self) -> None:
+        """Establish the broker connection up front (used by verify phases)."""
+        self._ensure_client()
+
+    def is_online(self) -> bool:
+        """True if a broker connection has been established."""
+        return self._connected
+
     def _publish(self, suffix: str, payload: dict):
         self._ensure_client()
         topic = f"kvm/{self.actuator_id}/{suffix}"
@@ -123,8 +131,12 @@ class MqttActuatorClient:
 class MockActuatorClient:
     """Records all commands sent; used in tests and dry-run mode."""
 
-    def __init__(self):
+    def __init__(self, online: bool = True):
         self.commands: list[dict] = []
+        self._online = online
+
+    def is_online(self) -> bool:
+        return self._online
 
     def send_key(self, key: str, modifiers: Optional[list[str]] = None) -> None:
         payload = key_payload(key, modifiers)
