@@ -131,6 +131,21 @@
   become: yes
   notify: Restart nomad
 
+- name: Check if app user exists for Nomad CLI group access
+  ansible.builtin.command: "id -un {{ target_user | default('pipecatapp') }}"
+  register: nomad_cli_user_check
+  changed_when: false
+  failed_when: false
+  become: yes
+
+- name: Ensure app user is in nomad group (to read CLI TLS certs)
+  ansible.builtin.user:
+    name: "{{ target_user | default('pipecatapp') }}"
+    groups: nomad
+    append: yes
+  become: yes
+  when: nomad_cli_user_check.rc == 0
+
 - name: Create Nomad data directory
   ansible.builtin.file:
     path: "{{ nomad_data_dir }}"

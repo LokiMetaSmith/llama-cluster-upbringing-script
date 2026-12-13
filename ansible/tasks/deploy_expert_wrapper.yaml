@@ -66,11 +66,7 @@
     - name: "Expert {{ expert_name }} : Check if job exists"
       ansible.builtin.command:
         cmd: "/usr/local/bin/nomad job status expert-{{ expert_name }}"
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_job_status_check
       failed_when: false
       changed_when: false
@@ -78,11 +74,7 @@
     - name: "Expert {{ expert_name }} : Purge existing nomad job"
       ansible.builtin.command:
         cmd: "/usr/local/bin/nomad job stop -purge expert-{{ expert_name }}"
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_purge_result
       failed_when: false
       when: expert_job_status_check.rc == 0
@@ -95,11 +87,7 @@
         -var="service_name=expert-api-{{ expert_name }}"
         -var="rpc_pool_job_name=llamacpp-rpc-pool"
         /tmp/expert-{{ expert_name }}.nomad
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       changed_when: true
       register: expert_job_run
 
@@ -116,11 +104,7 @@
         -var="service_name=expert-api-{{ expert_name }}"
         -var="rpc_pool_job_name=llamacpp-rpc-pool"
         /tmp/expert-{{ expert_name }}.nomad
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_job_plan_debug
       failed_when: false
       changed_when: false
@@ -141,11 +125,7 @@
     - name: "Expert {{ expert_name }} : Get job status"
       ansible.builtin.command:
         cmd: /usr/local/bin/nomad job status -verbose expert-{{ expert_name }}
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_job_status
       failed_when: false
 
@@ -156,11 +136,7 @@
     - name: "Expert {{ expert_name }} : Get allocations"
       ansible.builtin.command:
         cmd: /usr/local/bin/nomad job allocs -json expert-{{ expert_name }}
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_allocs
       failed_when: false
 
@@ -184,11 +160,7 @@
     - name: "Expert {{ expert_name }} : Fetch logs (stdout)"
       ansible.builtin.command:
         cmd: "/usr/local/bin/nomad alloc logs {{ expert_alloc_id.stdout }} expert-{{ expert_name }}"
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_logs_stdout
       failed_when: false
       when: expert_alloc_id.stdout | length > 0
@@ -201,11 +173,7 @@
     - name: "Expert {{ expert_name }} : Fetch logs (stderr)"
       ansible.builtin.command:
         cmd: "/usr/local/bin/nomad alloc logs -stderr {{ expert_alloc_id.stdout }} expert-{{ expert_name }}"
-      environment:
-        NOMAD_ADDR: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "/etc/nomad.d/tls/ca.pem"
-        NOMAD_CLIENT_CERT: "/etc/nomad.d/tls/cert.pem"
-        NOMAD_CLIENT_KEY: "/etc/nomad.d/tls/key.pem"
+      environment: "{{ nomad_cli_env }}"
       register: expert_logs_stderr
       failed_when: false
       when: expert_alloc_id.stdout | length > 0

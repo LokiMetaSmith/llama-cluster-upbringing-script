@@ -15,7 +15,19 @@ echo "    AGENT PREFLIGHT CHECKLIST       "
 echo "======================================"
 
 echo ""
-echo "[1/4] Running Linters (scripts/lint.sh)..."
+echo "[1/5] Nomad TLS Invariant Guardrail..."
+# Nomad CLI tasks must use the dedicated CLI certs (cli.cert.pem/cli.key.pem),
+# never the daemon certs (cert.pem/key.pem, 0600 nomad:nomad). See AGENTS.md
+# "Nomad TLS & Privilege Invariant".
+if grep -rnE "NOMAD_CLIENT_(CERT|KEY).*/(cert|key)\.pem" playbooks/ ansible/; then
+    echo "❌ ERROR: Nomad CLI tasks must use cli.cert.pem / cli.key.pem, not daemon cert.pem / key.pem."
+    EXIT_CODE=1
+else
+    echo "✅ Nomad TLS invariant: no daemon certs referenced by CLI tasks."
+fi
+
+echo ""
+echo "[2/5] Running Linters (scripts/lint.sh)..."
 ./scripts/lint.sh
 if [ $? -ne 0 ]; then
     echo "❌ Linters failed."
@@ -25,7 +37,7 @@ else
 fi
 
 echo ""
-echo "[2/4] Running Static Analysis (mypy)..."
+echo "[3/5] Running Static Analysis (mypy)..."
 if command -v mypy &> /dev/null; then
     mypy pipecatapp scripts
     if [ $? -ne 0 ]; then
@@ -40,7 +52,7 @@ else
 fi
 
 echo ""
-echo "[3/4] Running Dead Code Detection (vulture)..."
+echo "[4/5] Running Dead Code Detection (vulture)..."
 if command -v vulture &> /dev/null; then
     vulture
     if [ $? -ne 0 ]; then
@@ -55,7 +67,7 @@ else
 fi
 
 echo ""
-echo "[4/4] Running Unit Tests with Coverage (pytest)..."
+echo "[5/5] Running Unit Tests with Coverage (pytest)..."
 if command -v pytest &> /dev/null; then
     # We only care if tests pass, coverage drop doesn't strictly fail unless configured later,
     # but we generate the report for the agent to review.
