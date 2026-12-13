@@ -2,6 +2,7 @@ import os
 import re
 import json
 import asyncio
+import inspect
 import logging
 import tracemalloc
 import requests
@@ -61,8 +62,12 @@ except ImportError:
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 
-# Setup OpenTelemetry Tracer Provider if available
-if HAS_OTEL:
+# Setup OpenTelemetry Tracer Provider if available.
+# The isclass guard prevents a mocked TracerProvider (e.g. when
+# opentelemetry.sdk is stubbed out in tests) from being installed as the
+# process-global tracer provider, which would poison trace.get_tracer()
+# in every module imported afterwards.
+if HAS_OTEL and inspect.isclass(TracerProvider):
     resource = Resource(attributes={"service.name": "pipecatapp"})
     provider = TracerProvider(resource=resource)
     # Only configure the OTLP exporter if the endpoint is provided to avoid errors when tracing is not expected

@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import MagicMock, patch
 from pipecatapp.tools.dependency_scanner_tool import DependencyScannerTool
@@ -63,7 +64,7 @@ class TestDependencyScanner(unittest.TestCase):
         if hasattr(runner, "fast_executor"):
             runner.fast_executor.scanner = mock_scanner_instance
 
-        result = runner.run_code_in_sandbox("print('hello')", libraries=["vulnerable-lib"])
+        result = asyncio.run(runner.run_code_in_sandbox("print('hello')", libraries=["vulnerable-lib"]))
 
         # Debugging output if assertion fails
         if "Operation blocked by security policy" not in result:
@@ -100,7 +101,7 @@ class TestDependencyScanner(unittest.TestCase):
             runner.executor.scanner = mock_scanner_instance
         if hasattr(runner, "fast_executor"):
             runner.fast_executor.scanner = mock_scanner_instance
-        result = runner.run_code_in_sandbox("print('hello')", libraries=["safe-lib"])
+        result = asyncio.run(runner.run_code_in_sandbox("print('hello')", libraries=["safe-lib"]))
 
         self.assertEqual(result, "Success")
         mock_scanner_instance.scan_package.assert_called_once_with("safe-lib", None)

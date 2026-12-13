@@ -67,6 +67,14 @@ class DatalogEngine:
         # Support map for derived facts: fact_key -> Set of (rule_index, premise_fact_keys_tuple)
         self.support: Dict[Tuple[str, Tuple[Any, ...]], Set[Tuple[int, Tuple[Tuple[str, Tuple[Any, ...]], ...]]]] = {}
 
+        # Program AST Analysis Relational Facts Cache
+        self.ast_facts: Dict[str, List[tuple]] = {
+            "defines_function": [],   # (file, func_name, lineno)
+            "calls_function": [],     # (file, caller_func, callee_func, lineno)
+            "imports_module": [],     # (file, imported_module)
+            "defines_class": [],      # (file, class_name, lineno)
+        }
+
         self._initialize_mutual_credit()
 
     def _initialize_mutual_credit(self):
@@ -91,14 +99,6 @@ class DatalogEngine:
                 total_deducted += float(fact.args[1])
 
         return base_val - total_deducted
-
-        # Program AST Analysis Relational Facts Cache
-        self.ast_facts: Dict[str, List[tuple]] = {
-            "defines_function": [],   # (file, func_name, lineno)
-            "calls_function": [],     # (file, caller_func, callee_func, lineno)
-            "imports_module": [],     # (file, imported_module)
-            "defines_class": [],      # (file, class_name, lineno)
-        }
 
     # --- AST Program Analysis Methods ---
 

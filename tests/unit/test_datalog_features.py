@@ -4,6 +4,7 @@ import tempfile
 from pipecatapp.datalog_memory import DatalogMemory
 from pipecatapp.tools.datalog_extraction_tool import DatalogExtractionTool
 from pipecatapp.workflow.nodes.datalog_nodes import DatalogStateNode
+from pipecatapp.workflow.context import WorkflowContext
 from pipecatapp.pmm_memory import PMMMemory
 
 def test_datalog_extraction_tool():
@@ -54,22 +55,28 @@ def test_datalog_memory_hybrid_query():
         assert len(hybrid_res["matching_events"]) >= 1
 
 
-def test_datalog_workflow_node():
+async def test_datalog_workflow_node():
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = os.path.join(tmpdir, "test_node.db")
         pmm = PMMMemory(db_path=db_path)
         mem = DatalogMemory(pmm=pmm)
 
-        node = DatalogStateNode(
-            config={
-                "id": "test_node_1",
-                "action": "assert",
-                "predicate": "active_target",
-                "args": ["host_10_0_0_1"],
-                "datalog_memory": mem
-            }
-        )
+        wf_def = {
+            "name": "datalog_node_test",
+            "nodes": [
+                {
+                    "id": "test_node_1",
+                    "action": "assert",
+                    "predicate": "active_target",
+                    "args": ["host_10_0_0_1"],
+                    "datalog_memory": mem
+                }
+            ]
+        }
+        context = WorkflowContext(workflow_definition=wf_def)
+        node = DatalogStateNode(config=wf_def["nodes"][0])
 
-        res = node.execute(context=None)
+        await node.execute(context)
+        res = context.node_outputs["test_node_1"]
         assert res["status"] == "success"
         assert "active_target('host_10_0_0_1')" in res["fact"]

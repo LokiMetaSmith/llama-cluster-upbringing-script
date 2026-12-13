@@ -8,8 +8,8 @@ from pipecatapp.tools.planner_tool import PlannerTool
 def mock_twin_service():
     service = MagicMock()
     service.tools = {}
-    service.router_llm = MagicMock()
-    service.router_llm._client.base_url = "http://mock-llm:8000/v1"
+    service.moe_llm = MagicMock()
+    service.moe_llm._client.base_url = "http://mock-llm:8000/v1"
     # Important: explicit None for attributes we test fallback on
     service.llm_base_url = None
     service.app_config = {}
@@ -21,31 +21,35 @@ def planner_tool(mock_twin_service):
     return PlannerTool(mock_twin_service)
 
 @pytest.mark.asyncio
-async def test_discover_llm_url_router_llm(planner_tool):
+async def test_discover_llm_url_moe_llm(planner_tool):
     url = await planner_tool._discover_llm_url()
     assert url == "http://mock-llm:8000/v1"
 
 @pytest.mark.asyncio
 async def test_discover_llm_url_fallback(planner_tool):
-    # Remove router_llm to trigger fallback
-    del planner_tool.twin_service.router_llm
+    # Remove moe_llm to trigger the fallback chain
+    del planner_tool.twin_service.moe_llm
 
     # Ensure other attributes don't interfere
     planner_tool.twin_service.llm_base_url = None
 
-    # Mock fallback to default
-    url = await planner_tool._discover_llm_url()
-    port = os.getenv("ROUTER_PORT", "8081")
-    assert url == f"http://127.0.0.1:{port}/v1"
+    # Mock Consul discovery and network scan to fail, forcing the default
+    with patch("httpx.AsyncClient.get", new=AsyncMock(side_effect=Exception("no consul"))), \
+         patch("pipecatapp.tools.planner_tool.scan_network_for_llms", new=AsyncMock(return_value=None)):
+        url = await planner_tool._discover_llm_url()
+    cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
+    assert url == f"http://{cluster_ip}:8081/v1"
 
 @pytest.mark.asyncio
 async def test_discover_llm_url_env_var(planner_tool):
-    # Remove router_llm to trigger fallback
-    del planner_tool.twin_service.router_llm
+    # Remove moe_llm to trigger the fallback chain
+    del planner_tool.twin_service.moe_llm
     planner_tool.twin_service.llm_base_url = None
 
-    # Mock env var
-    with patch.dict(os.environ, {"LLAMA_API_URL": "http://env-override:9999/v1"}):
+    # Mock env var; Consul discovery and network scan must fail to reach it
+    with patch.dict(os.environ, {"LLAMA_API_URL": "http://env-override:9999/v1"}), \
+         patch("httpx.AsyncClient.get", new=AsyncMock(side_effect=Exception("no consul"))), \
+         patch("pipecatapp.tools.planner_tool.scan_network_for_llms", new=AsyncMock(return_value=None)):
         url = await planner_tool._discover_llm_url()
         assert url == "http://env-override:9999/v1"
 

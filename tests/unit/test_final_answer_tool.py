@@ -2,10 +2,7 @@ import pytest
 import sys
 import os
 
-# Add the tools directory to the python path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'ansible', 'roles', 'pipecatapp', 'files', 'tools')))
-
-from final_answer_tool import FinalAnswerTool
+from pipecatapp.tools.final_answer_tool import FinalAnswerTool
 
 def test_final_answer_tool_initialization():
     tool = FinalAnswerTool()

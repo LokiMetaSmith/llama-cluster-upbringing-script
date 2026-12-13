@@ -7,6 +7,19 @@ from unittest.mock import MagicMock, AsyncMock, patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'pipecatapp')))
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'ansible', 'roles', 'pipecatapp', 'files')))
 
+# Snapshot prior state so the mocks below can be undone after import,
+# otherwise they leak into every test module collected after this one
+_mock_names = [
+    "pyaudio", "faster_whisper", "piper", "piper.voice",
+    "pipecat", "pipecat.frames", "pipecat.frames.frames",
+    "pipecat.pipeline", "pipecat.pipeline.pipeline",
+    "pipecat.pipeline.runner", "pipecat.pipeline.task",
+    "pipecat.processors", "pipecat.processors.frame_processor",
+    "pipecat.transports.local.audio",
+    "pipecat.services", "pipecat.services.openai", "pipecat.services.openai.llm",
+]
+_prior_modules = {name: sys.modules.get(name) for name in _mock_names}
+
 # Mock problematic modules before importing app
 sys.modules["pyaudio"] = MagicMock()
 sys.modules["faster_whisper"] = MagicMock()
@@ -46,6 +59,13 @@ sys.modules["pipecat.services.openai"] = mock_pipecat.services.openai
 sys.modules["pipecat.services.openai.llm"] = mock_pipecat.services.openai.llm
 
 from pipecatapp.app import discover_services, TwinService
+
+# Undo the sys.modules mocks now that the modules under test are imported
+for _name, _prior in _prior_modules.items():
+    if _prior is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _prior
 
 @pytest.mark.asyncio
 async def test_discover_services_monolith_mode():

@@ -24,8 +24,8 @@ def test_mqtt_template():
     # Check for absence of 'ports =' inside config block (docker driver)
     assert 'ports = ["mqtt", "ws"]' not in result, "ports definition should be removed from docker config when using host network"
 
-    # Check for presence of check_restart
-    assert 'check_restart' in result, "check_restart stanza is missing"
+    # check_restart was intentionally removed (9d214394): it was nested inside
+    # a check {} block, which is invalid Nomad syntax. Do not re-add it there.
 
     # Check for restart policy
     assert 'restart {' in result, "restart stanza is missing"

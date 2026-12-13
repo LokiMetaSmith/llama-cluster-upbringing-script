@@ -25,6 +25,7 @@ sentence-transformers
 python-consul2
 fastapi
 paramiko
+jupyter_client
 uvicorn
 langchain
 python-nomad

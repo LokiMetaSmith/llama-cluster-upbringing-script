@@ -29,6 +29,10 @@ mock_modules = [
     "workflow.nodes.llm_nodes", "workflow.nodes.tool_nodes", "workflow.nodes.system_nodes",
     "uvicorn", "transformers", "torch"
 ]
+# Snapshot prior state so the mocks below can be undone after import,
+# otherwise they leak into every test module collected after this one
+# (e.g. test_workflow.py would import MagicMock'd workflow.* packages).
+_prior_modules = {name: sys.modules.get(name) for name in mock_modules}
 for mod_name in mock_modules:
     sys.modules[mod_name] = MagicMock()
 
@@ -54,8 +58,15 @@ sys.modules['ultralytics'] = MagicMock()
 sys.modules['pipecat.services.openai'] = MagicMock()
 from pipecatapp.services.vision import initialize_vision_detector, YOLOv8Detector
 
+# Restore sys.modules now that the module under test has been imported.
+for mod_name, prior in _prior_modules.items():
+    if prior is None:
+        sys.modules.pop(mod_name, None)
+    else:
+        sys.modules[mod_name] = prior
+
 # Correct patch target is where the object is looked up
-@patch('pipecatapp.services.vision.MoondreamDetector')
+@patch('pipecatapp.moondream_detector.MoondreamDetector', new_callable=MagicMock)
 @patch('pipecatapp.services.vision.YOLOv8Detector')
 def test_vision_selection_primary_succeeds(mock_yolo, mock_moondream):
     """Test that the correct primary model is chosen and initialized."""
@@ -77,7 +88,7 @@ def test_vision_selection_primary_succeeds(mock_yolo, mock_moondream):
     mock_moondream.assert_called_once()
     assert detector == mock_moondream.return_value
 
-@patch('pipecatapp.services.vision.MoondreamDetector')
+@patch('pipecatapp.moondream_detector.MoondreamDetector', new_callable=MagicMock)
 @patch('pipecatapp.services.vision.YOLOv8Detector', side_effect=Exception("YOLO failed"))
 def test_vision_selection_fallback_succeeds(mock_yolo, mock_moondream):
     """Test that the fallback model is used when the primary one fails."""
@@ -88,7 +99,7 @@ def test_vision_selection_fallback_succeeds(mock_yolo, mock_moondream):
     mock_moondream.assert_called_once()
     assert detector == mock_moondream.return_value
 
-@patch('pipecatapp.services.vision.MoondreamDetector', side_effect=Exception("Moondream failed"))
+@patch('pipecatapp.moondream_detector.MoondreamDetector', new_callable=MagicMock, side_effect=Exception("Moondream failed"))
 @patch('pipecatapp.services.vision.YOLOv8Detector', side_effect=Exception("YOLO failed"))
 def test_vision_selection_both_fail(mock_yolo, mock_moondream):
     """Test that a dummy detector is returned when both models fail."""

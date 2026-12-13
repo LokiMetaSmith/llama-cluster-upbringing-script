@@ -10,6 +10,11 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'pipecatapp')))
 
 import sys
+# Snapshot prior state so the mocks below can be undone after import,
+# otherwise they leak into every test module collected after this one
+# (e.g. pytest.approx reads sys.modules['numpy'] at assert time).
+_mock_names = ['numpy', 'services.gemma_e2b_service']
+_prior_modules = {name: sys.modules.get(name) for name in _mock_names}
 sys.modules['numpy'] = MagicMock()
 sys.modules['services.gemma_e2b_service'] = MagicMock()
 
@@ -31,6 +36,13 @@ sys.modules['watchdog.observers'] = mock_watchdog.observers
 sys.modules['watchdog.events'] = mock_watchdog.events
 
 from services.obsidian_gardener import ObsidianGardener
+
+# Undo the sys.modules mocks now that the module under test is imported
+for _name, _prior in _prior_modules.items():
+    if _prior is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _prior
 
 class TestObsidianGardener(unittest.IsolatedAsyncioTestCase):
 

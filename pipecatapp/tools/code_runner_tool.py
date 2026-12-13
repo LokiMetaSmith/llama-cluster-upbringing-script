@@ -183,7 +183,9 @@ class JupyterSandboxExecutor(SandboxExecutor):
                     break
             except queue.Empty:
                 continue
-            except TimeoutError: # asyncio.TimeoutError
+            except (asyncio.TimeoutError, TimeoutError):
+                # asyncio.TimeoutError only aliases the builtin on 3.11+;
+                # catch both so a slow iopub doesn't abort the wait loop
                 continue
             except Exception as e:
                 output += f"\nInternal Error receiving message: {e}"

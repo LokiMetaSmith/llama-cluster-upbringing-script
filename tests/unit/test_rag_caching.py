@@ -20,6 +20,10 @@ def test_strict_caching():
     # We also need to patch os.path.getmtime
     with patch('rag_tool.os.path.getmtime', return_value=12345.0) as mock_mtime:
         # We need to monkeypatch the internal TextLoader import since it's imported inside the function
+        langchain_community = pytest.importorskip(
+            "langchain_community",
+            reason="langchain_community is an optional runtime dependency of rag_tool",
+        )
         import langchain_community.document_loaders
         with patch('langchain_community.document_loaders.TextLoader', new=mock_loader_class):
 
