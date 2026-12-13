@@ -1,8 +1,8 @@
 [Unit]
 Description=Nomad Agent
 Documentation=https://www.nomadproject.io/docs/
-Wants=consul.service network-online.target
-After=consul.service network-online.target
+Wants=consul.service network-online.target docker.service
+After=consul.service network-online.target docker.service
 
 [Service]
 User=root
