@@ -395,13 +395,13 @@
   copy:
     src: "{{ nomad_temp_cert_dir }}/cli.{{ item.src }}"
     dest: "{{ nomad_tls_dir }}/cli.{{ item.dest }}"
-    mode: '0644'
+    mode: "{{ item.mode }}"
     owner: nomad
     group: nomad
     remote_src: no
   loop:
-    - { src: 'pem', dest: 'cert.pem' }
-    - { src: 'key', dest: 'key.pem' }
+    - { src: 'pem', dest: 'cert.pem', mode: '0644' }
+    - { src: 'key', dest: 'key.pem', mode: '0640' }
   become: yes
   when: not ansible_check_mode or ca_cert_stat.stat.exists
   notify: Restart nomad

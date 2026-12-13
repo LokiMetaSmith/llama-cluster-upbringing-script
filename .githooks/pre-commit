@@ -1,6 +1,13 @@
 #!/bin/bash
 # Pre-commit check for cluster upbringing infrastructure
 
+# Nomad TLS invariant: CLI tasks must use cli.cert.pem/cli.key.pem, never the
+# daemon certs (cert.pem/key.pem, 0600 nomad:nomad). See AGENTS.md.
+if grep -rnE "NOMAD_CLIENT_(CERT|KEY).*/(cert|key)\.pem" playbooks/ ansible/; then
+    echo "ERROR: Nomad CLI tasks must use cli.cert.pem / cli.key.pem, not daemon cert.pem / key.pem."
+    exit 1
+fi
+
 # We only run these checks if bootstrap.sh is staged
 if git diff --cached --name-only | grep -q "bootstrap.sh"; then
     echo "Running pre-commit checks for bootstrap.sh..."

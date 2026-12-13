@@ -15,6 +15,16 @@ You must strictly adhere to the following rules, tools, and workflows. Do not de
 
 ---
 
+## 🔐 NOMAD TLS & PRIVILEGE INVARIANT
+
+* **Daemon certs vs CLI certs:** `cert.pem`/`key.pem` in `/etc/nomad.d/tls/` (`0600 nomad:nomad`) are the Nomad **server/client daemon** identities and are off-limits to users. `cli.cert.pem`/`cli.key.pem` (`0640 nomad:nomad`) are the dedicated **CLI** credentials.
+* **Who uses CLI certs:** All Ansible `nomad` CLI tasks (`command`/`shell`/`raw`), `pipecatapp`, and `smol_agent` workloads — the latter two access the CLI key via `nomad` group membership (managed in `ansible/roles/nomad/tasks/main.yaml`).
+* **Single source of truth:** Every Nomad CLI task must set `environment: "{{ nomad_cli_env }}"` (defined in `group_vars/all.yaml`). If a task needs extra env vars, merge with `combine`, e.g. `environment: "{{ nomad_cli_env | combine({'NOMAD_TOKEN': ...}) }}"`. Never hand-roll `NOMAD_CLIENT_CERT`/`NOMAD_CLIENT_KEY` paths.
+* **Never `become: true` for TLS errors:** If `nomad` fails with `open /etc/nomad.d/tls/*.pem: permission denied`, do NOT add `become: true` (running the CLI as root masks the real defect and violates least privilege). Fix the cert path (use the `cli.*` certs) or the `nomad` group membership instead.
+* **Enforced by CI:** `scripts/agent_preflight.sh` and `.githooks/pre-commit` fail if any file under `playbooks/` or `ansible/` points `NOMAD_CLIENT_CERT`/`NOMAD_CLIENT_KEY` at the daemon `cert.pem`/`key.pem`.
+
+---
+
 ## 🧱 ARCHITECTURAL STABILITY: The Hierarchy of Stability (Anti-Looping Guardrails)
 
 Agents working in this repository frequently fall into an "agent loop" (fixing an application-level bug by breaking Nomad, Consul, IPFS, or TLS, then breaking the application while trying to fix the mesh). To permanently eliminate this loop, you MUST obey the **Hierarchy of Stability**:

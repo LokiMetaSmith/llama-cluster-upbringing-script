@@ -13,6 +13,13 @@ Certificate Requirements: When troubleshooting mesh or cluster SSL errors, verif
 
 No Band-Aids: "Green" pipelines achieved by disabling security are considered critical failures. Absolute mesh security and zero-trust integrity supersede task completion speed.
 
+## 🔐 Nomad TLS & Privilege Invariant
+
+*   **Rule T.1:** Daemon certs (`cert.pem`/`key.pem`, `0600 nomad:nomad` in `/etc/nomad.d/tls/`) are for the Nomad server/client **daemons only**. They must never be referenced by Ansible CLI tasks or application users.
+*   **Rule T.2:** CLI certs (`cli.cert.pem`/`cli.key.pem`, `0640 nomad:nomad`) are for all Ansible `nomad` CLI tasks, `pipecatapp`, and `smol_agent`, which access the key via `nomad` group membership.
+*   **Rule T.3:** All Nomad CLI tasks must use `environment: "{{ nomad_cli_env }}"` (defined in `group_vars/all.yaml`); merge extra vars with `combine` rather than duplicating the block.
+*   **Rule T.4:** Never add `become: true` to fix a Nomad TLS `permission denied` error. Fix the cert path (`cli.*` certs) or `nomad` group membership instead. `scripts/agent_preflight.sh` and `.githooks/pre-commit` enforce T.2 by failing on any `NOMAD_CLIENT_CERT`/`NOMAD_CLIENT_KEY` reference to daemon `cert.pem`/`key.pem`.
+
 ## 1. Network Architecture (Non-Negotiable)
 
 *   **Rule 1.1:** All node-to-node and cluster-internal communication **must strictly use the `tailscale0` interface** (the 100.x.x.x mesh network).
