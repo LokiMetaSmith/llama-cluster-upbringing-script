@@ -44,6 +44,15 @@ def test_pxe_server_nomad_template():
     assert 'check_restart {' in result, "pxe-http check must include check_restart"
     assert 'grace           = "60s"' in result, "check_restart must define a startup grace period"
 
+    # Check for controller affinity, capabilities, and boot-time Docker readiness wait
+    assert 'affinity {' in result, "pxe_server.nomad.j2 must include controller affinity"
+    assert 'cap_add      = ["NET_RAW", "NET_BIND_SERVICE", "NET_ADMIN", "SYS_CHROOT"]' in result, (
+        "pxe-server task must request NET_RAW, NET_BIND_SERVICE, NET_ADMIN, SYS_CHROOT capabilities"
+    )
+    assert 'docker info >/dev/null 2>&1' in result, (
+        "load-image prestart task must wait for Docker daemon readiness on boot"
+    )
+
 
 def test_pxe_boot_ipxe_and_dhcp_templates():
     """
@@ -70,6 +79,7 @@ def test_pxe_boot_ipxe_and_dhcp_templates():
         }
     })
     assert 'http://10.0.0.1:8093/boot.ipxe' in dhcp_result, "DHCP config must serve iPXE URL with pxe_http_port"
+    assert 'filename "undionly.kpxe";' in dhcp_result, "DHCP config must default BIOS clients to undionly.kpxe"
 
     ipxe_template = j2_env.get_template('boot.ipxe.j2')
     ipxe_result = ipxe_template.render({

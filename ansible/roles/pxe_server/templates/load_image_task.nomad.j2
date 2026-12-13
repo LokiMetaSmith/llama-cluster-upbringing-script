@@ -13,6 +13,15 @@
           set -e
           TAR_PATH="/opt/{{ image_tar_name }}.tar"
 
+          # Wait for Docker daemon to be ready on boot before checking/loading images
+          for w in $(seq 1 30); do
+            if docker info >/dev/null 2>&1; then
+              break
+            fi
+            echo "Waiting for Docker daemon to become ready ($w/30)..."
+            sleep 2
+          done
+
           # Check if already loaded in docker or containerd
           if docker images --format "{% raw %}{{{% endraw %}.Repository{% raw %}}}{% endraw %}:{% raw %}{{{% endraw %}.Tag{% raw %}}}{% endraw %}" 2>/dev/null | grep -qE "^localhost/pipecat/{{ image_tar_name }}:local$"; then
             docker tag "localhost/pipecat/{{ image_tar_name }}:local" "pipecat/{{ image_tar_name }}:local" || true

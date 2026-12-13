@@ -425,9 +425,10 @@
 
     - name: Export Image and Pin to IPFS
       ansible.builtin.shell: |
-        rm -f /tmp/pxe-server.tar
-        buildah push pipecat/pxe-server:local docker-archive:/tmp/pxe-server.tar:pipecat/pxe-server:local
-        ipfs --api /ip4/{{ cluster_ip | default('127.0.0.1') }}/tcp/{{ ipfs_api_port | default(5001) }} add -Q /tmp/pxe-server.tar
+        rm -f /opt/pxe-server.tar
+        buildah push pipecat/pxe-server:local docker-archive:/opt/pxe-server.tar:pipecat/pxe-server:local
+        docker load -i /opt/pxe-server.tar || true
+        ipfs --api /ip4/{{ cluster_ip | default('127.0.0.1') }}/tcp/{{ ipfs_api_port | default(5001) }} add -Q /opt/pxe-server.tar
       become: yes
       register: pxe_ipfs_add
       until: pxe_ipfs_add is success
