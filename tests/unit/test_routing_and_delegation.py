@@ -8,6 +8,21 @@ from unittest.mock import AsyncMock, patch, MagicMock
 
 import httpx
 
+
+@pytest.fixture(autouse=True)
+def _clean_git_env():
+    # git exports stateful env vars when running hooks (e.g. a relative
+    # GIT_INDEX_FILE). Inheriting them breaks git subprocesses that run
+    # inside the temporary repos these tests create.
+    saved = {k: v for k, v in os.environ.items() if k.startswith("GIT_")}
+    for k in saved:
+        del os.environ[k]
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
 from pipecatapp.workflow.routing_and_delegation import (
     HybridModelRouter,
     WorktreeDelegationManager,

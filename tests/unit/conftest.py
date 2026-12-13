@@ -95,8 +95,6 @@ modules_to_mock = [
     'pmm_memory_client',
     'quality_control',
     'httpx',
-    'desktop_control_tool',
-    'final_answer_tool',
     'pydantic',
     'watchdog',
     'watchdog.events',

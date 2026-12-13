@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 import pytest
 import shutil
 
@@ -9,11 +11,12 @@ def test_playbook_integration_syntax_check():
     This uses `ansible-playbook --syntax-check`, which is a more direct
     validation of integration than linting.
     """
-    # Find the ansible-playbook executable in the PATH
-    ansible_playbook_path = shutil.which("ansible-playbook")
+    # Prefer the ansible-playbook from the active virtualenv, then PATH
+    ansible_playbook_path = os.path.join(os.path.dirname(sys.executable), "ansible-playbook")
+    if not os.path.exists(ansible_playbook_path):
+        ansible_playbook_path = shutil.which("ansible-playbook")
     if not ansible_playbook_path:
-        # fallback to python -m ansible.cli.playbook
-        ansible_playbook_path = "python3 -m ansible.cli.playbook"
+        pytest.skip("ansible-playbook not available (install ansible-core or use uvx)")
 
     try:
         # Run ansible-playbook with --syntax-check

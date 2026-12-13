@@ -3,15 +3,37 @@ import asyncio
 import sys
 from unittest.mock import MagicMock, patch
 
-sys.modules['apscheduler'] = MagicMock()
-sys.modules['apscheduler.schedulers'] = MagicMock()
-sys.modules['apscheduler.schedulers.asyncio'] = MagicMock()
-sys.modules['apscheduler.triggers'] = MagicMock()
-sys.modules['apscheduler.triggers.cron'] = MagicMock()
-sys.modules['apscheduler.triggers.interval'] = MagicMock()
-sys.modules['apscheduler.triggers.date'] = MagicMock()
+_mock_names = [
+    'apscheduler', 'apscheduler.schedulers', 'apscheduler.schedulers.asyncio',
+    'apscheduler.triggers', 'apscheduler.triggers.cron',
+    'apscheduler.triggers.interval', 'apscheduler.triggers.date',
+]
+_prior_modules = {name: sys.modules.get(name) for name in _mock_names}
+for _name in _mock_names:
+    sys.modules[_name] = MagicMock()
 
 from pipecatapp.tools.scheduler_tool import SchedulerTool
+
+# Undo the sys.modules mocks now that the module under test is imported
+for _name, _prior in _prior_modules.items():
+    if _prior is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _prior
+
+@pytest.fixture(autouse=True)
+def isolated_scheduler():
+    # conftest mocks apscheduler session-wide (it is not installed), so
+    # AsyncIOScheduler's MagicMock return_value is shared across every
+    # SchedulerTool instance in the session. Swap in a fresh module mock
+    # per test (via sys.modules, since the conftest package mocks are not
+    # linked and dotted-path patching would hit the wrong object).
+    original = sys.modules['apscheduler.schedulers.asyncio']
+    fresh_module = MagicMock()
+    sys.modules['apscheduler.schedulers.asyncio'] = fresh_module
+    yield fresh_module
+    sys.modules['apscheduler.schedulers.asyncio'] = original
+
 
 def test_scheduler_tool_initialization():
     tool = SchedulerTool()

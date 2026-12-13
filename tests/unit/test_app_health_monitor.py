@@ -30,4 +30,4 @@ async def test_app_health_monitor_trigger_reconciliation_exec():
         mock_subproc.assert_called_once()
         args = mock_subproc.call_args[0]
         assert "playbooks/deploy_community_app.yaml" in args
-        assert "app_name=pihole" in args[7]
+        assert "app_name=pihole" in args

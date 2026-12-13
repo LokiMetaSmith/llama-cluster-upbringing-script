@@ -2,6 +2,12 @@
 # Ephemeral Git worktree and deterministic session wrapper for Agent Factory jobs.
 set -euo pipefail
 
+# Sanitize inherited git state: when invoked from a git hook, git exports
+# vars like a relative GIT_INDEX_FILE that break git commands run from
+# other working directories (mirrors/worktrees).
+unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_QUARANTINE_PATH \
+    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+
 WORKTREE_BASE_DIR="${WORKTREE_BASE_DIR:-/var/lib/agent-factory}"
 MIRROR_DIR="${WORKTREE_BASE_DIR}/mirrors"
 WORKTREE_DIR="${WORKTREE_BASE_DIR}/worktrees"

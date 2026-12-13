@@ -1,9 +1,26 @@
+import os
+
 import pytest
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch, MagicMock
 
 import httpx
+
+
+@pytest.fixture(autouse=True)
+def _clean_git_env():
+    # git exports stateful env vars when running hooks (e.g. a relative
+    # GIT_INDEX_FILE). Inheriting them breaks git subprocesses that run
+    # inside the temporary repos these tests create.
+    saved = {k: v for k, v in os.environ.items() if k.startswith("GIT_")}
+    for k in saved:
+        del os.environ[k]
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
 
 from pipecatapp.workflow.context import WorkflowContext
 from pipecatapp.workflow.nodes.routing_and_worktree_nodes import (

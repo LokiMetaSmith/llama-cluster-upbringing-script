@@ -86,6 +86,11 @@ class WebSocketLogHandler(logging.Handler):
             loop.create_task(pipecatapp.web_server.manager.broadcast(json.dumps({"type": "log", "data": log_entry})))
         except RuntimeError:
             pass
+        except Exception:
+            # A logging handler must never raise: broadcasting to a broken
+            # WebSocket manager would otherwise corrupt unrelated error paths
+            # (e.g. an except block whose logging.error re-triggers this).
+            self.handleError(record)
 
 logger = logging.getLogger()
 if not any(isinstance(h, WebSocketLogHandler) for h in logger.handlers):

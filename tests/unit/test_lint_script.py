@@ -1,6 +1,7 @@
 import unittest
 import subprocess
 import os
+import sys
 import tempfile
 import shutil
 
@@ -41,12 +42,17 @@ class TestLintScript(unittest.TestCase):
 
     def test_lint_script(self):
         # Run the lint.sh script from the temporary directory
+        # Ensure linters from the active virtualenv are on PATH
+        env = os.environ.copy()
+        venv_bin = os.path.dirname(sys.executable)
+        env['PATH'] = venv_bin + os.pathsep + env.get('PATH', '')
         process = subprocess.Popen(
             ['/bin/bash', os.path.join(self.scripts_dir, 'lint.sh')],
             cwd=self.test_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True
+            text=True,
+            env=env
         )
         stdout, stderr = process.communicate()
 

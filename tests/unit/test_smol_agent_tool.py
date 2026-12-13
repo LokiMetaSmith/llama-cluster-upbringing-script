@@ -14,10 +14,23 @@ from smol_agent_tool import SmolAgentTool
 def smol_tool():
     return SmolAgentTool()
 
+@pytest.fixture(autouse=True)
+def fake_smolagents():
+    """smol_agent_tool lazy-imports smolagents inside _initialize();
+    provide a stand-in module so tests don't require the real package."""
+    mod = MagicMock()
+    prev = sys.modules.get("smolagents")
+    sys.modules["smolagents"] = mod
+    yield mod
+    if prev is None:
+        sys.modules.pop("smolagents", None)
+    else:
+        sys.modules["smolagents"] = prev
+
 @patch('smol_agent_tool.shutil.which')
-@patch('smol_agent_tool.LiteLLMModel')
-@patch('smol_agent_tool.CodeAgent')
-def test_run_success(mock_agent_cls, mock_model_cls, mock_which, smol_tool):
+def test_run_success(mock_which, smol_tool, fake_smolagents):
+    mock_agent_cls = fake_smolagents.CodeAgent
+    mock_model_cls = fake_smolagents.LiteLLMModel
     mock_which.return_value = "/usr/bin/deno"
 
     mock_agent = mock_agent_cls.return_value
@@ -35,9 +48,9 @@ def test_run_success(mock_agent_cls, mock_model_cls, mock_which, smol_tool):
         mock_exec.assert_called_once_with("print('hello')")
 
 @patch('smol_agent_tool.shutil.which')
-@patch('smol_agent_tool.LiteLLMModel')
-@patch('smol_agent_tool.CodeAgent')
-def test_run_multiple_code_blocks(mock_agent_cls, mock_model_cls, mock_which, smol_tool):
+def test_run_multiple_code_blocks(mock_which, smol_tool, fake_smolagents):
+    mock_agent_cls = fake_smolagents.CodeAgent
+    mock_model_cls = fake_smolagents.LiteLLMModel
     mock_which.return_value = "/usr/bin/deno"
 
     mock_agent = mock_agent_cls.return_value
@@ -65,10 +78,10 @@ def test_empty_task(smol_tool):
     assert "Error: Task description must be a non-empty string." in result
 
 @patch('smol_agent_tool.shutil.which')
-@patch('smol_agent_tool.LiteLLMModel')
-@patch('smol_agent_tool.CodeAgent')
-def test_run_py_language_specifier(mock_agent_cls, mock_model_cls, mock_which, smol_tool):
+def test_run_py_language_specifier(mock_which, smol_tool, fake_smolagents):
     """Test that the 'py' language specifier is handled correctly."""
+    mock_agent_cls = fake_smolagents.CodeAgent
+    mock_model_cls = fake_smolagents.LiteLLMModel
     mock_which.return_value = "/usr/bin/deno"
     mock_agent = mock_agent_cls.return_value
     mock_agent.memory = [{"role": "assistant", "content": "```py\nprint('py specifier')\n```"}]
@@ -79,10 +92,10 @@ def test_run_py_language_specifier(mock_agent_cls, mock_model_cls, mock_which, s
         mock_exec.assert_called_once_with("print('py specifier')")
 
 @patch('smol_agent_tool.shutil.which')
-@patch('smol_agent_tool.LiteLLMModel')
-@patch('smol_agent_tool.CodeAgent')
-def test_run_no_language_specifier(mock_agent_cls, mock_model_cls, mock_which, smol_tool):
+def test_run_no_language_specifier(mock_which, smol_tool, fake_smolagents):
     """Test that code blocks with no language specifier are handled."""
+    mock_agent_cls = fake_smolagents.CodeAgent
+    mock_model_cls = fake_smolagents.LiteLLMModel
     mock_which.return_value = "/usr/bin/deno"
     mock_agent = mock_agent_cls.return_value
     mock_agent.memory = [{"role": "assistant", "content": "```\nprint('no specifier')\n```"}]

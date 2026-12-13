@@ -3,10 +3,19 @@ import json
 import sys
 from unittest.mock import MagicMock
 
-# Mock memory dependencies to avoid cryptography requirement
+# Mock memory dependencies to avoid cryptography requirement.
+# Snapshot/restore: pytest imports every test module during collection,
+# before any test runs, so a leaked mock here poisons later test modules
+# (e.g. test_crdt_memory) that import pipecatapp.memory at call time.
+_prior_memory = sys.modules.get('pipecatapp.memory')
 sys.modules['pipecatapp.memory'] = MagicMock()
 
 from pipecatapp.tools.skill_builder_tool import SkillBuilderTool
+
+if _prior_memory is None:
+    sys.modules.pop('pipecatapp.memory', None)
+else:
+    sys.modules['pipecatapp.memory'] = _prior_memory
 
 def test_skill_builder_tool_initialization():
     mock_memory = MagicMock()

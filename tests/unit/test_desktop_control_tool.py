@@ -4,10 +4,7 @@ import os
 from unittest.mock import MagicMock
 import base64
 
-# Add tools directory to path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'ansible', 'roles', 'pipecatapp', 'files', 'tools')))
-
-from desktop_control_tool import DesktopControlTool
+from pipecatapp.tools.desktop_control_tool import DesktopControlTool
 
 @pytest.fixture
 def tool():
