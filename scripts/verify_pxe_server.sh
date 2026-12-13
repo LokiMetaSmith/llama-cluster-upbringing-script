@@ -22,6 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 
 LAN_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7}' || echo "192.168.1.148")
+PXE_HTTP_PORT="${PXE_HTTP_PORT:-8093}"
 
 echo -e "\n${BOLD}${CYAN}============================================================${NC}"
 echo -e "${BOLD}${CYAN} 🌐 Pipecat PXE Server Verification (Host: ${LAN_IP})${NC}"
@@ -31,16 +32,44 @@ ALL_SERVICES_OK=true
 ALL_PORTS_OK=true
 ALL_HEALTH_OK=true
 
-# 1. Services
+# 1. Services (Nomad-managed first, legacy systemd fallback)
 echo -e "\n${BOLD}[1/5] Service Daemons Status:${NC}"
-for svc in isc-dhcp-server tftpd-hpa nginx; do
-    if systemctl is-active --quiet "$svc" 2>/dev/null; then
-        echo -e "  • ${svc}: ${GREEN}Active (Running)${NC}"
-    else
-        echo -e "  • ${svc}: ${RED}Inactive or Failed${NC} (Check: sudo systemctl status $svc)"
-        ALL_SERVICES_OK=false
+NOMAD_PXE_RUNNING=false
+
+# Try to use Nomad with TLS if available
+if command -v nomad >/dev/null 2>&1 || [ -x /usr/local/bin/nomad ]; then
+    NOMAD_BIN="$(command -v nomad || echo /usr/local/bin/nomad)"
+    
+    # Set up Nomad environment with TLS if certs exist
+    if [ -f /etc/nomad.d/tls/ca.pem ]; then
+        export NOMAD_ADDR="https://100.64.0.1:4646"
+        export NOMAD_CACERT="/etc/nomad.d/tls/ca.pem"
+        export NOMAD_CLIENT_CERT="/etc/nomad.d/tls/cli.cert.pem"
+        export NOMAD_CLIENT_KEY="/etc/nomad.d/tls/cli.key.pem"
     fi
-done
+    
+    if NOMAD_JOB_OUT=$("$NOMAD_BIN" job status pxe-server 2>/dev/null); then
+        if echo "$NOMAD_JOB_OUT" | grep -qE "Status\s*=\s*running"; then
+            echo -e "  • Nomad Job pxe-server: ${GREEN}Active (Running)${NC}"
+            NOMAD_PXE_RUNNING=true
+        else
+            echo -e "  • Nomad Job pxe-server: ${RED}Not Running${NC}"
+            ALL_SERVICES_OK=false
+        fi
+    fi
+fi
+
+# Fallback to systemd services if Nomad not available
+if [ "$NOMAD_PXE_RUNNING" = false ]; then
+    for svc in isc-dhcp-server tftpd-hpa nginx; do
+        if systemctl is-active --quiet "$svc" 2>/dev/null; then
+            echo -e "  • ${svc}: ${GREEN}Active (Running)${NC}"
+        else
+            echo -e "  • ${svc}: ${RED}Inactive or Failed${NC} (Check: nomad job status pxe-server or sudo systemctl status $svc)"
+            ALL_SERVICES_OK=false
+        fi
+    done
+fi
 
 # 2. Network Ports
 echo -e "\n${BOLD}[2/5] Network Port Listeners:${NC}"
@@ -60,11 +89,11 @@ else
     ALL_PORTS_OK=false
 fi
 
-# HTTP: TCP 80
-if (ss -tln 2>/dev/null || ss -tlpn 2>/dev/null || netstat -tln 2>/dev/null) | grep -E -q ':(80|http)\b'; then
-    echo -e "  • HTTP Server (TCP 80): ${GREEN}Listening${NC}"
+# HTTP: TCP 8093 (Nomad) or 80 (legacy)
+if (ss -tln 2>/dev/null || ss -tlpn 2>/dev/null || netstat -tln 2>/dev/null) | grep -E -q ":($PXE_HTTP_PORT|80|http)\b"; then
+    echo -e "  • HTTP Server (TCP ${PXE_HTTP_PORT}): ${GREEN}Listening${NC}"
 else
-    echo -e "  • HTTP Server (TCP 80): ${RED}Not Listening${NC}"
+    echo -e "  • HTTP Server (TCP ${PXE_HTTP_PORT}): ${RED}Not Listening${NC}"
     ALL_PORTS_OK=false
 fi
 
@@ -147,17 +176,17 @@ done
 # 5. Service Protocol Health Tests
 echo -e "\n${BOLD}[5/5] Live Service Health Tests:${NC}"
 # HTTP Tests
-if curl -s -f "http://127.0.0.1/boot.ipxe" >/dev/null 2>&1; then
-    echo -e "  • HTTP http://${LAN_IP}/boot.ipxe -> ${GREEN}HTTP 200 OK${NC}"
+if curl -s -f "http://127.0.0.1:${PXE_HTTP_PORT}/boot.ipxe" >/dev/null 2>&1 || curl -s -f "http://127.0.0.1/boot.ipxe" >/dev/null 2>&1; then
+    echo -e "  • HTTP http://${LAN_IP}:${PXE_HTTP_PORT}/boot.ipxe -> ${GREEN}HTTP 200 OK${NC}"
 else
-    echo -e "  • HTTP http://${LAN_IP}/boot.ipxe -> ${RED}Failed to fetch${NC}"
+    echo -e "  • HTTP http://${LAN_IP}:${PXE_HTTP_PORT}/boot.ipxe -> ${RED}Failed to fetch${NC}"
     ALL_HEALTH_OK=false
 fi
 
-if curl -s -f "http://127.0.0.1/preseed.cfg" >/dev/null 2>&1; then
-    echo -e "  • HTTP http://${LAN_IP}/preseed.cfg -> ${GREEN}HTTP 200 OK${NC}"
+if curl -s -f "http://127.0.0.1:${PXE_HTTP_PORT}/preseed.cfg" >/dev/null 2>&1 || curl -s -f "http://127.0.0.1/preseed.cfg" >/dev/null 2>&1; then
+    echo -e "  • HTTP http://${LAN_IP}:${PXE_HTTP_PORT}/preseed.cfg -> ${GREEN}HTTP 200 OK${NC}"
 else
-    echo -e "  • HTTP http://${LAN_IP}/preseed.cfg -> ${RED}Failed to fetch${NC}"
+    echo -e "  • HTTP http://${LAN_IP}:${PXE_HTTP_PORT}/preseed.cfg -> ${RED}Failed to fetch${NC}"
     ALL_HEALTH_OK=false
 fi
 

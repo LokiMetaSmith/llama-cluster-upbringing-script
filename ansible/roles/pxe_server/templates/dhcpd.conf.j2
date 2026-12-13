@@ -31,8 +31,7 @@ subnet {{ pxe_subnet | default(ansible_facts[pxe_interface].ipv4.network | defau
     # UEFI 64-bit client
     filename "ipxe.efi";
   } else {
-    # BIOS client (e.g. Intel UNDI 2.1)
-    # Default to pxelinux.0 for maximum hardware compatibility with legacy BIOS PXE ROMs
-    filename "{{ pxe_bios_bootloader | default('pxelinux.0') }}";
+    # BIOS client (e.g. Intel UNDI 2.1) -> chainload iPXE (undionly.kpxe -> boot.ipxe)
+    filename "{{ pxe_bios_bootloader | default('undionly.kpxe') }}";
   }
 }
