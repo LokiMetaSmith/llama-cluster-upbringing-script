@@ -29,3 +29,18 @@ def test_shell_syntax_validation():
         full_path = os.path.join(REPO_ROOT, rel_path)
         res = subprocess.run(["bash", "-n", full_path], capture_output=True, text=True)
         assert res.returncode == 0, f"Syntax error in {rel_path}: {res.stderr}"
+
+def test_bootstrap_diagnostic_first_and_opt_in_recovery():
+    bootstrap_sh_path = os.path.join(REPO_ROOT, "bootstrap.sh")
+    with open(bootstrap_sh_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    assert "DO_AUTO_RECOVER=false" in content
+    assert "--auto-recover" in content
+    assert 'PLAYBOOK_LOG="playbook_output.log"' in content
+    assert "collect_failure_context" in content
+    assert "explicitly push them to the remote repository" not in content
+
+    res = subprocess.run(["bash", bootstrap_sh_path, "--help"], capture_output=True, text=True)
+    assert res.returncode == 0, f"bootstrap.sh --help failed: {res.stderr}"
+    assert "--auto-recover" in res.stdout

@@ -8,12 +8,16 @@ Usage:
 """
 
 import argparse
+import grp
 import os
+import pwd
 import re
+import shlex
 import sys
 import subprocess
 import time
 import socket
+from typing import List, Union, overload
 import yaml
 import shutil
 import glob
@@ -95,6 +99,46 @@ def get_nomad_env(ip=None):
     env["NOMAD_CLIENT_CERT"] = f"{nomad_tls_dir}/cli.cert.pem"
     env["NOMAD_CLIENT_KEY"] = f"{nomad_tls_dir}/cli.key.pem"
     return env
+
+
+@overload
+def wrap_cmd_with_nomad_group(cmd: List[str]) -> List[str]: ...
+
+
+@overload
+def wrap_cmd_with_nomad_group(cmd: str) -> str: ...
+
+
+def wrap_cmd_with_nomad_group(cmd: Union[List[str], str]) -> Union[List[str], str]:
+    """Wraps a command with `sg nomad -c` when the user belongs to `nomad` in /etc/group
+    but the current process has not yet activated that supplementary group (e.g. when
+    Ansible added the user to `nomad` earlier in the same bootstrap session)."""
+    if os.geteuid() == 0:
+        return cmd
+
+    try:
+        nomad_grp = grp.getgrnam("nomad")
+    except KeyError:
+        return cmd
+
+    if nomad_grp.gr_gid == os.getegid() or nomad_grp.gr_gid in os.getgroups():
+        return cmd
+
+    try:
+        user_entry = pwd.getpwuid(os.getuid())
+    except KeyError:
+        return cmd
+
+    if user_entry.pw_gid != nomad_grp.gr_gid and user_entry.pw_name not in nomad_grp.gr_mem:
+        return cmd
+
+    sg_path = shutil.which("sg")
+    if not sg_path:
+        return cmd
+
+    if isinstance(cmd, str):
+        return f"{shlex.quote(sg_path)} nomad -c {shlex.quote(cmd)}"
+    return [sg_path, "nomad", "-c", shlex.join(cmd)]
 
 def load_playbooks_from_manifest(manifest_path):
     """Parses a YAML manifest to extract the list of playbooks."""
@@ -255,14 +299,14 @@ def cleanup_memory_for_core_ai():
         if shutil.which("nomad"):
             env = get_nomad_env()
             # Get job IDs containing 'llamacpp-rpc'
-            cmd = "nomad job status | awk '/llamacpp-rpc/ {print $1}'"
+            cmd = wrap_cmd_with_nomad_group("nomad job status | awk '/llamacpp-rpc/ {print $1}'")
             result = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
             job_ids = result.stdout.strip().split('\n')
 
             for job_id in job_ids:
                 if job_id:
                     print(f"Stopping job: {job_id}")
-                    subprocess.run(["nomad", "job", "stop", "-purge", job_id],
+                    subprocess.run(wrap_cmd_with_nomad_group(["nomad", "job", "stop", "-purge", job_id]),
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     except Exception as e:
         print_warning(f"Failed to cleanup Nomad jobs: {e}")
@@ -295,7 +339,7 @@ def purge_app_jobs_for_test_mode():
 
     try:
         env = get_nomad_env()
-        cmd = "nomad job status | awk 'NR>1 {print $1}'"
+        cmd = wrap_cmd_with_nomad_group("nomad job status | awk 'NR>1 {print $1}'")
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
         job_ids = result.stdout.strip().split('\n')
 
@@ -307,7 +351,7 @@ def purge_app_jobs_for_test_mode():
             if job_id and job_id != "No" and job_id not in excluded_jobs:
                 found_jobs = True
                 print(f"Stopping and purging app job: {job_id}")
-                subprocess.run(["nomad", "job", "stop", "-purge", job_id],
+                subprocess.run(wrap_cmd_with_nomad_group(["nomad", "job", "stop", "-purge", job_id]),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
 
         if not found_jobs:
@@ -325,7 +369,7 @@ def purge_nomad_jobs():
     try:
         env = get_nomad_env()
         # Get all job IDs
-        cmd = "nomad job status | awk 'NR>1 {print $1}'"
+        cmd = wrap_cmd_with_nomad_group("nomad job status | awk 'NR>1 {print $1}'")
         result = subprocess.run(cmd, shell=True, capture_output=True, text=True, env=env)
         job_ids = result.stdout.strip().split('\n')
 
@@ -334,7 +378,7 @@ def purge_nomad_jobs():
             if job_id and job_id != "No": # awk might catch "No running jobs"
                 found_jobs = True
                 print(f"Stopping and purging job: {job_id}")
-                subprocess.run(["nomad", "job", "stop", "-purge", job_id],
+                subprocess.run(wrap_cmd_with_nomad_group(["nomad", "job", "stop", "-purge", job_id]),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
 
         if found_jobs:
@@ -353,7 +397,7 @@ def purge_nomad_jobs():
 
     try:
         env = get_nomad_env()
-        if subprocess.run(["nomad", "node", "status"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env).returncode == 0:
+        if subprocess.run(wrap_cmd_with_nomad_group(["nomad", "node", "status"]), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env).returncode == 0:
             pass
 
     except:
@@ -418,7 +462,7 @@ def run_playbook(playbook_path, extra_vars, tags, verbose_level, dry_run=False):
             log_file.write(f"\n--- Running Task: {playbook_path} ---\n")
 
             process = subprocess.Popen(
-                cmd,
+                wrap_cmd_with_nomad_group(cmd),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, # Merge stderr into stdout
                 text=True,

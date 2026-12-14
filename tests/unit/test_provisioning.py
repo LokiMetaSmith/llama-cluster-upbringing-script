@@ -1,5 +1,8 @@
 import unittest
+import grp
 import os
+import pwd
+import shlex
 import shutil
 import tempfile
 import argparse
@@ -100,7 +103,8 @@ class TestProvisioning(unittest.TestCase):
 
         mock_popen.return_value = mock_process
 
-        provisioning.run_playbook("test.yaml", {"k": "v"}, "tag1", False)
+        with patch('provisioning.wrap_cmd_with_nomad_group', side_effect=lambda c: c):
+            provisioning.run_playbook("test.yaml", {"k": "v"}, "tag1", False)
 
         args, _ = mock_popen.call_args
         cmd = args[0]
@@ -110,6 +114,79 @@ class TestProvisioning(unittest.TestCase):
         self.assertIn("k=v", cmd)
         self.assertIn("--tags", cmd)
         self.assertIn("tag1", cmd)
+
+    def test_wrap_cmd_with_nomad_group_wraps_when_stale(self):
+        fake_grp = grp.struct_group(("nomad", "x", 988, ["pipecatapp"]))
+        fake_pwd = pwd.struct_passwd(("pipecatapp", "x", 1000, 1000, "", "/home/pipecatapp", "/bin/bash"))
+        cmd = [".venv/bin/ansible-playbook", "playbooks/site.yaml"]
+
+        with patch('os.geteuid', return_value=1000), \
+             patch('os.getuid', return_value=1000), \
+             patch('os.getegid', return_value=1000), \
+             patch('os.getgroups', return_value=[1000, 27]), \
+             patch('grp.getgrnam', return_value=fake_grp), \
+             patch('pwd.getpwuid', return_value=fake_pwd), \
+             patch('shutil.which', return_value="/usr/bin/sg"):
+            wrapped_list = provisioning.wrap_cmd_with_nomad_group(cmd)
+            self.assertEqual(wrapped_list, ["/usr/bin/sg", "nomad", "-c", shlex.join(cmd)])
+
+            wrapped_str = provisioning.wrap_cmd_with_nomad_group("nomad job status")
+            self.assertEqual(wrapped_str, "/usr/bin/sg nomad -c 'nomad job status'")
+
+    def test_wrap_cmd_with_nomad_group_noops(self):
+        fake_grp = grp.struct_group(("nomad", "x", 988, ["pipecatapp"]))
+        fake_pwd = pwd.struct_passwd(("pipecatapp", "x", 1000, 1000, "", "/home/pipecatapp", "/bin/bash"))
+        cmd = ["nomad", "status"]
+
+        # 1. Group already active in os.getgroups()
+        with patch('os.geteuid', return_value=1000), \
+             patch('os.getegid', return_value=1000), \
+             patch('os.getgroups', return_value=[1000, 988]), \
+             patch('grp.getgrnam', return_value=fake_grp):
+            self.assertEqual(provisioning.wrap_cmd_with_nomad_group(cmd), cmd)
+
+        # 2. Running as root
+        with patch('os.geteuid', return_value=0):
+            self.assertEqual(provisioning.wrap_cmd_with_nomad_group(cmd), cmd)
+
+        # 3. User not in nomad group
+        other_grp = grp.struct_group(("nomad", "x", 988, ["someone_else"]))
+        with patch('os.geteuid', return_value=1000), \
+             patch('os.getuid', return_value=1000), \
+             patch('os.getegid', return_value=1000), \
+             patch('os.getgroups', return_value=[1000]), \
+             patch('grp.getgrnam', return_value=other_grp), \
+             patch('pwd.getpwuid', return_value=fake_pwd):
+            self.assertEqual(provisioning.wrap_cmd_with_nomad_group(cmd), cmd)
+
+        # 4. nomad group does not exist
+        with patch('os.geteuid', return_value=1000), \
+             patch('grp.getgrnam', side_effect=KeyError("nomad")):
+            self.assertEqual(provisioning.wrap_cmd_with_nomad_group(cmd), cmd)
+
+        # 5. sg binary missing
+        with patch('os.geteuid', return_value=1000), \
+             patch('os.getuid', return_value=1000), \
+             patch('os.getegid', return_value=1000), \
+             patch('os.getgroups', return_value=[1000]), \
+             patch('grp.getgrnam', return_value=fake_grp), \
+             patch('pwd.getpwuid', return_value=fake_pwd), \
+             patch('shutil.which', return_value=None):
+            self.assertEqual(provisioning.wrap_cmd_with_nomad_group(cmd), cmd)
+
+    @patch('subprocess.Popen')
+    def test_run_playbook_uses_wrapped_cmd_when_stale(self, mock_popen):
+        mock_process = MagicMock()
+        mock_process.stdout = []
+        mock_process.returncode = 0
+        mock_process.wait.return_value = None
+        mock_popen.return_value = mock_process
+
+        wrapped = ["/usr/bin/sg", "nomad", "-c", ".venv/bin/ansible-playbook ..."]
+        with patch('provisioning.wrap_cmd_with_nomad_group', return_value=wrapped) as mock_wrap:
+            provisioning.run_playbook("test.yaml", {}, None, 0)
+            mock_wrap.assert_called_once()
+            self.assertEqual(mock_popen.call_args[0][0], wrapped)
 
     @patch('provisioning.purge_nomad_jobs')
     def test_main_purge_jobs(self, mock_purge):

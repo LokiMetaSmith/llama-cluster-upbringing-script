@@ -77,10 +77,11 @@ show_help() {
     echo "  --force-pxe                  Force the node to boot into PXE on reset during recovery."
     echo "  --pxe-server-ip <ip>         IP address of the PXE server to check before forcing PXE."
     echo ""
-    echo "SmolAgent Autonomous Recovery Options:"
-    echo "  If the script crashes, it will attempt to use the SmolAgent to diagnose and fix the error."
+    echo "Autonomous Recovery Options (Opt-In):"
+    echo "  By default, failures print diagnostics and run troubleshoot.py report without auto-editing."
     echo "  These can also be set via environment variables (AGENT_API_BASE, AGENT_MODEL, AGENT_API_KEY)."
-    echo "  --agent-api-base <url>       URL for a custom LLM provider, like a local Ollama instance (e.g. http://192.168.1.100:11434/v1)."
+    echo "  --auto-recover               Enable AI-assisted recovery on failure on a local recovery branch."
+    echo "  --agent-api-base <url>       URL for a custom LLM provider, like a local Ollama instance (e.g. http://192.168.1.100:11434/v1). Also enables --auto-recover."
     echo "  --agent-model <model>        The LLM model to use for debugging (e.g. qwen3:14b, llama3.2:3b, mistral, qwen2.5:1.5b)."
     echo "  --agent-api-key <key>        API key for the model provider (a dummy key like 'sk-dummy' can be used for Ollama)."
     echo "  -y, --yes                    Automatically answer 'yes' to all interactive prompts (useful for --system-cleanup)."
@@ -114,6 +115,7 @@ PXE_SERVER_IP=""
 CLI_AGENT_API_BASE=""
 CLI_AGENT_MODEL=""
 CLI_AGENT_API_KEY=""
+DO_AUTO_RECOVER=false
 DO_TROUBLESHOOT=false
 declare -a TROUBLESHOOT_ARGS
 
@@ -131,6 +133,7 @@ find_controller() {
 
     # 2. Cluster Overlay
     local OVERLAY_SUBNET
+    # shellcheck disable=SC2034
     OVERLAY_SUBNET=$(grep -oP '^overlay_subnet:\s*"\K[^"]+' group_vars/all.yaml 2>/dev/null || echo "100.64.0.0/10")
 
     # 3. Local Host Network / Fallback
@@ -207,7 +210,7 @@ find_controller() {
         LOCAL_IPS=$(hostname -I 2>/dev/null || echo "")
         local FILTERED_RESULTS=""
         for candidate_ip in $SCAN_RESULTS; do
-            if [[ ! " $LOCAL_IPS 127.0.0.1 ::1 " =~ " $candidate_ip " ]]; then
+            if [[ " $LOCAL_IPS 127.0.0.1 ::1 " != *" $candidate_ip "* ]]; then
                 FILTERED_RESULTS="$FILTERED_RESULTS $candidate_ip"
             fi
         done
@@ -539,6 +542,9 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
         -y|--yes)
             AUTO_YES=true
             ;;
+        --auto-recover)
+            DO_AUTO_RECOVER=true
+            ;;
         --agent-api-base)
             NEXT_ARG="${ARGS[$((i+1))]}"
             if [[ -n "$NEXT_ARG" && ! "$NEXT_ARG" =~ ^- ]]; then
@@ -576,6 +582,9 @@ fi
 if [ -n "$CLI_AGENT_API_KEY" ]; then
     export AGENT_API_KEY="$CLI_AGENT_API_KEY"
 fi
+if [ -n "${AGENT_API_BASE:-}" ]; then
+    DO_AUTO_RECOVER=true
+fi
 
 # --- Move to the script's directory ---
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
@@ -597,8 +606,34 @@ if ! true > "$AGENT_LOG" 2>/dev/null; then
     true > "$AGENT_LOG" 2>/dev/null || true
 fi
 
+PLAYBOOK_LOG="playbook_output.log"
+PLAYBOOK_LOG_START_SIZE=0
+if [ -f "$PLAYBOOK_LOG" ]; then
+    PLAYBOOK_LOG_START_SIZE=$(wc -c < "$PLAYBOOK_LOG" 2>/dev/null || echo 0)
+fi
+
+# shellcheck disable=SC2329
+collect_failure_context() {
+    local current_playbook_size=0
+    if [ -f "$PLAYBOOK_LOG" ]; then
+        current_playbook_size=$(wc -c < "$PLAYBOOK_LOG" 2>/dev/null || echo 0)
+    fi
+
+    if [ -f "$PLAYBOOK_LOG" ] && [ "$current_playbook_size" -gt "${PLAYBOOK_LOG_START_SIZE:-0}" ]; then
+        echo "--- playbook_output.log (last 60 lines) ---"
+        tail -n 60 "$PLAYBOOK_LOG" 2>/dev/null || true
+        if [ -s "$LOG_FILE" ]; then
+            echo ""
+            echo "--- bootstrap_debug.log (last 20 lines) ---"
+            tail -n 20 "$LOG_FILE" 2>/dev/null || true
+        fi
+    else
+        tail -n 50 "$LOG_FILE" 2>/dev/null || echo "No log output available."
+    fi
+}
+
 # --- Error Handling & Auto-Recovery ---
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 handle_error() {
     local error_line="$1"
 
@@ -609,13 +644,26 @@ handle_error() {
     fi
     # Use local variable instead of export to prevent state leakage across exec
     local IN_ERROR_HANDLER=1
+    trap - ERR
 
     echo -e "\n${BOLD}${RED}⚠️  Bootstrap failed at line ${error_line}!${NC}"
-    echo -e "${YELLOW}Initiating autonomous recovery via smol_agent...${NC}"
 
-    # Extract log context
     local log_snippet
-    log_snippet=$(tail -n 50 "$LOG_FILE" 2>/dev/null || echo "No log output available.")
+    log_snippet=$(collect_failure_context)
+
+    if [ "$DO_AUTO_RECOVER" != true ]; then
+        echo -e "${YELLOW}--- Failure Context ---${NC}"
+        printf '%s\n' "$log_snippet" | tail -n 40
+        echo -e "${YELLOW}-----------------------${NC}"
+        if [ "$DO_DRY_RUN" != true ] && [ -f "scripts/troubleshoot.py" ]; then
+            echo -e "\n${BOLD}${YELLOW}🔍 Generating cluster troubleshooting report...${NC}"
+            python3 scripts/troubleshoot.py report || true
+        fi
+        echo -e "\n${CYAN}ℹ️  Autonomous recovery is disabled by default. Re-run with --auto-recover (or --agent-api-base <url>) to attempt AI-assisted recovery on a local recovery branch.${NC}"
+        exit 1
+    fi
+
+    echo -e "${YELLOW}Initiating opt-in autonomous recovery via scripts/run_smol_recovery.py...${NC}"
 
     local prompt="You are an autonomous debugging agent. The bootstrap.sh script just failed at line ${error_line}.
 Here is the recent log output context:
@@ -625,28 +673,35 @@ ${log_snippet}
 \`\`\`
 
 Your task is to:
-1. Analyze the error carefully.
-2. Fix the underlying issue by modifying bootstrap.sh, Ansible playbooks, or other configuration files as necessary.
-3. Commit the changes to the Git repository with a descriptive commit message, and explicitly push them to the remote repository.
-4. Do not ask for user confirmation, execute the fix autonomously and exit.
+1. Analyze the root cause carefully from the failure context above.
+2. Strictly obey AGENTS.md invariants: NEVER disable TLS/SSL validation, and NEVER add 'become: true' to work around Nomad TLS cert permissions (use cli.cert.pem/cli.key.pem and nomad group membership).
+3. Work on a local recovery/bootstrap-* branch (NEVER commit directly to main and NEVER run git push).
+4. Do not ask for user confirmation; diagnose or apply the minimal fix and exit.
 "
 
     echo -e "Agent thought process and actions will be logged to: ${CYAN}${AGENT_LOG}${NC}"
-    echo -e "⏳ Please wait while the agent attempts to fix the issue..."
+    echo -e "⏳ Please wait while the agent attempts to diagnose/fix the issue..."
 
     local agent_status=0
-    # Run SmolAgentTool headlessly via the wrapper script.
     python3 "$SCRIPT_DIR/scripts/run_smol_recovery.py" "$prompt" > "$AGENT_LOG" 2>&1 || agent_status=$?
 
     if [ "$agent_status" -eq 0 ]; then
-        echo -e "${GREEN}✅ Autonomous recovery successful!${NC}"
-        echo -e "${CYAN}Resuming bootstrap process...${NC}"
-        # Prevent trap from firing again during exec
-        trap - ERR
+        echo -e "${GREEN}✅ Autonomous recovery applied changes on a local recovery branch. Resuming bootstrap process...${NC}"
         # Re-execute the script, appending --continue. Fallback to empty if ARGS is not defined yet.
         exec "$0" "${ARGS[@]:-}" "--continue"
+    elif [ "$agent_status" -eq 2 ]; then
+        echo -e "${CYAN}ℹ️  AI recovery diagnosis written to ${AGENT_LOG} (manual review required; not auto-resuming).${NC}"
+        tail -n 30 "$AGENT_LOG" 2>/dev/null || true
+        if [ "$DO_DRY_RUN" != true ] && [ -f "scripts/troubleshoot.py" ]; then
+            python3 scripts/troubleshoot.py report || true
+        fi
+        exit 1
     else
         echo -e "${RED}❌ Autonomous recovery failed. Please review ${AGENT_LOG} for details.${NC}"
+        tail -n 20 "$AGENT_LOG" 2>/dev/null || true
+        if [ "$DO_DRY_RUN" != true ] && [ -f "scripts/troubleshoot.py" ]; then
+            python3 scripts/troubleshoot.py report || true
+        fi
         exit 1
     fi
 }
@@ -712,6 +767,7 @@ ask_confirm() {
 }
 
 # --- Git Hooks Setup ---
+# shellcheck disable=SC2329
 setup_git_hooks() {
     if [ -d ".git" ]; then
         git config core.hooksPath .githooks
@@ -862,7 +918,8 @@ ensure_python_environment() {
 
     # Install Ansible collections
     if [ -x "$ANSIBLE_GALAXY_EXEC" ]; then
-        export ANSIBLE_CONFIG="$(pwd)/ansible.cfg"
+        ANSIBLE_CONFIG="$(pwd)/ansible.cfg"
+        export ANSIBLE_CONFIG
         run_step "Installing Ansible collections" "$ANSIBLE_GALAXY_EXEC collection install community.general ansible.posix community.docker community.sops community.crypto"
     else
         echo "Error: ansible-galaxy not found at $ANSIBLE_GALAXY_EXEC." >&2
