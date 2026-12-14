@@ -37,6 +37,10 @@ cryptography
 vulture
 mypy
 pytest-cov
-mcp
-opencv-python-headless
+mcp<2
 extism
+prometheus-client
+backon
+duckduckgo-search
+responses
+shellcheck-py

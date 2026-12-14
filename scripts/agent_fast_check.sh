@@ -35,6 +35,7 @@ show_help() {
     echo -e "Usage: $0 [options] [pytest_targets_or_options]"
     echo ""
     echo "Options:"
+    echo "  --oracle           Run the deterministic diff-ratchet + unit test oracle (scripts/oracle_gate.py)"
     echo "  --lint-only        Run only code and document linters"
     echo "  --playbooks-only   Run only Playbook syntax dry-runs"
     echo "  --tests-only       Run only Python unit tests"
@@ -45,6 +46,7 @@ show_help() {
     echo "  will be forwarded directly to pytest."
     echo ""
     echo "Examples:"
+    echo "  $0 --oracle --json                                    # Run immutable oracle gate and emit JSON scoreboard"
     echo "  $0                                                    # Run all lint, playbook, and unit tests"
     echo "  $0 --tests-only tests/unit/test_safe_flatten.py      # Run only the safe_flatten unit test"
     echo "  $0 -k crdt_memory                                    # Run all checks, filtering pytest to crdt_memory"
@@ -53,6 +55,14 @@ show_help() {
 # Parse command-line arguments
 while [[ "$#" -gt 0 ]]; do
     case $1 in
+        --oracle)
+            shift
+            PYTHON_EXEC="python3"
+            if [ -f ".venv/bin/python" ]; then
+                PYTHON_EXEC=".venv/bin/python"
+            fi
+            exec "$PYTHON_EXEC" scripts/oracle_gate.py "${PYTEST_ARGS[@]}" "$@"
+            ;;
         --lint-only)
             RUN_LINT=true
             RUN_PLAYBOOKS=false
@@ -121,7 +131,6 @@ if [ "$RUN_PLAYBOOKS" = true ]; then
 
         # Run playbooks checks and log to temp file
         ./scripts/check_all_playbooks.sh --log > "$PLAYBOOK_LOG" 2>&1
-        PLAYBOOK_EXIT_CODE=$?
 
         # Filter and summarize the output
         PASSED_COUNT=$(grep -c "Dry-run PASSED" "$PLAYBOOK_LOG" 2>/dev/null || echo "0")

@@ -106,3 +106,6 @@ pipecatapp/static/ascii-rest/
 
 # Stray local notes
 pull_request_summary.md
+
+# Oracle scoreboard history
+.oracle_history.jsonl
