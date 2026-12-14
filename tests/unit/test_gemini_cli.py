@@ -26,14 +26,15 @@ async def test_gemini_cli_interaction():
 
     # Start the server on port 8000 because the script has it hardcoded
     try:
-        async with websockets.serve(mock_server_handler, "localhost", 8000):
+        async with websockets.serve(mock_server_handler, "127.0.0.1", 8000):
             test_message = "Hello, agent!"
 
             # Run the CLI script
             process = await asyncio.create_subprocess_exec(
                 sys.executable, SCRIPT_PATH, test_message,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+                stderr=asyncio.subprocess.PIPE,
+                env={**os.environ, "CLUSTER_IP": "127.0.0.1"},
             )
 
             stdout, stderr = await process.communicate()
