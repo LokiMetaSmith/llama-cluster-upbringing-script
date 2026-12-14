@@ -24,9 +24,10 @@ async def test_gemini_cli_interaction():
         except websockets.exceptions.ConnectionClosed:
             pass
 
-    # Start the server on port 8000 because the script has it hardcoded
+    # Bind an ephemeral port to avoid colliding with cluster services (e.g. CNI port 8000 DNAT)
     try:
-        async with websockets.serve(mock_server_handler, "127.0.0.1", 8000):
+        async with websockets.serve(mock_server_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
             test_message = "Hello, agent!"
 
             # Run the CLI script
@@ -34,7 +35,7 @@ async def test_gemini_cli_interaction():
                 sys.executable, SCRIPT_PATH, test_message,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env={**os.environ, "CLUSTER_IP": "127.0.0.1"},
+                env={**os.environ, "CLUSTER_IP": "127.0.0.1", "GEMINI_CLI_PORT": str(port)},
             )
 
             stdout, stderr = await process.communicate()
