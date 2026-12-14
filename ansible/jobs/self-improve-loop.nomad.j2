@@ -4,7 +4,7 @@ job "self-improve-loop" {
   type        = "batch"
 
   periodic {
-    cron             = "{{ self_improve_cron | default('0 3 * * *') }}"
+    crons            = ["{{ self_improve_cron | default('0 3 * * *') }}"]
     prohibit_overlap = true
     time_zone        = "UTC"
   }

@@ -1,0 +1,47 @@
+job "meta-reflect" {
+  datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
+  namespace   = "{{ nomad_namespace | default('default') }}"
+  type        = "batch"
+
+  periodic {
+    crons            = ["{{ meta_reflect_cron | default('0 4 * * 0') }}"]
+    prohibit_overlap = true
+    time_zone        = "UTC"
+  }
+
+  group "reflect" {
+    count = 1
+
+    restart {
+      attempts = 0
+      mode     = "fail"
+    }
+
+    task "meta-reflect" {
+      driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
+
+      config {
+        command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
+        args = [
+          "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/meta_reflect.py",
+          "--json",
+        ]
+      }
+
+      env {
+        NOMAD_ADDR        = "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
+        NOMAD_CACERT      = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
+        NOMAD_CLIENT_CERT = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
+        NOMAD_CLIENT_KEY  = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
+        WORKTREE_BASE_DIR = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+        MPLBACKEND        = "Agg"
+      }
+
+      resources {
+        cpu    = 500
+        memory = 512
+      }
+    }
+  }
+}
