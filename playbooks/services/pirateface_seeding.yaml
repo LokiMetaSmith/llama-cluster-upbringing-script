@@ -1,0 +1,16 @@
+- name: Pirateface Swarm Seeding
+  hosts: controller_nodes[0]
+  connection: local
+  gather_facts: yes
+  remote_user: "{{ target_user }}"
+
+  # No play-level become: the role uses per-task become for system paths and
+  # submits the Nomad job as target_user (nomad group) with the cli cert
+  # pair, per the repo TLS invariant.
+
+  tags:
+    - pirateface
+    - seed-models
+
+  roles:
+    - role: pirateface_seeder

@@ -14,3 +14,12 @@
 
   roles:
     - role: seed_models
+
+  # Additive, opt-in: the pirateface_seeder role is a complete no-op unless
+  # pirateface_enabled=true. The IPFS/HF distribution path above is never
+  # affected by the swarm-seeding layer.
+  post_tasks:
+    - name: Pirateface swarm seeding (additive, opt-in)
+      ansible.builtin.include_role:
+        name: pirateface_seeder
+      when: pirateface_enabled | default(false) | bool

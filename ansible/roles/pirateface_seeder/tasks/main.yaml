@@ -1,0 +1,171 @@
+---
+# Pirateface swarm seeding — additive, opt-in distribution layer.
+#
+# Flow (mirrors the seed_models Consul mTLS pattern):
+#   1. Install the pinned pirateface CLI into an isolated uv tool env
+#      (never the repo venv — pirateface requires Python >=3.12).
+#   2. Render the seed manifest + a credential-free Nomad batch job.
+#   3. Submit the job with the cli.cert.pem/cli.key.pem pair via
+#      nomad_cli_env (TLS invariant: never daemon certs, never `become`
+#      as a workaround).
+#   4. Optionally (pirateface_collect_results) publish seed results to
+#      Consul KV under pirateface_consul_prefix, mirroring models/ipfs/*.
+#
+# If pirateface_enabled is false, uv is missing, or seed targets are
+# empty, the role warns and skips; the core IPFS/HF distribution path is
+# never affected (AGENTS.md Level 3: additive & graceful).
+
+- name: Pirateface seeding disabled
+  ansible.builtin.debug:
+    msg: "pirateface_enabled=false; skipping swarm seeding (additive, opt-in layer)."
+  when: not (pirateface_enabled | bool)
+
+- name: Pirateface swarm seeding
+  when: pirateface_enabled | bool
+  block:
+    - name: Locate uv
+      ansible.builtin.command: which {{ pirateface_uv_path | default('uv') }}
+      register: pirateface_uv_check
+      failed_when: false
+      changed_when: false
+      # Run as target_user: uv is typically installed per-user
+      # (~/.local/bin/uv), so this must not run under a root-owned PATH.
+      become: false
+
+    - name: Report missing uv
+      ansible.builtin.debug:
+        msg: >-
+          uv not found; skipping pirateface install/seeding. Install uv
+          (https://docs.astral.sh/uv/) or set pirateface_uv_path. The core
+          IPFS/HF model distribution path is unaffected.
+      when: pirateface_uv_check.rc != 0
+
+    - name: Install, render, and submit pirateface seeding
+      when: pirateface_uv_check.rc == 0
+      block:
+        - name: Check installed pirateface version
+          ansible.builtin.command: "{{ pirateface_bin_dir }}/pf --version"
+          register: pirateface_pf_version
+          failed_when: false
+          changed_when: false
+
+        - name: Install pinned pirateface CLI via uv tool
+          ansible.builtin.command:
+            cmd: >-
+              {{ pirateface_uv_check.stdout | trim }} tool install
+              --python {{ pirateface_python_version }}
+              --force
+              pirateface=={{ pirateface_version }}
+          environment:
+            UV_TOOL_DIR: "{{ pirateface_tool_dir }}"
+            UV_TOOL_BIN_DIR: "{{ pirateface_bin_dir }}"
+          when: pirateface_version not in (pirateface_pf_version.stdout | default(''))
+          # Idempotency is guarded by the version check above; when this
+          # runs it genuinely installs/updates the tool.
+          changed_when: true
+          become: yes
+          register: pirateface_install
+
+        - name: Ensure pirateface state directory
+          ansible.builtin.file:
+            path: "{{ nomad_models_dir }}/pirateface"
+            state: directory
+            owner: "{{ target_user }}"
+            group: "nomad"
+            mode: "0775"
+          become: yes
+
+        - name: Install credential-free seeder script
+          ansible.builtin.copy:
+            src: pirateface_seed.py
+            dest: /usr/local/bin/pirateface-seed.py
+            mode: "0755"
+          become: yes
+
+        - name: Render seed manifest
+          ansible.builtin.template:
+            src: seed_manifest.json.j2
+            dest: "{{ nomad_models_dir }}/pirateface/seed_manifest.json"
+            mode: "0644"
+          become: yes
+
+        - name: Report empty seed targets
+          ansible.builtin.debug:
+            msg: >-
+              pirateface_seed_targets is empty; the rendered manifest is a
+              no-op and no seed job will be submitted.
+          when: pirateface_seed_targets | length == 0
+
+        - name: Template pirateface seed job
+          ansible.builtin.template:
+            src: pirateface-seed.nomad.j2
+            dest: "{{ nomad_jobs_dir }}/{{ pirateface_job_name }}.nomad"
+            mode: "0644"
+          become: yes
+
+        - name: Submit pirateface seed job
+          ansible.builtin.command:
+            cmd: /usr/local/bin/nomad job run -detach {{ nomad_jobs_dir }}/{{ pirateface_job_name }}.nomad
+          environment: "{{ nomad_cli_env }}"
+          # TLS invariant: the Nomad CLI runs as target_user (nomad group)
+          # with the cli.cert.pem/cli.key.pem pair — never root, never the
+          # daemon cert.pem/key.pem.
+          become: false
+          when: pirateface_seed_targets | length > 0
+          register: pirateface_job_run
+          changed_when: true
+
+- name: Collect pirateface seed results
+  when:
+    - pirateface_enabled | bool
+    - pirateface_collect_results | bool
+  block:
+    - name: Check for seed results file
+      ansible.builtin.stat:
+        path: "{{ nomad_models_dir }}/pirateface/seed_results.jsonl"
+      register: pirateface_results_stat
+
+    - name: Report missing results file
+      ansible.builtin.debug:
+        msg: >-
+          No seed_results.jsonl under {{ nomad_models_dir }}/pirateface; the
+          seed job may not have run yet. Nothing to collect.
+      when: not pirateface_results_stat.stat.exists
+
+    - name: Build Consul mapping from seed results
+      ansible.builtin.command:
+        cmd: >-
+          /usr/bin/python3 /usr/local/bin/pirateface-seed.py
+          --emit-consul {{ nomad_models_dir }}/pirateface/seed_results.jsonl
+          --consul-prefix {{ pirateface_consul_prefix }}
+      register: pirateface_consul_mapping
+      changed_when: false
+      when: pirateface_results_stat.stat.exists
+
+    - name: Slurp Consul management token
+      ansible.builtin.slurp:
+        src: /etc/consul.d/management_token
+      register: pirateface_consul_token_slurp
+      failed_when: false
+      become: yes
+      when: pirateface_results_stat.stat.exists
+
+    - name: Set Consul token fact
+      ansible.builtin.set_fact:
+        pirateface_consul_token: "{{ (pirateface_consul_token_slurp.content | default('') | b64decode) | trim }}"
+      when: pirateface_results_stat.stat.exists
+
+    - name: Publish seed results to Consul KV
+      ansible.builtin.uri:
+        url: "https://{{ cluster_ip | default('127.0.0.1') }}:{{ consul_https_port | default(8501) }}/v1/kv/{{ item.key }}"
+        client_cert: "{{ consul_client_cert_path | default('/etc/consul.d/cert.pem') }}"
+        client_key: "{{ consul_client_key_path | default('/etc/consul.d/key.pem') }}"
+        ca_path: "/etc/consul.d/ca.pem"
+        method: PUT
+        body: "{{ item.value }}"
+        headers:
+          X-Consul-Token: "{{ pirateface_consul_token }}"
+        status_code: 200
+      loop: "{{ (pirateface_consul_mapping.stdout | default('{}') | from_json) | dict2items }}"
+      when: pirateface_results_stat.stat.exists
+      become: yes

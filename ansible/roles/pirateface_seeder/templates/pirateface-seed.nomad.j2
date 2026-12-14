@@ -1,0 +1,55 @@
+# Managed by Ansible (role: pirateface_seeder). Do not edit on the host.
+#
+# Credential-free pirateface swarm seeder (Level 2: out-of-process batch).
+# This job intentionally carries NO secrets: no Consul token, no Nomad
+# management credentials, no SSH keys. It only talks to the pirateface
+# swarm via the `pf` CLI over the node's public egress.
+#
+# It is pinned to the controller node where the model files live
+# ({{ nomad_models_dir }}), mirroring the grafana hostname-constraint pattern.
+
+job "{{ pirateface_job_name | default('pirateface-seed') }}" {
+  datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
+  type        = "batch"
+  namespace   = "{{ nomad_namespace | default('default') }}"
+
+  group "seed-group" {
+    count = 1
+
+    # Seeding must run where the models live (controller node).
+    constraint {
+      attribute = "${attr.unique.hostname}"
+      value     = "{{ lookup('pipe', 'hostname') }}"
+    }
+
+    task "seed-task" {
+      driver = "raw_exec"
+
+      config {
+        command = "/usr/bin/python3"
+        args    = [
+          "/usr/local/bin/pirateface-seed.py",
+          "--manifest", "{{ nomad_models_dir }}/pirateface/seed_manifest.json",
+          "--results",  "{{ nomad_models_dir }}/pirateface/seed_results.jsonl",
+        ]
+      }
+
+      env {
+        PF_BIN     = "{{ pirateface_bin_dir | default('/usr/local/bin') }}/pf"
+        PF_CMD     = "{{ pirateface_seed_cmd | default('seed {repo}') }}"
+        PF_BUDGET  = "{{ pirateface_seed_budget | default('') }}"
+        PF_TIMEOUT = "{{ pirateface_seed_timeout | default(0) }}"
+      }
+
+      resources {
+        cpu    = 500
+        memory = 512
+      }
+
+      logs {
+        max_files     = 3
+        max_file_size = 5
+      }
+    }
+  }
+}

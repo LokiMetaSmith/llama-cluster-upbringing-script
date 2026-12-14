@@ -46,3 +46,4 @@ The `analysis/` directory contains strategic technical reviews, system compariso
 *   **[YAML Files Report](analysis/YAML_FILES_REPORT.md)**: Yet to be implemented (Playbooks relocate pending cleanup)
 *   **[Heretic Evaluation](analysis/heretic_evaluation.md)**: Implemented (Heretic tool exists)
 *   **[Review Report](analysis/review_report.md)**: Completed (Review completed and path corrections applied)
+*   **[Pirateface Swarm Seeding](pirateface_seeding.md)**: Implemented (Opt-in BitTorrent seeding layer, additive to the IPFS/HF path)
