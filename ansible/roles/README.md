@@ -21,6 +21,7 @@ This directory contains individual, reusable components for managing specific pa
 - **nomad**: A role for managing Nomad.
 - **paddler**: A role for managing the paddler.
 - **pipecatapp**: A role for managing the pipecatapp application.
+- **pirateface_seeder**: A role for opt-in pirateface BitTorrent swarm seeding of cluster models (additive to the IPFS/HF path).
 - **power_manager**: A role for managing the power manager.
 - **provisioning_api**: A role for managing the provisioning API.
 - **pxe_server**: A role for managing a PXE server.

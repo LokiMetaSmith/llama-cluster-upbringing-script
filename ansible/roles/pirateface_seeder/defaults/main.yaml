@@ -1,0 +1,73 @@
+---
+# Pirateface swarm-seeding integration.
+#
+# Additive, opt-in distribution layer that sits alongside the existing
+# HF -> IPFS -> Consul pipeline managed by the seed_models role. When
+# pirateface_enabled is false (the default) this role is a complete no-op
+# and the IPFS/HF path is untouched.
+#
+# Safety invariants (see docs/pirateface_seeding.md):
+#   - The seeding Nomad job carries NO credentials: no Consul token, no
+#     Nomad management token, no SSH keys, no sudo.
+#   - Only model directories under nomad_models_dir are ever seeded; the
+#     repository working tree is never a seed source.
+#   - All Nomad CLI invocations use the cli.cert.pem / cli.key.pem pair via
+#     nomad_cli_env (never the daemon cert.pem / key.pem).
+#   - If pirateface is unavailable (missing uv, no network), the role skips
+#     gracefully and the cluster continues unaffected.
+
+# Master switch. Default false so existing deployments are unaffected.
+pirateface_enabled: false
+
+# Pinned pirateface CLI version (PyPI: pirateface). Bump deliberately after
+# reviewing the upstream changelog; never float to latest in automation.
+pirateface_version: "0.3.0"
+
+# Python minor version uv should provision for the isolated tool env.
+# pirateface requires >=3.12,<3.14; the repo venv (3.10) must NOT be used.
+pirateface_python_version: "3.12"
+
+# Where `uv tool install` places the tool venv and the `pf` shim.
+pirateface_tool_dir: "/opt/uv-tools"
+pirateface_bin_dir: "/usr/local/bin"
+
+# uv binary name/path used to install the pinned CLI. Override if uv lives
+# at a non-standard location for the target user.
+pirateface_uv_path: "uv"
+
+# Disk budget pledged to the swarm for smart-seed rotation.
+pirateface_seed_budget: "10GiB"
+
+# Per-model wall-clock cap for a single seed attempt (seconds). 0 = no cap.
+# Seeding is long-running by nature; the batch job is expected to run for
+# hours and can be stopped with `nomad job stop pirateface-seed`.
+pirateface_seed_timeout: 0
+
+# pf subcommand template applied per target; {repo} is substituted with the
+# listing id. Defaults to "seed {repo}" — the seeder only seeds existing
+# listings and never submits new ones via `pf submit` (a public act
+# requiring human confirmation).
+pirateface_seed_cmd: "seed {repo}"
+
+# Models to seed, as a list of {repo, filename} dicts. `repo` is the
+# Pirate Face listing id (owner/repo) or a magnet/infohash; `filename` is
+# informational. Defaults to empty: with no targets the job renders and
+# exits 0 without touching the network.
+#
+# Example:
+#   pirateface_seed_targets:
+#     - repo: "unsloth/Qwen3.5-9B-GGUF"
+#       filename: "Qwen3.5-9B-Q4_K_M.gguf"
+pirateface_seed_targets: []
+
+# Consul KV prefix under which seed results are published, mirroring the
+# existing models/ipfs/llm/<filename> CID registry pattern.
+pirateface_consul_prefix: "models/pirateface"
+
+# When true, the role slurps the seeder's results file (written by the Nomad
+# job on the controller) and publishes each entry to Consul KV. Set to true
+# and re-run the playbook after a seeding session completes.
+pirateface_collect_results: false
+
+# Nomad job name (also the rendered file stem under nomad_jobs_dir).
+pirateface_job_name: "pirateface-seed"
