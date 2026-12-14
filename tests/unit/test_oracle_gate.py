@@ -142,3 +142,18 @@ def test_agent_fast_check_oracle_flag_and_syntax():
     help_res = subprocess.run(["bash", script_path, "--help"], capture_output=True, text=True)
     assert help_res.returncode == 0, help_res.stderr
     assert "--oracle" in help_res.stdout
+
+
+def test_main_repo_root_targets_worktree(tmp_path, capsys):
+    ans_dir = tmp_path / "ansible" / "tasks"
+    ans_dir.mkdir(parents=True)
+    (ans_dir / "bad.yaml").write_text(
+        "NOMAD_CLIENT_KEY: /etc/nomad.d/tls/key.pem\n",
+        encoding="utf-8",
+    )
+
+    rc = oracle_gate.main(["--repo-root", str(tmp_path), "--skip-tests", "--json"])
+    assert rc == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["passed"] is False
+    assert out["checks"]["nomad_tls_invariant"]["passed"] is False

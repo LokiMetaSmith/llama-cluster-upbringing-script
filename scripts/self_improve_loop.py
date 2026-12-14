@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Human-in-the-loop Pi self-improvement orchestrator.
+
+Pipeline:
+1. Observe cluster health via `scripts/troubleshoot.py probe --json` (or `--task`).
+2. Isolate into a deterministic ephemeral worktree via `scripts/agent_worktree.sh`.
+3. Mutate inside the isolated worktree with `pi --print --no-session`.
+4. Verify against the host's immutable `scripts/oracle_gate.py --repo-root <wt>`
+   plus an anti-wireheading guard blocking edits to `scripts/oracle_gate.py`
+   and `.githooks/pre-commit`.
+5. Emit a Safe-Outputs intent manifest (`safe_outputs_schema.json`) + patch file,
+   and optionally push the `agent/*` branch and open a Forgejo PR (never `main`).
+"""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional
+
+import requests
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+DEFAULT_STATE_DIR = os.path.join(REPO_ROOT, ".agent-factory")
+DEFAULT_HISTORY_FILE = os.path.join(REPO_ROOT, ".self_improve_history.jsonl")
+DEFAULT_REPO_SLUG = "LokiMetaSmith/llama-cluster-upbringing-script"
+PROTECTED_ORACLE_PATHS = {"scripts/oracle_gate.py", ".githooks/pre-commit"}
+
+
+def _find_python(repo_root: str = REPO_ROOT) -> str:
+    candidate = os.path.join(repo_root, ".venv", "bin", "python")
+    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+        return candidate
+    return sys.executable
+
+
+def _find_pi(repo_root: str = REPO_ROOT) -> Optional[str]:
+    local_bin = os.path.join(repo_root, "node_modules", ".bin", "pi")
+    if os.path.isfile(local_bin) and os.access(local_bin, os.X_OK):
+        return local_bin
+    return shutil.which("pi")
+
+
+def count_recent_runs(history_path: str, hours: int = 24) -> int:
+    """Count non-noop, non-dry-run loop runs recorded within the last `hours` hours."""
+    if not os.path.isfile(history_path):
+        return 0
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    count = 0
+    try:
+        with open(history_path, "r", encoding="utf-8") as handle:
+            for raw in handle:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                status = entry.get("status", "")
+                if status in ("healthy_noop", "dry_run", "rate_limited"):
+                    continue
+                ts_raw = entry.get("timestamp")
+                if not isinstance(ts_raw, str):
+                    continue
+                try:
+                    ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                if ts >= cutoff:
+                    count += 1
+    except OSError:
+        return 0
+    return count
+
+
+def append_trajectory(history_path: str, record: Dict[str, Any]) -> None:
+    """Append a structured trajectory record to the JSONL history file."""
+    parent = os.path.dirname(os.path.abspath(history_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(history_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def observe_cluster(repo_root: str = REPO_ROOT) -> Dict[str, Any]:
+    """Run `scripts/troubleshoot.py probe --json` and return parsed probe output."""
+    python_exe = _find_python(repo_root)
+    probe_script = os.path.join(repo_root, "scripts", "troubleshoot.py")
+    res = subprocess.run(
+        [python_exe, probe_script, "probe", "--json"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return {"error": (res.stderr or res.stdout).strip() or f"probe exited {res.returncode}"}
+    try:
+        data = json.loads(res.stdout)
+        if isinstance(data, dict):
+            return data
+        return {"error": "probe did not return a JSON object"}
+    except json.JSONDecodeError as exc:
+        return {"error": f"invalid probe JSON: {exc}"}
+
+
+def select_candidate(
+    probe_data: Dict[str, Any],
+    explicit_task: Optional[str] = None,
+    include_dead: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Select the highest-priority actionable candidate from probe data or explicit task."""
+    if explicit_task and explicit_task.strip():
+        text = explicit_task.strip()
+        return {
+            "kind": "explicit_task",
+            "target": "manual",
+            "title": text[:120],
+            "details": text,
+        }
+
+    if "error" in probe_data:
+        return {
+            "kind": "probe_error",
+            "target": "troubleshoot_probe",
+            "title": "Cluster health probe failed",
+            "details": str(probe_data["error"]),
+        }
+
+    nomad_jobs = probe_data.get("nomad_jobs", [])
+    # Prioritize pending/failed jobs over dead jobs unless include_dead is True
+    for status_filter in ({"pending", "failed"}, {"dead"} if include_dead else set()):
+        if not status_filter:
+            continue
+        for job in nomad_jobs:
+            if not isinstance(job, dict):
+                continue
+            status = str(job.get("status", "")).lower()
+            if job.get("healthy") is False and status in status_filter:
+                job_id = str(job.get("id", "unknown"))
+                return {
+                    "kind": "nomad_job",
+                    "target": job_id,
+                    "title": f"Investigate unhealthy Nomad job '{job_id}' (status={status})",
+                    "details": json.dumps(job),
+                }
+
+    for svc in probe_data.get("systemd_services", []):
+        if isinstance(svc, dict) and svc.get("status") != "healthy":
+            name = str(svc.get("name") or svc.get("service") or "unknown")
+            return {
+                "kind": "systemd_service",
+                "target": name,
+                "title": f"Investigate unhealthy systemd service '{name}'",
+                "details": json.dumps(svc),
+            }
+
+    for chk in probe_data.get("consul_checks", []):
+        if isinstance(chk, dict) and chk.get("healthy") is False:
+            name = str(chk.get("service") or chk.get("name") or chk.get("check_id") or "unknown")
+            return {
+                "kind": "consul_check",
+                "target": name,
+                "title": f"Investigate failing Consul check '{name}'",
+                "details": json.dumps(chk),
+            }
+
+    return None
+
+
+def create_worktree(
+    repo_slug: str,
+    repo_url: str,
+    issue_number: int,
+    stage: str,
+    worktree_base_dir: str,
+    repo_root: str = REPO_ROOT,
+) -> Dict[str, Any]:
+    """Create an isolated ephemeral worktree via `scripts/agent_worktree.sh`."""
+    script_path = os.path.join(repo_root, "scripts", "agent_worktree.sh")
+    env = os.environ.copy()
+    env["WORKTREE_BASE_DIR"] = worktree_base_dir
+    env.setdefault("AGENT_BASE_BRANCH", "main")
+
+    res = subprocess.run(
+        [
+            script_path,
+            "create",
+            "--repo",
+            repo_slug,
+            "--repo-url",
+            repo_url,
+            "--issue",
+            str(issue_number),
+            "--stage",
+            stage,
+        ],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"agent_worktree.sh create failed: {(res.stderr or res.stdout).strip()}")
+
+    wt_path = res.stdout.strip().splitlines()[-1]
+    session_file = os.path.join(wt_path, ".agent_session.json")
+    with open(session_file, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Invalid session metadata in {session_file}")
+    return data
+
+
+def cleanup_worktree(
+    repo_slug: str,
+    issue_number: int,
+    stage: str,
+    worktree_base_dir: str,
+    repo_root: str = REPO_ROOT,
+) -> None:
+    """Clean up the isolated worktree via `scripts/agent_worktree.sh` (best effort)."""
+    script_path = os.path.join(repo_root, "scripts", "agent_worktree.sh")
+    env = os.environ.copy()
+    env["WORKTREE_BASE_DIR"] = worktree_base_dir
+    subprocess.run(
+        [
+            script_path,
+            "cleanup",
+            "--repo",
+            repo_slug,
+            "--issue",
+            str(issue_number),
+            "--stage",
+            stage,
+        ],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def build_pi_prompt(candidate: Dict[str, Any], branch: str) -> str:
+    """Construct a scoped, invariant-aware prompt for Pi inside the isolated worktree."""
+    return (
+        f"You are working on isolated branch '{branch}' to resolve an observed issue.\n"
+        f"Candidate: {candidate.get('title', 'unknown')}\n"
+        f"Kind: {candidate.get('kind', 'unknown')} | Target: {candidate.get('target', 'unknown')}\n"
+        f"Details: {candidate.get('details', '')}\n\n"
+        "Constraints:\n"
+        "1. Strictly follow AGENTS.md invariants: NEVER disable TLS/SSL validation "
+        "and NEVER add 'become: true' to work around Nomad TLS cert permissions.\n"
+        "2. NEVER modify scripts/oracle_gate.py or .githooks/pre-commit.\n"
+        "3. Add or update unit tests for any code change.\n"
+        "4. Do NOT run git push or switch branches; leave your verified edits on this branch."
+    )
+
+
+def run_pi_in_worktree(
+    worktree_path: str,
+    prompt: str,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    timeout: int = 600,
+    repo_root: str = REPO_ROOT,
+) -> int:
+    """Execute Pi coding agent headlessly inside `worktree_path`."""
+    pi_bin = _find_pi(repo_root)
+    if not pi_bin:
+        raise FileNotFoundError("Pi CLI ('pi') not found in PATH or node_modules/.bin.")
+
+    cmd = [pi_bin, "--print", "--no-session", "--no-extensions", "--no-mcp"]
+    if model:
+        cmd.extend(["--model", model])
+    if api_key:
+        cmd.extend(["--api-key", api_key])
+    cmd.extend(["--", prompt])
+
+    res = subprocess.run(cmd, cwd=worktree_path, timeout=timeout, check=False)
+    return res.returncode
+
+
+def get_worktree_changed_files(worktree_path: str) -> List[str]:
+    """Return modified, committed-vs-main, and untracked files in `worktree_path`."""
+    seen = set()
+    files: List[str] = []
+    cmds = [
+        ["git", "diff", "--name-only", "main"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    ]
+    for cmd in cmds:
+        res = subprocess.run(cmd, cwd=worktree_path, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            continue
+        for raw in res.stdout.splitlines():
+            rel = raw.strip()
+            if not rel or rel == ".agent_session.json" or rel in seen:
+                continue
+            seen.add(rel)
+            files.append(rel)
+    return sorted(files)
+
+
+def verify_worktree(
+    worktree_path: str,
+    changed_files: List[str],
+    skip_tests: bool = False,
+    allow_oracle_edit: bool = False,
+    repo_root: str = REPO_ROOT,
+) -> Dict[str, Any]:
+    """Verify `worktree_path` using the host's immutable `scripts/oracle_gate.py`."""
+    if not allow_oracle_edit:
+        tampered = sorted(f for f in changed_files if f in PROTECTED_ORACLE_PATHS)
+        if tampered:
+            return {
+                "passed": False,
+                "reason": "protected_oracle_modified",
+                "tampered_files": tampered,
+            }
+
+    python_exe = _find_python(repo_root)
+    oracle_script = os.path.join(repo_root, "scripts", "oracle_gate.py")
+    cmd = [python_exe, oracle_script, "--repo-root", worktree_path, "--base", "main", "--json"]
+    if skip_tests:
+        cmd.append("--skip-tests")
+
+    res = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+    try:
+        report = json.loads(res.stdout)
+        if isinstance(report, dict):
+            return report
+    except json.JSONDecodeError:
+        pass
+    return {
+        "passed": False,
+        "returncode": res.returncode,
+        "stderr": (res.stderr or res.stdout).strip(),
+    }
+
+
+def _commit_worktree_changes(worktree_path: str, message: str) -> bool:
+    subprocess.run(["git", "add", "-A"], cwd=worktree_path, check=False, capture_output=True)
+    subprocess.run(["git", "reset", "-q", "--", ".agent_session.json"], cwd=worktree_path, check=False, capture_output=True)
+    diff_cached = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=worktree_path, check=False)
+    if diff_cached.returncode == 0:
+        return False
+    commit_res = subprocess.run(
+        ["git", "commit", "-m", message],
+        cwd=worktree_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return commit_res.returncode == 0
+
+
+def build_safe_outputs_manifest(
+    session: Dict[str, Any],
+    candidate: Dict[str, Any],
+    oracle_report: Dict[str, Any],
+    files_changed: List[str],
+) -> Dict[str, Any]:
+    """Build a Safe-Outputs intent manifest conforming to safe_outputs_schema.json."""
+    title = str(candidate.get("title", "Automated self-improvement fix"))[:256]
+    summary = (
+        f"Automated Pi self-improvement candidate: {title}\n\n"
+        f"- Session ID: `{session['session_id']}`\n"
+        f"- Changed files ({len(files_changed)}): {', '.join(files_changed[:20])}\n"
+        f"- Oracle passed: `{oracle_report.get('passed', False)}`"
+    )[:65536]
+    memory_note = (
+        f"Pi loop verified fix for {candidate.get('kind', 'issue')} "
+        f"({candidate.get('target', 'unknown')}) on branch {session['branch']}."
+    )[:16384]
+
+    return {
+        "schema_version": "1.0",
+        "session_id": str(session["session_id"]),
+        "repo_slug": str(session["repo"]),
+        "issue_number": int(session["issue_number"]),
+        "stage": str(session["stage"]),
+        "limits": {
+            "max_issues": 3,
+            "max_prs": 1,
+        },
+        "intents": [
+            {
+                "action": "open_pull_request",
+                "title": title,
+                "body": summary,
+                "source_branch": str(session["branch"]),
+                "target_branch": "main",
+            },
+            {
+                "action": "promote_memory",
+                "target": "memory_service",
+                "content": memory_note,
+            },
+        ],
+    }
+
+
+def _export_artifacts(
+    worktree_base_dir: str,
+    worktree_path: str,
+    manifest: Dict[str, Any],
+) -> Dict[str, str]:
+    session_id = manifest["session_id"]
+    intents_dir = os.path.join(worktree_base_dir, "intents")
+    patches_dir = os.path.join(worktree_base_dir, "patches")
+    os.makedirs(intents_dir, exist_ok=True)
+    os.makedirs(patches_dir, exist_ok=True)
+
+    intent_path = os.path.join(intents_dir, f"{session_id}.json")
+    with open(intent_path, "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+
+    patch_res = subprocess.run(
+        ["git", "diff", "main...HEAD"],
+        cwd=worktree_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    patch_path = os.path.join(patches_dir, f"{session_id}.patch")
+    with open(patch_path, "w", encoding="utf-8") as handle:
+        handle.write(patch_res.stdout or "")
+
+    return {"intent_path": intent_path, "patch_path": patch_path}
+
+
+def open_forgejo_pr(
+    forgejo_url: str,
+    token: str,
+    repo_slug: str,
+    title: str,
+    body: str,
+    source_branch: str,
+    target_branch: str = "main",
+    timeout: int = 30,
+) -> Optional[str]:
+    """Open a pull request against Forgejo using strict TLS verification."""
+    if not source_branch.startswith("agent/") or target_branch != "main":
+        return None
+    url = f"{forgejo_url.rstrip('/')}/api/v1/repos/{repo_slug}/pulls"
+    headers = {
+        "Authorization": f"token {token}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "title": title,
+        "body": body,
+        "head": source_branch,
+        "base": target_branch,
+    }
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        if resp.status_code in (200, 201):
+            data = resp.json()
+            if isinstance(data, dict):
+                pr_url = data.get("html_url")
+                return str(pr_url) if pr_url else None
+    except (requests.RequestException, ValueError):
+        return None
+    return None
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Human-in-the-loop Pi self-improvement orchestrator.")
+    parser.add_argument("--task", default=None, help="Explicit improvement task (skips probe selection).")
+    parser.add_argument("--issue", type=int, default=1, help="Issue number used for deterministic worktree naming.")
+    parser.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG, help="Repository owner/name slug.")
+    parser.add_argument("--repo-url", default=REPO_ROOT, help="Git clone URL or local repo path.")
+    parser.add_argument(
+        "--worktree-base-dir",
+        default=os.environ.get("WORKTREE_BASE_DIR", DEFAULT_STATE_DIR),
+        help="Base directory for bare mirrors, worktrees, intents, and patches.",
+    )
+    parser.add_argument("--history-file", default=DEFAULT_HISTORY_FILE, help="Path to JSONL trajectory log.")
+    parser.add_argument(
+        "--max-daily-runs",
+        type=int,
+        default=int(os.environ.get("AGENT_FACTORY_MAX_DAILY_RUNS", "10")),
+        help="Maximum non-noop runs allowed per 24h.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Observe, isolate, and verify baseline without invoking Pi.")
+    parser.add_argument("--skip-tests", action="store_true", help="Forward --skip-tests to oracle_gate.py.")
+    parser.add_argument("--open-pr", action="store_true", help="Push agent/* branch and open Forgejo PR when verified.")
+    parser.add_argument("--keep-worktree", action="store_true", help="Keep the isolated worktree after completion.")
+    parser.add_argument("--allow-oracle-edit", action="store_true", help="Allow edits to protected oracle files.")
+    parser.add_argument("--json", action="store_true", help="Print trajectory JSON record to stdout.")
+
+    args = parser.parse_args(argv)
+    start = time.monotonic()
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    if not args.dry_run and count_recent_runs(args.history_file) >= args.max_daily_runs:
+        record: Dict[str, Any] = {
+            "timestamp": timestamp,
+            "status": "rate_limited",
+            "duration_s": round(time.monotonic() - start, 3),
+        }
+        append_trajectory(args.history_file, record)
+        if args.json:
+            print(json.dumps(record, indent=2))
+        return 0
+
+    probe_data: Dict[str, Any] = {} if args.task else observe_cluster(REPO_ROOT)
+    candidate = select_candidate(probe_data, explicit_task=args.task)
+    if candidate is None:
+        record = {
+            "timestamp": timestamp,
+            "status": "healthy_noop",
+            "duration_s": round(time.monotonic() - start, 3),
+        }
+        append_trajectory(args.history_file, record)
+        if args.json:
+            print(json.dumps(record, indent=2))
+        return 0
+
+    session: Optional[Dict[str, Any]] = None
+    exit_code = 0
+    try:
+        session = create_worktree(
+            repo_slug=args.repo_slug,
+            repo_url=args.repo_url,
+            issue_number=args.issue,
+            stage="implement",
+            worktree_base_dir=args.worktree_base_dir,
+            repo_root=REPO_ROOT,
+        )
+        wt_path = str(session["worktree_path"])
+
+        if args.dry_run:
+            oracle_report = verify_worktree(
+                wt_path,
+                [],
+                skip_tests=args.skip_tests,
+                allow_oracle_edit=args.allow_oracle_edit,
+                repo_root=REPO_ROOT,
+            )
+            status = "dry_run" if oracle_report.get("passed") else "dry_run_oracle_failed"
+            exit_code = 0 if oracle_report.get("passed") else 1
+            record = {
+                "timestamp": timestamp,
+                "status": status,
+                "session_id": session["session_id"],
+                "branch": session["branch"],
+                "candidate": candidate,
+                "oracle_passed": bool(oracle_report.get("passed")),
+                "duration_s": round(time.monotonic() - start, 3),
+            }
+        else:
+            prompt = build_pi_prompt(candidate, str(session["branch"]))
+            model = os.environ.get("AGENT_MODEL", "").strip() or None
+            api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
+            pi_rc = run_pi_in_worktree(wt_path, prompt, model=model, api_key=api_key, repo_root=REPO_ROOT)
+            changed_files = get_worktree_changed_files(wt_path)
+
+            if not changed_files:
+                exit_code = 0 if pi_rc == 0 else 1
+                record = {
+                    "timestamp": timestamp,
+                    "status": "no_changes" if pi_rc == 0 else "pi_failed",
+                    "session_id": session["session_id"],
+                    "branch": session["branch"],
+                    "candidate": candidate,
+                    "pi_returncode": pi_rc,
+                    "files_changed": [],
+                    "oracle_passed": False,
+                    "duration_s": round(time.monotonic() - start, 3),
+                }
+            else:
+                oracle_report = verify_worktree(
+                    wt_path,
+                    changed_files,
+                    skip_tests=args.skip_tests,
+                    allow_oracle_edit=args.allow_oracle_edit,
+                    repo_root=REPO_ROOT,
+                )
+                if not oracle_report.get("passed"):
+                    exit_code = 1
+                    record = {
+                        "timestamp": timestamp,
+                        "status": "oracle_failed",
+                        "session_id": session["session_id"],
+                        "branch": session["branch"],
+                        "candidate": candidate,
+                        "pi_returncode": pi_rc,
+                        "files_changed": changed_files,
+                        "oracle_passed": False,
+                        "oracle_reason": oracle_report.get("reason", "gate_failed"),
+                        "duration_s": round(time.monotonic() - start, 3),
+                    }
+                else:
+                    _commit_worktree_changes(wt_path, f"fix(self-improve): {candidate['title'][:72]}")
+                    manifest = build_safe_outputs_manifest(session, candidate, oracle_report, changed_files)
+                    artifacts = _export_artifacts(args.worktree_base_dir, wt_path, manifest)
+
+                    pr_url: Optional[str] = None
+                    forgejo_url = os.environ.get("FORGEJO_URL", "").strip()
+                    forgejo_token = os.environ.get("FORGEJO_TOKEN", "").strip()
+                    if args.open_pr and forgejo_url and forgejo_token:
+                        push_res = subprocess.run(
+                            ["git", "push", "origin", f"HEAD:refs/heads/{session['branch']}"],
+                            cwd=wt_path,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        if push_res.returncode == 0:
+                            pr_intent = manifest["intents"][0]
+                            pr_url = open_forgejo_pr(
+                                forgejo_url,
+                                forgejo_token,
+                                args.repo_slug,
+                                pr_intent["title"],
+                                pr_intent["body"],
+                                pr_intent["source_branch"],
+                                pr_intent["target_branch"],
+                            )
+
+                    record = {
+                        "timestamp": timestamp,
+                        "status": "pr_opened" if pr_url else "verified",
+                        "session_id": session["session_id"],
+                        "branch": session["branch"],
+                        "candidate": candidate,
+                        "files_changed": changed_files,
+                        "oracle_passed": True,
+                        "pr_url": pr_url,
+                        **artifacts,
+                        "duration_s": round(time.monotonic() - start, 3),
+                    }
+    finally:
+        if session is not None and not args.keep_worktree:
+            cleanup_worktree(
+                repo_slug=args.repo_slug,
+                issue_number=args.issue,
+                stage="implement",
+                worktree_base_dir=args.worktree_base_dir,
+                repo_root=REPO_ROOT,
+            )
+
+    append_trajectory(args.history_file, record)
+    if args.json:
+        print(json.dumps(record, indent=2))
+    else:
+        print(f"Self-improve loop finished: status={record['status']} duration={record['duration_s']}s")
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

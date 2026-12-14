@@ -1,0 +1,200 @@
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import sys
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../scripts")))
+
+import self_improve_loop
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def test_count_recent_runs_filters_noop_and_old(tmp_path):
+    history = tmp_path / "history.jsonl"
+    now = datetime.now(timezone.utc)
+    entries = [
+        {"timestamp": now.isoformat(), "status": "verified"},
+        {"timestamp": now.isoformat(), "status": "oracle_failed"},
+        {"timestamp": now.isoformat(), "status": "healthy_noop"},
+        {"timestamp": now.isoformat(), "status": "dry_run"},
+        {"timestamp": now.isoformat(), "status": "rate_limited"},
+        {"timestamp": (now - timedelta(hours=30)).isoformat(), "status": "verified"},
+    ]
+    history.write_text("\n".join(json.dumps(e) for e in entries) + "\nnot-json\n", encoding="utf-8")
+
+    assert self_improve_loop.count_recent_runs(str(history), hours=24) == 2
+
+
+def test_select_candidate_priorities_and_healthy():
+    healthy_probe = {
+        "nomad_jobs": [{"id": "pipecat-app", "status": "running", "healthy": True}],
+        "systemd_services": [{"name": "nomad", "status": "healthy"}],
+        "consul_checks": [{"service": "pipecat", "healthy": True}],
+    }
+    assert self_improve_loop.select_candidate(healthy_probe) is None
+
+    unhealthy_probe = {
+        "nomad_jobs": [
+            {"id": "dead-job", "status": "dead", "healthy": False},
+            {"id": "beszel-hub", "status": "pending", "healthy": False},
+        ],
+        "systemd_services": [],
+        "consul_checks": [],
+    }
+    cand = self_improve_loop.select_candidate(unhealthy_probe)
+    assert cand is not None
+    assert cand["kind"] == "nomad_job"
+    assert cand["target"] == "beszel-hub"
+
+    explicit = self_improve_loop.select_candidate(healthy_probe, explicit_task="Add unit test")
+    assert explicit is not None
+    assert explicit["kind"] == "explicit_task"
+
+
+def test_verify_worktree_rejects_oracle_tampering(tmp_path):
+    res = self_improve_loop.verify_worktree(
+        str(tmp_path),
+        ["scripts/oracle_gate.py", "pipecatapp/app.py"],
+        skip_tests=True,
+    )
+    assert res["passed"] is False
+    assert res["reason"] == "protected_oracle_modified"
+    assert res["tampered_files"] == ["scripts/oracle_gate.py"]
+
+
+def test_build_safe_outputs_manifest_matches_schema():
+    schema_path = os.path.join(
+        REPO_ROOT, "ansible", "roles", "lightweight_auth_proxy", "files", "safe_outputs_schema.json"
+    )
+    with open(schema_path, "r", encoding="utf-8") as handle:
+        schema = json.load(handle)
+
+    session = {
+        "session_id": "0123456789abcdef",
+        "repo": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 42,
+        "stage": "implement",
+        "branch": "agent/LokiMetaSmith-llama-cluster-upbringing-script-issue-42-implement",
+    }
+    candidate = {"kind": "nomad_job", "target": "beszel-hub", "title": "Fix beszel-hub placement"}
+    oracle_report = {"passed": True}
+
+    manifest = self_improve_loop.build_safe_outputs_manifest(
+        session, candidate, oracle_report, ["ansible/jobs/beszel.nomad"]
+    )
+    assert manifest["schema_version"] == "1.0"
+    assert re.match(r"^[a-f0-9]{16}$", manifest["session_id"])
+    assert manifest["limits"] == {"max_issues": 3, "max_prs": 1}
+    assert manifest["intents"][0]["action"] == "open_pull_request"
+    assert manifest["intents"][0]["source_branch"].startswith("agent/")
+    assert manifest["intents"][0]["target_branch"] == "main"
+
+    try:
+        import jsonschema  # type: ignore
+
+        jsonschema.validate(instance=manifest, schema=schema)
+    except ImportError:
+        pass
+
+
+def test_open_forgejo_pr_enforces_agent_branch_and_strict_tls():
+    assert (
+        self_improve_loop.open_forgejo_pr(
+            "http://100.64.0.1:3002", "tok", "owner/repo", "t", "b", "main", "main"
+        )
+        is None
+    )
+
+    mock_resp = MagicMock(status_code=201)
+    mock_resp.json.return_value = {"html_url": "http://100.64.0.1:3002/owner/repo/pulls/7"}
+    with patch("self_improve_loop.requests.post", return_value=mock_resp) as mock_post:
+        url = self_improve_loop.open_forgejo_pr(
+            "http://100.64.0.1:3002",
+            "secret-tok",
+            "owner/repo",
+            "Fix job",
+            "Body",
+            "agent/repo-issue-1-implement",
+            "main",
+        )
+        assert url == "http://100.64.0.1:3002/owner/repo/pulls/7"
+        assert mock_post.call_args[1]["headers"]["Authorization"] == "token secret-tok"
+        assert "verify" not in mock_post.call_args[1]
+
+
+def test_main_dry_run_records_trajectory(tmp_path, capsys):
+    wt_dir = tmp_path / "wt"
+    wt_dir.mkdir()
+    history = tmp_path / "history.jsonl"
+    session = {
+        "session_id": "abcdef0123456789",
+        "repo": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 5,
+        "stage": "implement",
+        "branch": "agent/repo-issue-5-implement",
+        "worktree_path": str(wt_dir),
+    }
+
+    with patch("self_improve_loop.create_worktree", return_value=session), \
+         patch("self_improve_loop.verify_worktree", return_value={"passed": True}), \
+         patch("self_improve_loop.cleanup_worktree") as mock_cleanup:
+        rc = self_improve_loop.main([
+            "--task", "Check cluster",
+            "--issue", "5",
+            "--worktree-base-dir", str(tmp_path / "af"),
+            "--history-file", str(history),
+            "--dry-run",
+            "--skip-tests",
+            "--json",
+        ])
+        assert rc == 0
+        mock_cleanup.assert_called_once()
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "dry_run"
+    assert out["oracle_passed"] is True
+    assert len(history.read_text(encoding="utf-8").strip().splitlines()) == 1
+
+
+def test_main_oracle_failed_returns_1_without_intents(tmp_path):
+    wt_dir = tmp_path / "wt"
+    wt_dir.mkdir()
+    af_dir = tmp_path / "af"
+    history = tmp_path / "history.jsonl"
+    session = {
+        "session_id": "1111222233334444",
+        "repo": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 9,
+        "stage": "implement",
+        "branch": "agent/repo-issue-9-implement",
+        "worktree_path": str(wt_dir),
+    }
+
+    with patch("self_improve_loop.create_worktree", return_value=session), \
+         patch("self_improve_loop.run_pi_in_worktree", return_value=0), \
+         patch("self_improve_loop.get_worktree_changed_files", return_value=["scripts/oracle_gate.py"]), \
+         patch("self_improve_loop.cleanup_worktree"):
+        rc = self_improve_loop.main([
+            "--task", "Mutate",
+            "--issue", "9",
+            "--worktree-base-dir", str(af_dir),
+            "--history-file", str(history),
+            "--skip-tests",
+        ])
+        assert rc == 1
+        assert not (af_dir / "intents" / "1111222233334444.json").exists()
+
+
+def test_nomad_template_tls_and_periodic_invariants():
+    tpl_path = os.path.join(REPO_ROOT, "ansible", "jobs", "self-improve-loop.nomad.j2")
+    assert os.path.isfile(tpl_path)
+    content = open(tpl_path, "r", encoding="utf-8").read()
+    assert "periodic {" in content
+    assert "prohibit_overlap = true" in content
+    assert "cli.cert.pem" in content
+    assert "cli.key.pem" in content
+    assert "/cert.pem" not in content
+    assert "/key.pem" not in content

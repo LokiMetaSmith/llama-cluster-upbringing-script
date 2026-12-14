@@ -109,3 +109,7 @@ pull_request_summary.md
 
 # Oracle scoreboard history
 .oracle_history.jsonl
+
+# Self-improvement loop artifacts
+.self_improve_history.jsonl
+.agent-factory/

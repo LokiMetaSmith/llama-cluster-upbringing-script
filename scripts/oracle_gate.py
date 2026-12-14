@@ -35,18 +35,20 @@ TLS_BYPASS_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 
 
 def find_venv_tool(name: str, repo_root: str = REPO_ROOT) -> Optional[str]:
-    """Locate a CLI tool in `.venv/bin` first, then fall back to PATH."""
-    candidate = os.path.join(repo_root, ".venv", "bin", name)
-    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-        return candidate
+    """Locate a CLI tool in `repo_root/.venv/bin`, then `REPO_ROOT/.venv/bin`, then PATH."""
+    for root in (repo_root, REPO_ROOT):
+        candidate = os.path.join(root, ".venv", "bin", name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     return shutil.which(name)
 
 
 def find_python(repo_root: str = REPO_ROOT) -> str:
-    """Return `.venv/bin/python` if present and executable, else `sys.executable`."""
-    candidate = os.path.join(repo_root, ".venv", "bin", "python")
-    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-        return candidate
+    """Return `.venv/bin/python` (in `repo_root` or `REPO_ROOT`) if executable, else `sys.executable`."""
+    for root in (repo_root, REPO_ROOT):
+        candidate = os.path.join(root, ".venv", "bin", "python")
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     return sys.executable
 
 
@@ -420,6 +422,7 @@ def _print_human_summary(report: Dict[str, Any]) -> None:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Deterministic diff-ratchet and unit test oracle.")
+    parser.add_argument("--repo-root", default=REPO_ROOT, help="Repository or worktree root to verify.")
     parser.add_argument("--base", default="HEAD", help="Git ref to diff against (default: HEAD).")
     parser.add_argument("--files", nargs="+", default=None, help="Explicit file list for diff-ratchet.")
     parser.add_argument("--skip-tests", action="store_true", help="Skip pytest and run invariant/static gates only.")
@@ -427,16 +430,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--record", default=None, help="Append JSON scoreboard line to the specified JSONL file.")
 
     args, unknown_pytest_args = parser.parse_known_args(argv)
+    target_root = os.path.abspath(args.repo_root)
     report = run_oracle(
         base_ref=args.base,
         files=args.files,
         skip_tests=args.skip_tests,
         pytest_args=unknown_pytest_args or None,
-        repo_root=REPO_ROOT,
+        repo_root=target_root,
     )
 
     if args.record:
-        record_path = args.record if os.path.isabs(args.record) else os.path.join(REPO_ROOT, args.record)
+        record_path = args.record if os.path.isabs(args.record) else os.path.join(target_root, args.record)
         os.makedirs(os.path.dirname(record_path) or ".", exist_ok=True)
         with open(record_path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(report) + "\n")

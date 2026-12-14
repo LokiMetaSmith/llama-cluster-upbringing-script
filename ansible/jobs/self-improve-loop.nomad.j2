@@ -1,0 +1,52 @@
+job "self-improve-loop" {
+  datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
+  namespace   = "{{ nomad_namespace | default('default') }}"
+  type        = "batch"
+
+  periodic {
+    cron             = "{{ self_improve_cron | default('0 3 * * *') }}"
+    prohibit_overlap = true
+    time_zone        = "UTC"
+  }
+
+  group "self-improve" {
+    count = 1
+
+    restart {
+      attempts = 0
+      mode     = "fail"
+    }
+
+    task "pi-loop" {
+      driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
+
+      config {
+        command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
+        args = [
+          "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/self_improve_loop.py",
+          "--json",
+{% if self_improve_open_pr | default(false) | bool %}
+          "--open-pr",
+{% endif %}
+        ]
+      }
+
+      env {
+        NOMAD_ADDR                   = "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
+        NOMAD_CACERT                 = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
+        NOMAD_CLIENT_CERT            = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
+        NOMAD_CLIENT_KEY             = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
+        WORKTREE_BASE_DIR            = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+        AGENT_FACTORY_MAX_DAILY_RUNS = "{{ agent_factory_max_daily_runs | default(10) }}"
+        FORGEJO_URL                  = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        MPLBACKEND                   = "Agg"
+      }
+
+      resources {
+        cpu    = 1000
+        memory = 1024
+      }
+    }
+  }
+}
