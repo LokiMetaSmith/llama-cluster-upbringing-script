@@ -3,9 +3,10 @@
 import argparse
 import sys
 import os
+import shutil
 import subprocess
+import time
 import urllib.parse
-import json
 import urllib.request
 import ssl
 
@@ -29,16 +30,21 @@ def get_consul_cid(consul_key):
             with open(token_path, "r") as f:
                 token = f.read().strip()
 
-        # Basic request to local consul agent
+        # The Consul agent certificate carries SANs for 127.0.0.1 and
+        # localhost, so it is fully verifiable against the cluster CA. Never
+        # disable verification (AGENTS.md zero-tolerance for TLS bypasses).
+        ca_path = "/etc/consul.d/ca.pem"
+        if not os.path.exists(ca_path):
+            print(f"Consul CA not found at {ca_path}; skipping CID lookup.")
+            return None
+
         url = f"https://127.0.0.1:8501/v1/kv/{consul_key}?raw=true"
 
         req = urllib.request.Request(url)
         if token:
             req.add_header("X-Consul-Token", token)
 
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx = ssl.create_default_context(cafile=ca_path)
 
         try:
             with urllib.request.urlopen(req, context=ctx, timeout=5) as response:
@@ -75,27 +81,94 @@ def download_ipfs(cid, dest_path, ipfs_path=None):
     success, _ = run_command(cmd, env)
     return success
 
-def download_aria2(url, dest_dir, filename=None, is_magnet=False):
-    """Download using aria2c."""
-    cmd = ["aria2c", "--console-log-level=warn", "--summary-interval=0"]
-
-    if is_magnet:
-        # For magnets, just seed temporarily to fetch the file, don't keep seeding indefinitely
-        cmd.extend(["--seed-time=0", "--bt-stop-timeout=300"])
+def download_http(url, dest_dir, filename=None):
+    """Download a file over HTTP(S)/FTP using the standard library."""
+    if filename:
+        dest_path = os.path.join(dest_dir, filename)
     else:
-        # For HTTP/FTP, use multiple connections
-        cmd.extend(["-x", "16", "-s", "16", "--min-split-size=1M"])
+        base = os.path.basename(urllib.parse.urlparse(url).path)
+        dest_path = os.path.join(dest_dir, base or "download")
 
-    cmd.extend(["--dir", dest_dir])
+    print(f"Downloading {url} -> {dest_path}")
+    os.makedirs(dest_dir, exist_ok=True)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "unified-download/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as response, open(dest_path, "wb") as out:
+            shutil.copyfileobj(response, out, length=1 << 20)
+        return True
+    except Exception as e:
+        print(f"HTTP download failed: {e}")
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+        return False
 
-    if filename and not is_magnet:
-        # aria2c --out doesn't work well with magnets
-        cmd.extend(["--out", filename])
 
-    cmd.append(url)
+def download_torrent(uri, dest_dir, filename=None):
+    """Download a BitTorrent magnet/torrent via libtorrent (the PF-standard engine).
 
-    success, err = run_command(cmd)
-    return success
+    Falls back to HTTP web-seeds (``ws=``) when libtorrent is unavailable or
+    the peer-to-peer transfer fails, so magnet links remain usable on hosts
+    without a libtorrent runtime.
+    """
+    web_seeds = extract_web_seeds(uri) if uri.startswith("magnet:") else []
+
+    try:
+        import libtorrent as lt
+    except ImportError:
+        lt = None
+
+    if lt is not None:
+        try:
+            return _download_with_libtorrent(lt, uri, dest_dir)
+        except Exception as e:
+            print(f"libtorrent download failed: {e}")
+
+    for ws in web_seeds:
+        print(f"Trying web-seed: {ws}")
+        if download_http(ws, dest_dir, filename):
+            return True
+
+    if lt is None:
+        print("libtorrent not installed; P2P magnet/torrent download unavailable.")
+    elif not web_seeds:
+        print("No web-seeds available for torrent fallback.")
+    return False
+
+
+def _download_with_libtorrent(lt, uri, dest_dir, timeout=0):
+    """Block until a magnet/torrent finishes downloading (download-only)."""
+    settings = {
+        "alert_mask": 0,
+        "enable_dht": True,
+        "enable_lsd": False,
+        "enable_upnp": False,
+        "enable_natpmp": False,
+        "anonymous_mode": False,
+    }
+    session = lt.session(settings)
+
+    if uri.startswith("magnet:"):
+        # parse_magnet_uri returns add_torrent_params with .ti already set.
+        params = lt.parse_magnet_uri(uri)
+    else:
+        params = lt.add_torrent_params()
+        params.ti = lt.torrent_info(uri)
+    params.save_path = dest_dir
+
+    handle = session.add_torrent(params)
+    start = time.time()
+    while True:
+        status = handle.status()
+        if status.progress >= 1.0:
+            print(f"Torrent download complete: {status.name or uri}")
+            return True
+        if timeout and (time.time() - start) > timeout:
+            print(f"Torrent download timed out after {timeout}s.")
+            return False
+        time.sleep(2)
 
 def download_hf(repo_id, dest_dir):
     """Download a Hugging Face repo using snapshot_download."""
@@ -157,20 +230,8 @@ def main():
     # 2. Route based on URI scheme
     if uri.startswith("magnet:"):
         print(f"Attempting magnet download: {uri}")
-        success = download_aria2(uri, args.dest_dir, is_magnet=True)
-
-        if not success:
-            print("Magnet download failed or timed out.")
-            web_seeds = extract_web_seeds(uri)
-            if web_seeds:
-                print(f"Found web seeds: {web_seeds}. Falling back to direct download.")
-                for ws in web_seeds:
-                    print(f"Trying web seed: {ws}")
-                    if download_aria2(ws, args.dest_dir, args.filename, is_magnet=False):
-                        success = True
-                        break
-            else:
-                print("No web seeds found in magnet link.")
+        # download_torrent handles libtorrent + web-seed fallback internally.
+        success = download_torrent(uri, args.dest_dir, args.filename)
 
     elif uri.startswith("hf://"):
         repo_id = uri[5:]
@@ -182,7 +243,7 @@ def main():
 
     elif uri.startswith("http://") or uri.startswith("https://") or uri.startswith("ftp://"):
         print(f"Attempting direct download: {uri}")
-        success = download_aria2(uri, args.dest_dir, args.filename, is_magnet=False)
+        success = download_http(uri, args.dest_dir, args.filename)
 
     else:
         print(f"Unsupported URI scheme: {uri}")
