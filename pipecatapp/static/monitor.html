@@ -76,12 +76,47 @@
 
             <div id="tabs" style="display: flex; gap: 10px; padding: 10px; background: var(--panel-bg); border-bottom: 1px solid var(--border-color);">
                 <button onclick="switchTab('graph')" class="refresh-btn" style="flex: 1;">Execution Graph</button>
+                <button onclick="switchTab('self-improve')" class="refresh-btn" style="flex: 1;">Self-Improve &amp; Failures <span id="failures-badge" style="margin-left: 6px; padding: 1px 6px; border-radius: 10px; font-size: 0.8em; background: #30363d; color: #c9d1d9;">...</span></button>
                 <button onclick="switchTab('mtac')" class="refresh-btn" style="flex: 1;">MTaC Telemetry</button>
                 <button onclick="switchTab('ternlight')" class="refresh-btn" style="flex: 1;">Instant Docs</button>
             </div>
 
             <div id="tab-graph" style="height: calc(100vh - 120px);">
                 <div id="cy"></div>
+            </div>
+
+            <div id="tab-self-improve" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                    <h2 style="margin: 0;">Self-Improving Loops &amp; Cluster Failures</h2>
+                    <button onclick="refreshSelfImproveAndFailures()" class="refresh-btn">Refresh Live State</button>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 20px;">
+                    <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                        <h3 style="margin-top: 0; color: #58a6ff;">Self-Configuration &amp; Guardrails</h3>
+                        <div id="si-config-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading runtime_config.json...</div>
+                    </div>
+                    <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                        <h3 style="margin-top: 0; color: #58a6ff;">Nomad Periodic Loops</h3>
+                        <div id="si-loops-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading Nomad loop jobs...</div>
+                    </div>
+                </div>
+
+                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px; margin-bottom: 20px;">
+                    <h3 style="margin-top: 0; color: #ff7b72;">Service Failures &amp; Degraded Nodes (When &amp; How)</h3>
+                    <div id="si-failures-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading cluster topology...</div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px;">
+                    <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                        <h3 style="margin-top: 0; color: #7ee787;">Recent Trajectory Runs</h3>
+                        <div id="si-history-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading history...</div>
+                    </div>
+                    <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                        <h3 style="margin-top: 0; color: #d2a8ff;">Safe-Outputs Audit Trail</h3>
+                        <div id="si-audit-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading audit trail...</div>
+                    </div>
+                </div>
             </div>
 
             <div id="tab-mtac" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto;">
@@ -141,15 +176,155 @@
     <script src="/static/js/ternlight_client.js"></script>
     <script>
         let mtacChartInstance = null;
+        let currentMonitorTab = 'graph';
+
+        function escapeHtmlMonitor(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function getMonitorAuthHeaders() {
+            const apiKey = localStorage.getItem('api_key');
+            return apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+        }
 
         function switchTab(tab) {
+            currentMonitorTab = tab;
             document.getElementById('tab-graph').style.display = tab === 'graph' ? 'block' : 'none';
+            document.getElementById('tab-self-improve').style.display = tab === 'self-improve' ? 'block' : 'none';
             document.getElementById('tab-mtac').style.display = tab === 'mtac' ? 'block' : 'none';
             document.getElementById('tab-ternlight').style.display = tab === 'ternlight' ? 'block' : 'none';
-            if(tab === 'graph' && typeof window.cy !== 'undefined') {
+            if (tab === 'graph' && typeof window.cy !== 'undefined') {
                 window.cy.resize();
+            } else if (tab === 'self-improve') {
+                refreshSelfImproveAndFailures();
             }
         }
+
+        function renderSelfImproveStatus(si) {
+            const cfgEl = document.getElementById('si-config-body');
+            const loopsEl = document.getElementById('si-loops-body');
+            const histEl = document.getElementById('si-history-body');
+            const auditEl = document.getElementById('si-audit-body');
+
+            const cfg = si.runtime_config;
+            if (!cfg) {
+                cfgEl.innerHTML = `<div style="color: #8b949e;">No <code>runtime_config.json</code> found under <code>${escapeHtmlMonitor(si.worktree_base_dir)}</code>. Run or force-trigger <code>self-improve-loop</code> or <code>meta-reflect</code> first.</div>`;
+            } else {
+                const cbColor = cfg.circuit_breaker_active ? '#ff7b72' : '#7ee787';
+                const cooldowns = (cfg.cooldown_targets || []).length ? cfg.cooldown_targets.map(escapeHtmlMonitor).join(', ') : 'none';
+                const providers = (cfg.discovered_providers || []).map(escapeHtmlMonitor).join(', ') || 'none';
+                const caps = cfg.capabilities || {};
+                const hist = si.history || {};
+                cfgEl.innerHTML = `
+                    <div style="display: grid; grid-template-columns: 165px 1fr; gap: 6px 10px;">
+                        <span style="color:#8b949e;">Selected Model:</span><span><strong>${escapeHtmlMonitor(cfg.selected_model || 'none')}</strong> (${escapeHtmlMonitor(cfg.selection_reason || 'n/a')})</span>
+                        <span style="color:#8b949e;">Providers (${(cfg.discovered_models || []).length} models):</span><span>${providers}</span>
+                        <span style="color:#8b949e;">Daily Run Cap:</span><span>${escapeHtmlMonitor(hist.runs_last_24h ?? 0)} / ${escapeHtmlMonitor(cfg.effective_max_daily_runs)} used (24h)</span>
+                        <span style="color:#8b949e;">Circuit Breaker:</span><span style="color:${cbColor}; font-weight:bold;">${cfg.circuit_breaker_active ? 'ACTIVE (throttled)' : 'OK'} (consecutive fails: ${escapeHtmlMonitor(cfg.consecutive_failures ?? 0)})</span>
+                        <span style="color:#8b949e;">Oracle Pass Rate:</span><span>${cfg.oracle_pass_rate !== null && cfg.oracle_pass_rate !== undefined ? (cfg.oracle_pass_rate * 100).toFixed(1) + '% (' + escapeHtmlMonitor(cfg.oracle_checked) + ' checked)' : 'n/a'}</span>
+                        <span style="color:#8b949e;">Cooldown Targets:</span><span style="color:#d29922;">${cooldowns}</span>
+                        <span style="color:#8b949e;">Capabilities:</span><span>memory-service=${caps.memory_service_healthy ? 'healthy' : 'unhealthy'}, forgejo=${caps.forgejo_healthy ? 'healthy' : 'unhealthy'}</span>
+                        <span style="color:#8b949e;">Last Configured:</span><span>${escapeHtmlMonitor(cfg.generated_at || 'n/a')}</span>
+                    </div>`;
+            }
+
+            const loops = si.loops || {};
+            const loopRows = Object.entries(loops).map(([name, info]) => {
+                const stColor = (info.latest_alloc_status === 'complete' || info.latest_alloc_status === 'running') && !info.failure ? '#7ee787' : (info.failure ? '#ff7b72' : '#d29922');
+                const tasksStr = Object.entries(info.tasks || {}).map(([t, ts]) => `${escapeHtmlMonitor(t)}=${escapeHtmlMonitor(ts.state)}(rc=${ts.exit_code ?? '?'})`).join(', ') || 'no task telemetry';
+                const failText = info.failure ? `<div style="color:#ff7b72; margin-top:4px;">When: ${escapeHtmlMonitor(info.failure.when || 'unknown')} | How: ${escapeHtmlMonitor(info.failure.how)}</div>` : '';
+                return `<div style="padding: 8px; border-bottom: 1px solid #30363d;">
+                    <div><strong>${escapeHtmlMonitor(name)}</strong> &mdash; Job: ${escapeHtmlMonitor(info.job_status)} | Latest Alloc: <code>${escapeHtmlMonitor(info.latest_alloc_id || 'none')}</code> <span style="color:${stColor};">[${escapeHtmlMonitor(info.latest_alloc_status)}]</span></div>
+                    <div style="color:#8b949e; margin-top:2px;">Time: ${escapeHtmlMonitor(info.latest_alloc_time || 'n/a')} | Tasks: ${tasksStr}</div>
+                    ${failText}
+                </div>`;
+            }).join('');
+            loopsEl.innerHTML = loopRows || '<div style="color:#8b949e;">No periodic loop metadata available.</div>';
+
+            const runs = (si.history && si.history.recent_runs) || [];
+            if (!runs.length) {
+                histEl.innerHTML = '<div style="color:#8b949e;">No trajectory runs recorded yet.</div>';
+            } else {
+                histEl.innerHTML = '<table style="width:100%; border-collapse:collapse;">' +
+                    '<tr style="border-bottom:1px solid #30363d; color:#8b949e;"><th align="left">Time</th><th align="left">Status</th><th align="left">Target</th><th align="left">Oracle</th><th align="left">Dur</th></tr>' +
+                    runs.slice(0, 12).map(r => {
+                        const target = (r.candidate && r.candidate.target) || r.target || '-';
+                        const oracle = r.oracle_passed === true ? '<span style="color:#7ee787;">pass</span>' : (r.oracle_passed === false ? '<span style="color:#ff7b72;">fail</span>' : '-');
+                        return `<tr style="border-bottom:1px solid #21262d;"><td>${escapeHtmlMonitor((r.timestamp || '').slice(0, 19))}</td><td>${escapeHtmlMonitor(r.status)}</td><td>${escapeHtmlMonitor(target)}</td><td>${oracle}</td><td>${escapeHtmlMonitor(r.duration_s ?? '-')}s</td></tr>`;
+                    }).join('') + '</table>';
+            }
+
+            const so = si.safe_outputs || {};
+            const audits = so.recent_audits || [];
+            auditEl.innerHTML = `<div style="margin-bottom:8px; color:#8b949e;">Pending: <strong>${escapeHtmlMonitor(so.pending_intents ?? 0)}</strong> | Processed: <strong>${escapeHtmlMonitor(so.processed_intents ?? 0)}</strong> | Rejected: <strong>${escapeHtmlMonitor(so.rejected_intents ?? 0)}</strong></div>` +
+                (audits.length ? audits.slice(0, 10).map(a => `<div style="padding:4px 0; border-bottom:1px solid #21262d;"><code>${escapeHtmlMonitor((a.timestamp || '').slice(0, 19))}</code> <strong>${escapeHtmlMonitor(a.file || '')}</strong> &mdash; passed=${escapeHtmlMonitor(a.passed)} dry_run=${escapeHtmlMonitor(a.dry_run)}</div>`).join('') : '<div style="color:#8b949e;">No Safe-Outputs audit records yet.</div>');
+        }
+
+        function renderFailuresTable(topology) {
+            const badge = document.getElementById('failures-badge');
+            const el = document.getElementById('si-failures-body');
+            const failures = topology.failures || [];
+            const sum = topology.summary || {};
+
+            if (badge) {
+                badge.textContent = failures.length;
+                badge.style.background = failures.length > 0 ? '#da3633' : '#238636';
+                badge.style.color = '#ffffff';
+            }
+
+            if (!el) return;
+            if (!failures.length) {
+                el.innerHTML = `<div style="color:#7ee787;">All ${escapeHtmlMonitor(sum.total ?? 0)} discovered services and loops are healthy.</div>`;
+                return;
+            }
+
+            el.innerHTML = `<div style="margin-bottom:8px; color:#8b949e;">Total: ${escapeHtmlMonitor(sum.total ?? 0)} | Healthy: <span style="color:#7ee787;">${escapeHtmlMonitor(sum.healthy ?? 0)}</span> | Pending: <span style="color:#d29922;">${escapeHtmlMonitor(sum.pending ?? 0)}</span> | Failed/Degraded: <span style="color:#ff7b72;">${escapeHtmlMonitor((sum.failed ?? 0) + (sum.degraded ?? 0))}</span></div>` +
+                '<table style="width:100%; border-collapse:collapse;">' +
+                '<tr style="border-bottom:1px solid #30363d; color:#8b949e;"><th align="left">Service / Job</th><th align="left">Status</th><th align="left">When</th><th align="left">How / Failure Details</th></tr>' +
+                failures.map(f => {
+                    const color = f.status === 'pending' || f.status === 'warning' ? '#d29922' : '#ff7b72';
+                    return `<tr style="border-bottom:1px solid #21262d;"><td style="padding:6px 4px;"><strong>${escapeHtmlMonitor(f.id)}</strong> <span style="color:#8b949e;">(${escapeHtmlMonitor(f.group)})</span></td><td style="color:${color}; font-weight:bold;">${escapeHtmlMonitor(f.status)}</td><td>${escapeHtmlMonitor(f.when || 'live check')}</td><td>${escapeHtmlMonitor(f.how)}</td></tr>`;
+                }).join('') +
+                '</table>';
+        }
+
+        async function refreshSelfImproveAndFailures() {
+            const headers = getMonitorAuthHeaders();
+            try {
+                const [siRes, topoRes] = await Promise.all([
+                    fetch('/api/self-improve/status', { headers }),
+                    fetch('/api/cluster/topology', { headers }),
+                ]);
+                if (siRes.ok) {
+                    renderSelfImproveStatus(await siRes.json());
+                } else {
+                    document.getElementById('si-config-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/self-improve/status (HTTP ${siRes.status})</div>`;
+                }
+                if (topoRes.ok) {
+                    renderFailuresTable(await topoRes.json());
+                } else {
+                    document.getElementById('si-failures-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/cluster/topology (HTTP ${topoRes.status})</div>`;
+                }
+            } catch (err) {
+                console.warn('Failed to refresh self-improve/topology:', err);
+            }
+        }
+
+        // Update failure count badge on load and keep active tab live
+        fetch('/api/cluster/topology', { headers: getMonitorAuthHeaders() })
+            .then(r => r.ok ? r.json() : null)
+            .then(t => { if (t) renderFailuresTable(t); })
+            .catch(() => {});
+        setInterval(() => {
+            if (currentMonitorTab === 'self-improve') {
+                refreshSelfImproveAndFailures();
+            }
+        }, 10000);
 
         async function fetchMTaCTelemetry() {
             const jobId = document.getElementById('mtac-job-id').value.trim();
@@ -241,22 +416,12 @@
             resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">Searching...</div>';
 
             try {
-                // For the demo, we'll fetch some sample docs from the server
-                // In a production scenario, these might be pre-indexed or cached in the browser
                 const docsResp = await fetch('/api/docs/samples');
-                let docs = [];
-                if (docsResp.ok) {
-                    docs = await docsResp.json();
-                } else {
-                    // Fallback sample docs
-                    docs = [
-                        "Nomad is used for cluster orchestration.",
-                        "Consul handles service discovery and health checks.",
-                        "Ansible is the primary tool for provisioning and configuration.",
-                        "Pipecat provides the conversational AI framework.",
-                        "Ternlight is a 7MB ternary embedding model."
-                    ];
+                if (!docsResp.ok) {
+                    resultsContainer.innerHTML = `<div style="color: #f85149; text-align: center; padding: 40px;">Documentation samples API returned HTTP ${docsResp.status} (no fake demo results shown).</div>`;
+                    return;
                 }
+                const docs = await docsResp.json();
 
                 const results = await ternlight.search(query, docs);
 

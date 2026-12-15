@@ -149,7 +149,7 @@
             <div style="display: flex; flex-direction: column; gap: 6px;">
                 <div style="display: flex; justify-content: space-between; font-size: 11px;">
                     <span>ACTIVE EXPERT ROUTE:</span>
-                    <span id="hud-expert-route" style="color: #ff9900; font-weight: bold;">NONE</span>
+                    <span id="hud-expert-route" style="color: #ff9900; font-weight: bold;">LOADING...</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 11px;">
                     <span>TWINSERVICE STATE:</span>
@@ -157,9 +157,18 @@
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 11px;">
                     <span>POWER STATUS:</span>
-                    <span id="hud-power-state" style="color: #ffaa00;">SLEEP (IDLE)</span>
+                    <span id="hud-power-state" style="color: #ffaa00;">CHECKING...</span>
                 </div>
             </div>
+        </div>
+
+        <!-- Live Service Health & Failure Diagnostics -->
+        <div id="failures-panel" style="background: rgba(0, 0, 0, 0.78); border: 1px solid #30363d; border-radius: 6px; padding: 10px 12px; width: 400px; max-height: 210px; overflow-y: auto; box-sizing: border-box; margin-bottom: 15px; font-family: monospace; pointer-events: auto;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span style="color: #ff7b72; font-size: 12px; font-weight: bold; text-transform: uppercase;">🩺 Service Health &amp; Failures</span>
+                <span id="health-summary-counts" style="font-size: 11px; color: #8b949e;">...</span>
+            </div>
+            <div id="failures-list" style="font-size: 11px; color: #8b949e;">Probing cluster topology...</div>
         </div>
 
         <!-- Ouroboros Webring Navigation -->
@@ -246,99 +255,127 @@
             python: '#3572A5',  // Blue for App Logic
             infra: '#F1E05A',   // Yellow for Core Infra (Consul/Nomad)
             tool: '#89E051',    // Green for Tools
+            llm: '#A371F7',     // Purple for LLM inference endpoints
+            loop: '#39D353',    // Bright green for autonomous self-improve loops
+            monitoring: '#58A6FF', // Blue for monitoring/telemetry
             doc: '#73C990',     // Light Green for Docs
             script: '#FFFFFF',  // White for Scripts
             service: '#D19A66'  // Orange for Services (Postgres, etc)
         };
 
-        // Detailed structure based on your actual file list to represent the "Real" cluster
-        // Initial static nodes (Infra) + Dynamic Placeholders
-        let SERVICE_DATA = [
-            // ROOT
-            { id: 'bootstrap', label: 'bootstrap.sh', type: 'script', size: 15, group: 'root' },
+        function escapeHtmlCluster(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
-            // INFRASTRUCTURE (The Core)
+        // Bootstrap timeline seed nodes before live topology arrives; replaced & bound by ClusterNodeFactory
+        let SERVICE_DATA = [
+            { id: 'bootstrap', label: 'bootstrap.sh', type: 'script', size: 15, group: 'root' },
             { id: 'consul', label: 'Consul', type: 'infra', size: 12, group: 'core_infra' },
             { id: 'nomad', label: 'Nomad', type: 'infra', size: 12, group: 'core_infra' },
             { id: 'docker', label: 'Docker', type: 'infra', size: 8, group: 'core_infra' },
-
-            // Core Applications (Needed for intro animation)
             { id: 'pipecat_app', label: 'pipecat_app', type: 'python', size: 14, group: 'app' },
-            { id: 'agent_factory', label: 'agent_factory', type: 'python', size: 6, group: 'app' },
-            { id: 'memory', label: 'memory', type: 'python', size: 6, group: 'app' },
-            { id: 'vllm', label: 'vllm', type: 'service', size: 9, group: 'service' },
+            { id: 'agent_factory', label: 'agent_factory', type: 'loop', size: 9, group: 'loops' },
+            { id: 'memory', label: 'memory', type: 'python', size: 8, group: 'app' },
+            { id: 'vllm', label: 'vllm', type: 'llm', size: 10, group: 'llm' },
             { id: 'postgres', label: 'postgres', type: 'service', size: 8, group: 'service' },
             { id: 'ansible_ctrl', label: 'ansible_ctrl', type: 'ansible', size: 10, group: 'mgmt' },
             { id: 'playbooks', label: 'playbooks', type: 'ansible', size: 8, group: 'mgmt' },
-            { id: 'tool_code', label: 'tool_code', type: 'tool', size: 5, group: 'tools' },
-            { id: 'tool_git', label: 'tool_git', type: 'tool', size: 5, group: 'tools' },
-            { id: 'tool_browser', label: 'tool_browser', type: 'tool', size: 5, group: 'tools' },
-            { id: 'tool_file', label: 'tool_file', type: 'tool', size: 5, group: 'tools' },
-
-            // Placeholder for dynamically fetched services
+            { id: 'tool_code', label: 'tool_code', type: 'tool', size: 6, group: 'tools' },
+            { id: 'tool_git', label: 'tool_git', type: 'tool', size: 6, group: 'tools' },
+            { id: 'tool_browser', label: 'tool_browser', type: 'tool', size: 6, group: 'tools' },
+            { id: 'tool_file', label: 'tool_file', type: 'tool', size: 6, group: 'tools' },
         ];
 
-        // Fetch Metrics and Update Data
-        async function fetchMetrics() {
-            try {
-                const apiKey = localStorage.getItem('api_key') || '';
-                const authHeaders = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+        // Dynamic connections; populated from real topology edges
+        let ARCHITECTURE_CONNECTIONS = [
+            { from: 'consul', to: 'nomad' },
+            { from: 'nomad', to: 'pipecat_app' },
+            { from: 'consul', to: 'pipecat_app' },
+            { from: 'pipecat_app', to: 'tool_code' },
+            { from: 'pipecat_app', to: 'tool_git' },
+            { from: 'pipecat_app', to: 'tool_browser' },
+            { from: 'pipecat_app', to: 'tool_file' },
+            { from: 'pipecat_app', to: 'agent_factory' },
+            { from: 'pipecat_app', to: 'memory' },
+            { from: 'pipecat_app', to: 'vllm' }
+        ];
 
-                // Parallel fetch of metrics and web UIs
-                const [metricsRes, uisRes] = await Promise.all([
-                    fetch('/api/cluster/metrics', { headers: authHeaders }),
-                    fetch('/api/web_uis', { headers: authHeaders })
+        class ClusterNodeFactory {
+            constructor() {
+                this.roleBindings = {};
+                this.lastSummary = null;
+                this.lastFailures = [];
+            }
+
+            syncFromTopology(topology) {
+                const liveNodes = Array.isArray(topology.nodes) ? topology.nodes : [];
+                const liveEdges = Array.isArray(topology.edges) ? topology.edges : [];
+                this.roleBindings = topology.role_bindings || {};
+                this.lastSummary = topology.summary || null;
+                this.lastFailures = Array.isArray(topology.failures) ? topology.failures : [];
+
+                if (!liveNodes.length) return;
+
+                const liveIds = new Set(liveNodes.map(n => n.id));
+                let layoutChanged = false;
+
+                // Unplug dummy seed placeholders once real live services exist
+                const replaceableIds = new Set([
+                    'bootstrap', 'pipecat_app', 'vllm', 'agent_factory', 'memory',
+                    'tool_code', 'tool_git', 'tool_browser', 'tool_file', 'ansible_ctrl', 'playbooks'
                 ]);
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    const pid = particles[i].data.id;
+                    if (!liveIds.has(pid) && replaceableIds.has(pid)) {
+                        particles.splice(i, 1);
+                        layoutChanged = true;
+                    }
+                }
+                SERVICE_DATA = SERVICE_DATA.filter(d => liveIds.has(d.id) || !replaceableIds.has(d.id));
 
-                if (!metricsRes.ok) return;
-                const rawServices = await metricsRes.json().catch(() => []);
-                const services = Array.isArray(rawServices) ? rawServices : [];
-                const rawUis = uisRes.ok ? await uisRes.json().catch(() => []) : [];
-                const uis = Array.isArray(rawUis) ? rawUis : [];
-
-                // Merge services into SERVICE_DATA
-                services.forEach(svc => {
+                // Create or update real active service/loop nodes
+                liveNodes.forEach(svc => {
                     let existing = SERVICE_DATA.find(d => d.id === svc.id);
-
-                    // Match with UI URL if available
-                    // Simple heuristic: match if ui name is contained in svc id (case insensitive)
-                    const ui = uis.find(u => svc.id.toLowerCase().includes(u.name.toLowerCase()) || u.name.toLowerCase().includes(svc.id.toLowerCase()));
-                    const uiUrl = ui ? ui.url : null;
+                    const baseSize = svc.group === 'core_infra' ? 12 : (svc.group === 'app' || svc.group === 'llm' || svc.group === 'loops' ? 11 : 7);
 
                     if (!existing) {
-                        // Determine group based on name heuristics
-                        let group = 'service';
-                        if (svc.id.includes('pipecat')) group = 'app';
-                        if (svc.id.includes('tool')) group = 'tools';
-
-                        const newNode = {
+                        existing = {
                             id: svc.id,
-                            label: svc.id,
-                            type: group === 'app' ? 'python' : 'service',
-                            size: 8,
-                            group: group,
-                            cpu: svc.cpu,
-                            mem: svc.mem,
-                            status: svc.status,
-                            url: uiUrl
+                            label: svc.label || svc.id,
+                            type: svc.type || 'service',
+                            size: baseSize,
+                            group: svc.group || 'service',
+                            cpu: svc.cpu || 0,
+                            mem: svc.mem || 0,
+                            status: svc.status || 'unknown',
+                            healthy: svc.healthy !== false,
+                            failure: svc.failure || null,
+                            role_aliases: svc.role_aliases || [],
+                            url: svc.url || null
                         };
-                        SERVICE_DATA.push(newNode);
-
-                        // If fully formed, spawn immediately
+                        SERVICE_DATA.push(existing);
                         if (fullMesh) {
                             spawnNode(svc.id);
-                            // Recalculate positions to fit new node
-                            calculateFinalPositions();
+                            layoutChanged = true;
                         }
                     } else {
-                        // Update stats
-                        existing.cpu = svc.cpu;
-                        existing.mem = svc.mem;
-                        existing.status = svc.status;
-                        if(uiUrl) existing.url = uiUrl;
-
-                        // Emit real data signal if service is under active CPU workload
                         const prevCpu = existing.cpu || 0;
+                        existing.label = svc.label || svc.id;
+                        existing.type = svc.type || existing.type;
+                        existing.group = svc.group || existing.group;
+                        existing.cpu = svc.cpu || 0;
+                        existing.mem = svc.mem || 0;
+                        existing.status = svc.status || 'unknown';
+                        existing.healthy = svc.healthy !== false;
+                        existing.failure = svc.failure || null;
+                        existing.role_aliases = svc.role_aliases || [];
+                        if (svc.url) existing.url = svc.url;
+
                         if (fullMesh && svc.cpu && (svc.cpu > 1.5 || (svc.cpu > 0.5 && (svc.cpu - prevCpu) > 0.3))) {
                             const parentConn = ARCHITECTURE_CONNECTIONS.find(c => c.to === svc.id || c.from === svc.id);
                             if (parentConn) {
@@ -346,122 +383,178 @@
                                 emitSignal(fromNode, svc.id, '#ffaa00', 1);
                             }
                         }
+                    }
 
-                        // Update particle
-                        const p = getParticle(svc.id);
-                        if (p) {
-                            // Pulse effect: base size + cpu factor (clamped)
-                            const activity = Math.min(svc.cpu * 2, 10);
-                            p.targetRadius = (existing.size || 8) + activity;
-
-                            // Color update based on status
-                            if (existing.status && existing.status !== 'running' && existing.status !== 'healthy') {
-                                p.color = '#ff0000'; // Red for error
-                            } else {
-                                p.color = COLORS[existing.type] || '#888';
-                            }
+                    const p = getParticle(svc.id);
+                    if (p) {
+                        p.group = existing.group;
+                        const activity = Math.min((existing.cpu || 0) * 2, 8);
+                        p.targetRadius = (existing.size || baseSize) + activity;
+                        if (!existing.healthy) {
+                            p.color = existing.status === 'pending' || existing.status === 'warning' ? '#d29922' : '#ff4d4f';
+                        } else {
+                            p.color = COLORS[existing.type] || '#888';
                         }
                     }
                 });
 
-                // Fetch active workflows to update HUD and real data signals
-                try {
-                    const apiKey = localStorage.getItem('api_key') || '';
-                    const authHeaders = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
-                    const activeRes = await fetch('/api/workflows/active', { headers: authHeaders });
-                    if (activeRes.ok) {
-                        const activeWorkflows = await activeRes.json();
-                        const workflowIds = Object.keys(activeWorkflows);
-
-                        const expertRouteEl = document.getElementById('hud-expert-route');
-                        const agentStateEl = document.getElementById('hud-agent-state');
-                        const powerStateEl = document.getElementById('hud-power-state');
-
-                        if (workflowIds.length > 0) {
-                            const requestId = workflowIds[0];
-                            const activeState = activeWorkflows[requestId];
-
-                            let activeRoute = "BALANCED_LLM";
-                            if (activeState.node_outputs) {
-                                for (const [nodeId, output] of Object.entries(activeState.node_outputs)) {
-                                    if (nodeId.toLowerCase().includes('router') || nodeId.toLowerCase().includes('expert')) {
-                                        activeRoute = output.expert_name || output.model || nodeId;
-                                        break;
-                                    }
-                                }
-                            }
-
-                            // Trigger real data signals along active pipeline route
-                            if (fullMesh) {
-                                emitSignal('agent_factory', 'pipecat_app', '#58a6ff', 1);
-                                emitSignal('pipecat_app', 'vllm', '#3572A5', 1);
-
-                                const lowerRoute = activeRoute.toLowerCase();
-                                if (lowerRoute.includes('code') || lowerRoute.includes('python')) emitSignal('pipecat_app', 'tool_code', '#89E051', 1);
-                                else if (lowerRoute.includes('git')) emitSignal('pipecat_app', 'tool_git', '#89E051', 1);
-                                else if (lowerRoute.includes('browser') || lowerRoute.includes('web')) emitSignal('pipecat_app', 'tool_browser', '#89E051', 1);
-                                else if (lowerRoute.includes('file')) emitSignal('pipecat_app', 'tool_file', '#89E051', 1);
-                                else if (lowerRoute.includes('memory') || lowerRoute.includes('rag')) emitSignal('pipecat_app', 'memory', '#3572A5', 1);
-                            }
-
-                            if (expertRouteEl) {
-                                expertRouteEl.textContent = activeRoute.replace("Node", "").toUpperCase();
-                                expertRouteEl.style.color = "#ff9900";
-                            }
-                            if (agentStateEl) {
-                                agentStateEl.textContent = "ONLINE (ACTIVE)";
-                                agentStateEl.style.color = "#00ff00";
-                            }
-                            if (powerStateEl) {
-                                powerStateEl.textContent = "ONLINE (100%)";
-                                powerStateEl.style.color = "#00ff00";
-                            }
-                        } else {
-                            if (expertRouteEl) {
-                                expertRouteEl.textContent = "NONE";
-                                expertRouteEl.style.color = "#8b949e";
-                            }
-                            if (agentStateEl) {
-                                agentStateEl.textContent = "STANDBY";
-                                agentStateEl.style.color = "#ffaa00";
-                            }
-                            if (powerStateEl) {
-                                powerStateEl.textContent = "SLEEP (IDLE)";
-                                powerStateEl.style.color = "#ffaa00";
-                            }
-                        }
-                    }
-                } catch (err) {
-                    console.warn("Failed to fetch active workflows inside cluster viz", err);
+                if (liveEdges.length) {
+                    ARCHITECTURE_CONNECTIONS = liveEdges;
+                }
+                if (layoutChanged && fullMesh) {
+                    calculateFinalPositions();
                 }
 
-                // Update accessible shadow list for screen readers / keyboard users
-                updateAccessibleList();
+                this.renderFailurePanel();
+            }
 
-            } catch (e) {
-                console.warn("Failed to fetch metrics", e);
+            renderFailurePanel() {
+                const countsEl = document.getElementById('health-summary-counts');
+                const listEl = document.getElementById('failures-list');
+                const s = this.lastSummary;
+                if (countsEl && s) {
+                    countsEl.innerHTML = `<span style="color:#7ee787;">${s.healthy} ok</span> / <span style="color:#d29922;">${s.pending + (s.degraded || 0)} warn</span> / <span style="color:#ff7b72;">${s.failed} fail</span>`;
+                }
+                if (!listEl) return;
+
+                if (!this.lastFailures.length) {
+                    listEl.innerHTML = '<div style="color:#7ee787;">All discovered services and autonomous loops are healthy.</div>';
+                    return;
+                }
+
+                listEl.innerHTML = this.lastFailures.slice(0, 12).map(f => {
+                    const statusColor = (f.status === 'pending' || f.status === 'warning') ? '#d29922' : '#ff7b72';
+                    const whenText = f.when ? escapeHtmlCluster(f.when.replace('T', ' ').slice(0, 19) + 'Z') : 'live check';
+                    return `<div onclick="focusNode('${escapeHtmlCluster(f.id)}')" style="cursor:pointer; padding:4px 0; border-bottom:1px solid #21262d;">
+                        <div><strong style="color:#f0f6fc;">${escapeHtmlCluster(f.id)}</strong> <span style="color:${statusColor};">[${escapeHtmlCluster(f.status)}]</span> <span style="color:#8b949e;">@ ${whenText}</span></div>
+                        <div style="color:#8b949e; white-space:normal; word-break:break-word;">${escapeHtmlCluster(f.how)}</div>
+                    </div>`;
+                }).join('');
             }
         }
 
-        // Define Real Architecture Connections
-        const ARCHITECTURE_CONNECTIONS = [
-            { from: 'ansible_ctrl', to: 'consul' },
-            { from: 'ansible_ctrl', to: 'nomad' },
-            { from: 'ansible_ctrl', to: 'pipecat_app' }, // Configures app
-            { from: 'nomad', to: 'pipecat_app' }, // Manages App
-            { from: 'nomad', to: 'vllm' },        // Manages Service
-            { from: 'nomad', to: 'postgres' },    // Manages Service
-            { from: 'consul', to: 'pipecat_app' },// Service Discovery
-            { from: 'consul', to: 'vllm' },
-            { from: 'consul', to: 'postgres' },
-            { from: 'pipecat_app', to: 'tool_code' },
-            { from: 'pipecat_app', to: 'tool_git' },
-            { from: 'pipecat_app', to: 'tool_browser' },
-            { from: 'pipecat_app', to: 'tool_file' },
-            { from: 'pipecat_app', to: 'agent_factory' },
-            { from: 'pipecat_app', to: 'memory' },
-            { from: 'pipecat_app', to: 'vllm' } // Consumes model
-        ];
+        const nodeFactory = new ClusterNodeFactory();
+
+        function focusNode(nodeId) {
+            const p = getParticle(nodeId);
+            if (!p) return;
+            panX = width / 2 - p.x * zoom;
+            panY = height / 2 - p.y * zoom;
+            emitSignal('nomad', nodeId, '#ff7b72', 2);
+            log(`Focused ${nodeId}: ${p.data.failure ? p.data.failure.how : p.data.status}`, p.data.healthy ? 'log-info' : 'log-error');
+        }
+
+        // Fetch Live Topology, Self-Improve Status, and Active Workflows
+        async function fetchMetrics() {
+            try {
+                const apiKey = localStorage.getItem('api_key') || '';
+                const authHeaders = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+
+                const [topoRes, activeRes, siRes] = await Promise.all([
+                    fetch('/api/cluster/topology', { headers: authHeaders }),
+                    fetch('/api/workflows/active', { headers: authHeaders }),
+                    fetch('/api/self-improve/status', { headers: authHeaders }),
+                ]);
+
+                if (topoRes.ok) {
+                    const topology = await topoRes.json();
+                    nodeFactory.syncFromTopology(topology);
+                }
+
+                const expertRouteEl = document.getElementById('hud-expert-route');
+                const agentStateEl = document.getElementById('hud-agent-state');
+                const powerStateEl = document.getElementById('hud-power-state');
+
+                let activeWorkflows = {};
+                if (activeRes.ok) {
+                    activeWorkflows = await activeRes.json().catch(() => ({}));
+                }
+                let siStatus = null;
+                if (siRes.ok) {
+                    siStatus = await siRes.json().catch(() => null);
+                }
+
+                const workflowIds = Object.keys(activeWorkflows || {});
+                const rtCfg = siStatus && siStatus.runtime_config ? siStatus.runtime_config : null;
+
+                if (workflowIds.length > 0) {
+                    const activeState = activeWorkflows[workflowIds[0]];
+                    let activeRoute = (rtCfg && rtCfg.selected_model) || "BALANCED_LLM";
+                    if (activeState.node_outputs) {
+                        for (const [nodeId, output] of Object.entries(activeState.node_outputs)) {
+                            if (nodeId.toLowerCase().includes('router') || nodeId.toLowerCase().includes('expert')) {
+                                activeRoute = output.expert_name || output.model || nodeId;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (fullMesh) {
+                        emitSignal('agent_factory', 'pipecat_app', '#58a6ff', 1);
+                        emitSignal('pipecat_app', 'vllm', '#3572A5', 1);
+
+                        const lowerRoute = activeRoute.toLowerCase();
+                        if (lowerRoute.includes('code') || lowerRoute.includes('python')) emitSignal('pipecat_app', 'tool_code', '#89E051', 1);
+                        else if (lowerRoute.includes('git')) emitSignal('pipecat_app', 'tool_git', '#89E051', 1);
+                        else if (lowerRoute.includes('browser') || lowerRoute.includes('web')) emitSignal('pipecat_app', 'tool_browser', '#89E051', 1);
+                        else if (lowerRoute.includes('file')) emitSignal('pipecat_app', 'tool_file', '#89E051', 1);
+                        else if (lowerRoute.includes('memory') || lowerRoute.includes('rag')) emitSignal('pipecat_app', 'memory', '#3572A5', 1);
+                    }
+
+                    if (expertRouteEl) {
+                        expertRouteEl.textContent = activeRoute;
+                        expertRouteEl.style.color = "#ff9900";
+                    }
+                    if (agentStateEl) {
+                        agentStateEl.textContent = "ONLINE (ACTIVE WORKFLOW)";
+                        agentStateEl.style.color = "#00ff00";
+                    }
+                    if (powerStateEl) {
+                        powerStateEl.textContent = "ONLINE (100%)";
+                        powerStateEl.style.color = "#00ff00";
+                    }
+                } else {
+                    if (expertRouteEl) {
+                        expertRouteEl.textContent = (rtCfg && rtCfg.selected_model) ? rtCfg.selected_model : "NO ROUTE DISCOVERED";
+                        expertRouteEl.style.color = (rtCfg && rtCfg.selected_model) ? "#58a6ff" : "#8b949e";
+                    }
+                    const loops = (siStatus && siStatus.loops) || {};
+                    const runningLoop = Object.values(loops).find(l => l && l.latest_alloc_status === 'running');
+                    const failCount = nodeFactory.lastSummary ? nodeFactory.lastSummary.failed : 0;
+
+                    if (agentStateEl) {
+                        if (runningLoop) {
+                            agentStateEl.textContent = `RUNNING (${runningLoop.job_id})`;
+                            agentStateEl.style.color = "#00ff00";
+                        } else if (rtCfg) {
+                            const used = (siStatus.history && siStatus.history.runs_last_24h) ?? 0;
+                            agentStateEl.textContent = `STANDBY (${used}/${rtCfg.effective_max_daily_runs} RUNS 24H)`;
+                            agentStateEl.style.color = "#ffaa00";
+                        } else {
+                            agentStateEl.textContent = "STANDBY";
+                            agentStateEl.style.color = "#ffaa00";
+                        }
+                    }
+                    if (powerStateEl) {
+                        if (rtCfg && rtCfg.circuit_breaker_active) {
+                            powerStateEl.textContent = "THROTTLED (CIRCUIT BREAKER)";
+                            powerStateEl.style.color = "#ff4d4f";
+                        } else if (failCount > 0) {
+                            powerStateEl.textContent = `DEGRADED (${failCount} FAILED)`;
+                            powerStateEl.style.color = "#ff7b72";
+                        } else {
+                            powerStateEl.textContent = "NOMINAL (HEALTHY)";
+                            powerStateEl.style.color = "#7ee787";
+                        }
+                    }
+                }
+
+                updateAccessibleList();
+
+            } catch (e) {
+                console.warn("Failed to fetch live cluster topology", e);
+            }
+        }
 
         class Particle {
             constructor(x, y, data) {
@@ -543,6 +636,18 @@
 
             draw() {
                 if (this.radius <= 0) return;
+
+                if (this.data.healthy === false) {
+                    const pulse = 3 + Math.sin(time * 0.12) * 2;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.radius + pulse, 0, Math.PI * 2);
+                    ctx.strokeStyle = (this.data.status === 'pending' || this.data.status === 'warning')
+                        ? 'rgba(210, 153, 34, 0.75)'
+                        : 'rgba(255, 77, 79, 0.85)';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+
                 ctx.beginPath();
                 ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
                 ctx.fillStyle = this.color;
@@ -560,14 +665,14 @@
                 if (this.radius > 6 || fullMesh) {
                     // Draw Text Background for readability
                     ctx.font = '12px monospace';
-                    const label = this.data.id;
+                    const label = this.data.label || this.data.id;
                     const textWidth = ctx.measureText(label).width;
 
                     ctx.fillStyle = 'rgba(13, 17, 23, 0.85)'; // Dark box behind text
                     ctx.fillRect(this.x + this.radius + 2, this.y - 8, textWidth + 4, 16);
 
                     // Draw Text
-                    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+                    ctx.fillStyle = this.data.healthy === false ? '#ff7b72' : 'rgba(255, 255, 255, 0.9)';
                     ctx.fillText(label, this.x + this.radius + 4, this.y + 4);
                 }
             }
@@ -646,7 +751,8 @@
         }
 
         function getParticle(id) {
-            return particles.find(p => p.data.id === id);
+            const boundId = (nodeFactory && nodeFactory.roleBindings && nodeFactory.roleBindings[id]) || id;
+            return particles.find(p => p.data.id === boundId) || particles.find(p => p.data.id === id);
         }
 
         function resolveServiceUrl(rawUrl) {
@@ -741,16 +847,20 @@
                     tooltip.style.left = (e.clientX + 15) + 'px';
                     tooltip.style.top = (e.clientY + 15) + 'px';
 
-                    let content = `<strong>${hovering.data.label || hovering.data.id}</strong>\n`;
-                    content += `Type: ${hovering.data.type}\n`;
+                    let content = `<strong>${escapeHtmlCluster(hovering.data.label || hovering.data.id)}</strong>\n`;
+                    content += `Type: ${escapeHtmlCluster(hovering.data.type)} (${escapeHtmlCluster(hovering.data.group)})\n`;
                     const hasStats = (hovering.data.cpu && hovering.data.cpu > 0) || (hovering.data.mem && hovering.data.mem > 0);
                     if (hasStats) {
                         if (hovering.data.cpu !== undefined) content += `CPU: ${(hovering.data.cpu * 100).toFixed(1)}%\n`;
                         if (hovering.data.mem !== undefined) content += `Mem: ${(hovering.data.mem / (1024*1024)).toFixed(0)} MB\n`;
-                    } else if (hovering.data.cpu !== undefined || hovering.data.mem !== undefined) {
-                        content += `Stats: N/A (external/container)\n`;
                     }
-                    if (hovering.data.status) content += `Status: ${hovering.data.status}\n`;
+                    if (hovering.data.status) content += `Status: ${escapeHtmlCluster(hovering.data.status)}\n`;
+                    if (hovering.data.failure) {
+                        const f = hovering.data.failure;
+                        if (f.when) content += `<span style="color:#ff7b72;">Failed At: ${escapeHtmlCluster(f.when)}</span>\n`;
+                        if (f.how) content += `<span style="color:#ff7b72;">Cause: ${escapeHtmlCluster(f.how)}</span>\n`;
+                        if (f.restarts > 0) content += `Restarts: ${escapeHtmlCluster(f.restarts)}\n`;
+                    }
                     const resolvedUrl = resolveServiceUrl(hovering.data.url);
                     if (resolvedUrl) content += `\n<em>Double-click to open UI</em>`;
 
@@ -961,10 +1071,13 @@
             const cx = width / 2;
             const cy = height * 0.55;
 
-            // Helper to get specific group members
             const services = particles.filter(p => p.group === 'service' && p.visible);
             const tools = particles.filter(p => p.group === 'tools' && p.visible);
             const apps = particles.filter(p => p.group === 'app' && p.visible);
+            const llms = particles.filter(p => p.group === 'llm' && p.visible);
+            const loops = particles.filter(p => p.group === 'loops' && p.visible);
+            const monitoring = particles.filter(p => p.group === 'monitoring' && p.visible);
+            const coreInfra = particles.filter(p => p.group === 'core_infra' && p.visible);
             const mgmt = particles.filter(p => p.group === 'mgmt' && p.visible);
 
             particles.forEach(p => {
@@ -972,34 +1085,48 @@
 
                 switch(p.group) {
                     case 'core_infra':
-                        // Triangle formation for core, spread wide
-                        if (p.data.id === 'consul') { p.destX = cx - 150; p.destY = cy; }
-                        else if (p.data.id === 'nomad') { p.destX = cx + 150; p.destY = cy; }
-                        else { p.destX = cx; p.destY = cy + 120; } // docker
+                        if (p.data.id === 'consul') { p.destX = cx - 140; p.destY = cy; }
+                        else if (p.data.id === 'nomad') { p.destX = cx + 140; p.destY = cy; }
+                        else {
+                            const cIdx = coreInfra.indexOf(p);
+                            p.destX = cx + (cIdx - (coreInfra.length - 1) / 2) * 110;
+                            p.destY = cy + 90;
+                        }
                         break;
                     case 'app':
-                        // Fan out application nodes
                         const aIdx = apps.indexOf(p);
-                        const aTotal = apps.length;
-                        p.destX = cx + (aIdx - (aTotal - 1) / 2) * 140; // Fan out horizontally
-                        p.destY = cy - 200;
+                        p.destX = cx + (aIdx - (apps.length - 1) / 2) * 140;
+                        p.destY = cy - 160;
+                        break;
+                    case 'llm':
+                        const lIdx = llms.indexOf(p);
+                        p.destX = cx + 380 + (lIdx % 2) * 150;
+                        p.destY = (cy - 220) + Math.floor(lIdx / 2) * 75;
+                        break;
+                    case 'loops':
+                        const lpIdx = loops.indexOf(p);
+                        p.destX = cx - 360;
+                        p.destY = (cy - 120) + lpIdx * 90;
+                        break;
+                    case 'monitoring':
+                        const mnIdx = monitoring.indexOf(p);
+                        p.destX = cx - 380 - (mnIdx % 2) * 130;
+                        p.destY = (cy + 110) + Math.floor(mnIdx / 2) * 65;
                         break;
                     case 'service':
-                        // Wide arc below
                         const sIdx = services.indexOf(p);
-                        const sTotal = services.length;
-                        p.destX = cx + (sIdx - (sTotal-1)/2) * 200; // Increased spacing
-                        p.destY = cy + 280;
+                        const cols = 6;
+                        const row = Math.floor(sIdx / cols);
+                        const col = sIdx % cols;
+                        p.destX = cx + (col - (cols - 1) / 2) * 155;
+                        p.destY = cy + 210 + row * 70;
                         break;
                     case 'tools':
-                        // Row above the app
                         const tIdx = tools.indexOf(p);
-                        const tTotal = tools.length;
-                        p.destX = cx + (tIdx - (tTotal-1)/2) * 180; // Increased spacing
-                        p.destY = cy - 350;
+                        p.destX = cx + (tIdx - (tools.length - 1) / 2) * 150;
+                        p.destY = cy - 300;
                         break;
                     case 'mgmt':
-                        // Spread vertically on left
                         const mIdx = mgmt.indexOf(p);
                         p.destX = cx - 500;
                         p.destY = (cy - 200) + mIdx * 80;
@@ -1013,9 +1140,8 @@
                         p.destY = height - 150;
                         break;
                     default:
-                        // Random scatter for others to avoid clump
-                        p.destX = cx + (Math.random()-0.5)*900;
-                        p.destY = cy + (Math.random()-0.5)*900;
+                        p.destX = cx + (Math.random()-0.5)*700;
+                        p.destY = cy + (Math.random()-0.5)*700;
                 }
             });
         }
@@ -1144,10 +1270,11 @@
                     tooltip.style.left = p.x + 'px';
                     tooltip.style.top = p.y + 'px';
 
-                    let content = `<strong>${p.data.label || p.data.id}</strong>\n`;
-                    content += `Type: ${p.data.type}\n`;
+                    let content = `<strong>${escapeHtmlCluster(p.data.label || p.data.id)}</strong>\n`;
+                    content += `Type: ${escapeHtmlCluster(p.data.type)}\n`;
                     if (p.data.cpu !== undefined) content += `CPU: ${(p.data.cpu * 100).toFixed(1)}%\n`;
-                    if (p.data.status) content += `Status: ${p.data.status}\n`;
+                    if (p.data.status) content += `Status: ${escapeHtmlCluster(p.data.status)}\n`;
+                    if (p.data.failure && p.data.failure.how) content += `Cause: ${escapeHtmlCluster(p.data.failure.how)}\n`;
                     tooltip.innerHTML = content;
                 };
 

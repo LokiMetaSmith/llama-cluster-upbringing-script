@@ -233,37 +233,41 @@
     </div>
 
     <script>
-        const fallbackCatalog = [
-            { id: "pihole", name: "Pi-hole", category: "Networking & Security", description: "Network-wide ad blocking via DNS sinkhole with admin web dashboard.", image: "pihole/pihole:latest", default_domain: "pihole.local" },
-            { id: "nextcloud", name: "Nextcloud", category: "Storage & Collaboration", description: "Self-hosted productivity suite, file sync, and cloud storage platform.", image: "lscr.io/linuxserver/nextcloud:latest", default_domain: "nextcloud.local" },
-            { id: "vaultwarden", name: "Vaultwarden", category: "Security & Identity", description: "Lightweight Bitwarden-compatible password manager server in Rust.", image: "vaultwarden/server:latest", default_domain: "vaultwarden.local" },
-            { id: "homeassistant", name: "Home Assistant", category: "Smart Home", description: "Open source home automation platform focused on local control and privacy.", image: "ghcr.io/home-assistant/home-assistant:stable", default_domain: "homeassistant.local" },
-            { id: "gitea", name: "Gitea", category: "Developer Tools", description: "Painless self-hosted Git service and software development forge.", image: "gitea/gitea:latest", default_domain: "gitea.local" }
-        ];
+        function escapeHtmlApps(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
-        const fallbackInstalled = [
-            { id: "pihole", app_id: "pihole", name: "Pi-hole", status: "running", type: "service" }
-        ];
+        function getAppsAuthHeaders() {
+            const apiKey = localStorage.getItem('api_key');
+            return apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+        }
 
         async function fetchCatalog() {
+            const container = document.getElementById('catalog-grid');
             try {
-                const res = await fetch('/api/apps/catalog');
-                if (!res.ok) throw new Error("API error");
+                const res = await fetch('/api/apps/catalog', { headers: getAppsAuthHeaders() });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const catalog = await res.json();
                 renderCatalog(catalog);
             } catch (err) {
-                renderCatalog(fallbackCatalog);
+                container.innerHTML = `<div style="color: #f85149; background: rgba(248,81,73,0.1); border: 1px solid #f85149; border-radius: 6px; padding: 12px;">Failed to load application catalog (${escapeHtmlApps(err.message)}). <button onclick="fetchCatalog()" style="margin-left: 8px;">Retry</button></div>`;
             }
         }
 
         async function fetchInstalled() {
+            const container = document.getElementById('installed-grid');
             try {
-                const res = await fetch('/api/apps/installed');
-                if (!res.ok) throw new Error("API error");
+                const res = await fetch('/api/apps/installed', { headers: getAppsAuthHeaders() });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const installed = await res.json();
                 renderInstalled(installed);
             } catch (err) {
-                renderInstalled(fallbackInstalled);
+                container.innerHTML = `<div style="color: #f85149; background: rgba(248,81,73,0.1); border: 1px solid #f85149; border-radius: 6px; padding: 12px;">Failed to query live Nomad/Consul installed apps (${escapeHtmlApps(err.message)}). <button onclick="fetchInstalled()" style="margin-left: 8px;">Retry</button></div>`;
             }
         }
 
@@ -278,14 +282,14 @@
                 <div class="card">
                     <div>
                         <div class="card-header">
-                            <h3 class="app-title">${app.name}</h3>
-                            <span class="category-badge">${app.category}</span>
+                            <h3 class="app-title">${escapeHtmlApps(app.name)}</h3>
+                            <span class="category-badge">${escapeHtmlApps(app.category)}</span>
                         </div>
-                        <p class="app-description">${app.description}</p>
-                        <div class="app-meta">Image: <code>${app.image}</code></div>
+                        <p class="app-description">${escapeHtmlApps(app.description)}</p>
+                        <div class="app-meta">Image: <code>${escapeHtmlApps(app.image)}</code></div>
                     </div>
                     <div class="app-actions">
-                        <button class="btn-primary" onclick="installApp('${app.id}', '${app.default_domain}')">Install App</button>
+                        <button class="btn-primary" onclick="installApp('${escapeHtmlApps(app.id)}', '${escapeHtmlApps(app.default_domain)}')">Install App</button>
                     </div>
                 </div>
             `).join('');
@@ -300,18 +304,22 @@
 
             container.innerHTML = installed.map(app => {
                 const statusClass = app.status === 'running' ? 'status-running' : (app.status === 'pending' ? 'status-pending' : 'status-dead');
+                const failureHtml = app.failure_reason
+                    ? `<div style="margin-top: 8px; font-size: 0.8em; color: #ff7b72;">Failed${app.failure_when ? ' at ' + escapeHtmlApps(app.failure_when) : ''}: ${escapeHtmlApps(app.failure_reason)}</div>`
+                    : (app.status_description ? `<div style="margin-top: 8px; font-size: 0.8em; color: #8b949e;">${escapeHtmlApps(app.status_description)}</div>` : '');
                 return `
                     <div class="card">
                         <div>
                             <div class="card-header">
-                                <h3 class="app-title">${app.name}</h3>
-                                <span class="status-tag ${statusClass}">${app.status}</span>
+                                <h3 class="app-title">${escapeHtmlApps(app.name)}</h3>
+                                <span class="status-tag ${statusClass}">${escapeHtmlApps(app.status)}</span>
                             </div>
-                            <p class="app-description">Type: ${app.type} | ID: ${app.id}</p>
+                            <p class="app-description">Type: ${escapeHtmlApps(app.type)} | ID: ${escapeHtmlApps(app.id)}</p>
+                            ${failureHtml}
                         </div>
                         <div class="app-actions">
-                            <button onclick="investigateApp('${app.id}')">Investigate</button>
-                            <button class="btn-danger" onclick="removeApp('${app.id}')">Remove</button>
+                            <button onclick="investigateApp('${escapeHtmlApps(app.id)}')">Investigate</button>
+                            <button class="btn-danger" onclick="removeApp('${escapeHtmlApps(app.id)}')">Remove</button>
                         </div>
                     </div>
                 `;
@@ -325,7 +333,7 @@
             try {
                 const res = await fetch('/api/apps/install', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...getAppsAuthHeaders() },
                     body: JSON.stringify({ app_id: appId, domain_name: domain })
                 });
                 const result = await res.json();
@@ -340,7 +348,10 @@
             if (!confirm(`Are you sure you want to purge and remove ${appId}?`)) return;
 
             try {
-                const res = await fetch(`/api/apps/remove/${appId}`, { method: 'DELETE' });
+                const res = await fetch(`/api/apps/remove/${appId}`, {
+                    method: 'DELETE',
+                    headers: getAppsAuthHeaders()
+                });
                 const result = await res.json();
                 alert(`Remove result: ${result.message}`);
                 fetchInstalled();
@@ -355,11 +366,12 @@
             document.getElementById('investigate-modal').style.display = 'flex';
 
             try {
-                const res = await fetch(`/api/apps/status/${appId}`);
+                const res = await fetch(`/api/apps/status/${appId}`, { headers: getAppsAuthHeaders() });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
-                document.getElementById('modal-body').innerHTML = `<pre>${JSON.stringify(data, null, 2)}</pre>`;
+                document.getElementById('modal-body').innerHTML = `<pre>${escapeHtmlApps(JSON.stringify(data, null, 2))}</pre>`;
             } catch (err) {
-                document.getElementById('modal-body').innerText = `Status: Healthy (Allocation Active)`;
+                document.getElementById('modal-body').innerText = `Failed to load live status for ${appId}: ${err.message}`;
             }
         }
 

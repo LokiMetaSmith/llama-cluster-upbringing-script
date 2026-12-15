@@ -39,11 +39,21 @@ if __package__:
     from .rate_limiter import RateLimiter
     from .net_utils import format_url, validate_url
     from .pxe_recovery import recovery_manager
+    from .cluster_node_factory import (
+        ClusterNodeFactory,
+        build_self_improve_status,
+        extract_nomad_failure,
+    )
 else:
     from pipecatapp.models import InternalChatRequest, SystemMessageRequest
     from pipecatapp.rate_limiter import RateLimiter
     from pipecatapp.net_utils import format_url, validate_url
     from pipecatapp.pxe_recovery import recovery_manager
+    from pipecatapp.cluster_node_factory import (
+        ClusterNodeFactory,
+        build_self_improve_status,
+        extract_nomad_failure,
+    )
 
 
 # OpenTelemetry Imports (Graceful Fallback)
@@ -244,6 +254,8 @@ class AsyncCache:
 service_cache = AsyncCache(ttl=30)
 service_cache_all = AsyncCache(ttl=30)
 metrics_cache = AsyncCache(ttl=5)
+topology_cache = AsyncCache(ttl=10)
+self_improve_cache = AsyncCache(ttl=10)
 # Reusable HTTP client for service discovery
 # Initialize with Consul token if available
 consul_token = os.getenv("CONSUL_HTTP_TOKEN", "")
@@ -795,159 +807,287 @@ async def get_command_deck_ui(rate_limit: None = Depends(standard_limiter)):
     )
 
 
+def _resolve_nomad_tls_config() -> tuple[str, Optional[str], Optional[tuple[str, str]]]:
+    """Return ``(base_url, cacert_path, (cli_cert, cli_key))`` for Nomad API queries."""
+    ca_path = os.getenv("NOMAD_CACERT", "/etc/nomad.d/tls/ca.pem")
+    cert_path = os.getenv("NOMAD_CLIENT_CERT", "/etc/nomad.d/tls/cli.cert.pem")
+    key_path = os.getenv("NOMAD_CLIENT_KEY", "/etc/nomad.d/tls/cli.key.pem")
+
+    # Never use daemon cert.pem/key.pem even if overridden in environment
+    if os.path.basename(cert_path) == "cert.pem" or os.path.basename(key_path) == "key.pem":
+        cert_path = "/etc/nomad.d/tls/cli.cert.pem"
+        key_path = "/etc/nomad.d/tls/cli.key.pem"
+
+    tls_ready = all(
+        os.path.isfile(p) and os.access(p, os.R_OK)
+        for p in (ca_path, cert_path, key_path)
+    )
+    env_addr = os.getenv("NOMAD_ADDR", "").strip().rstrip("/")
+    if env_addr:
+        base_url = env_addr
+    else:
+        cluster_ip = os.getenv("NOMAD_HOST", os.getenv("CLUSTER_IP", "127.0.0.1"))
+        scheme = "https" if tls_ready else "http"
+        base_url = format_url(scheme, cluster_ip, 4646)
+
+    if base_url.startswith("https://") and tls_ready:
+        return base_url, ca_path, (cert_path, key_path)
+    return base_url, None, None
+
+
+async def _nomad_api_get(path: str, timeout: float = 2.5) -> Optional[Any]:
+    """Fetch JSON from Nomad using strict mTLS CLI certs when available."""
+    base_url, ca_path, client_cert = _resolve_nomad_tls_config()
+    url = f"{base_url}{path}"
+    try:
+        if ca_path and client_cert:
+            async with httpx.AsyncClient(
+                verify=ca_path, cert=client_cert, timeout=timeout
+            ) as client:
+                resp = await client.get(url)
+        else:
+            resp = await service_discovery_client.get(url, timeout=timeout)
+        if getattr(resp, "status_code", 0) == 200:
+            return resp.json()
+    except Exception as exc:
+        logging.debug(f"Nomad API query failed for {url}: {exc}")
+    return None
+
+
+def _build_proc_stats_map(
+    proc_rows: List[tuple[float, int, str]],
+    service_names: List[str],
+) -> Dict[str, Dict[str, float]]:
+    service_aliases = {
+        "smol-agent-server": ("llama-server", "smol-agent"),
+        "pipecat-app": ("pipecatapp",),
+        "pipecat_app": ("pipecatapp",),
+        "moe-gateway": ("moe_gateway", "gateway.py"),
+        "archivist-api": ("archivist_service", "archivist"),
+        "opencode-api": ("opencode",),
+        "browser-runner": ("chromium", "chrome", "playwright"),
+        "nomad": ("nomad agent",),
+        "consul": ("consul agent",),
+        "docker": ("dockerd", "containerd"),
+    }
+    stats: Dict[str, Dict[str, float]] = {}
+    for svc_name in service_names:
+        svc_lower = svc_name.lower()
+        tokens = service_aliases.get(
+            svc_lower,
+            (svc_lower, svc_lower.replace("-", "_")),
+        )
+        cpu_total = 0.0
+        mem_total = 0
+        for pcpu, rss_bytes, cmd in proc_rows:
+            if any(tok and len(tok) >= 5 and tok in cmd for tok in tokens):
+                cpu_total += pcpu
+                mem_total += rss_bytes
+        stats[svc_name] = {"cpu": round(cpu_total, 4), "mem": mem_total}
+    return stats
+
+
+async def _read_ps_rows() -> List[tuple[float, int, str]]:
+    proc_rows: List[tuple[float, int, str]] = []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ps",
+            "-eo",
+            "pcpu,rss,args",
+            "--no-headers",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
+        for line in stdout.decode("utf-8", errors="ignore").splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) == 3:
+                try:
+                    proc_rows.append(
+                        (float(parts[0]) / 100.0, int(parts[1]) * 1024, parts[2].lower())
+                    )
+                except ValueError:
+                    continue
+    except Exception as ps_ex:
+        logging.debug(f"Process stats lookup failed: {ps_ex}")
+    return proc_rows
+
+
+async def _fetch_prometheus_task_metrics() -> Dict[str, Dict[str, float]]:
+    prom_url = os.getenv("PROMETHEUS_URL", "http://localhost:9090")
+    cpu_query = "sum by (task) (rate(nomad_client_allocs_cpu_total_ticks[1m]))"
+    mem_query = "sum by (task) (nomad_client_allocs_memory_usage)"
+    combined: Dict[str, Dict[str, float]] = {}
+    try:
+        cpu_resp, mem_resp = await asyncio.gather(
+            metrics_client.get(
+                f"{prom_url}/api/v1/query", params={"query": cpu_query}, timeout=2.0
+            ),
+            metrics_client.get(
+                f"{prom_url}/api/v1/query", params={"query": mem_query}, timeout=2.0
+            ),
+        )
+        if cpu_resp.status_code == 200:
+            data = cpu_resp.json()
+            if data.get("status") == "success":
+                for res in data.get("data", {}).get("result", []):
+                    task = res.get("metric", {}).get("task")
+                    try:
+                        val = float(res["value"][1])
+                        if task:
+                            combined.setdefault(task, {})["cpu"] = val
+                    except (ValueError, IndexError, KeyError, TypeError):
+                        continue
+        if mem_resp.status_code == 200:
+            data = mem_resp.json()
+            if data.get("status") == "success":
+                for res in data.get("data", {}).get("result", []):
+                    task = res.get("metric", {}).get("task")
+                    try:
+                        val = float(res["value"][1])
+                        if task:
+                            combined.setdefault(task, {})["mem"] = val
+                    except (ValueError, IndexError, KeyError, TypeError):
+                        continue
+    except Exception as exc:
+        logging.debug(f"Prometheus metrics unavailable ({prom_url}): {exc}")
+    return combined
+
+
+async def _collect_cluster_topology() -> Dict[str, Any]:
+    consul_url = format_url(
+        "http", os.getenv("CONSUL_HOST", os.getenv("CLUSTER_IP", "127.0.0.1")), 8500
+    )
+
+    async def _consul_json(path: str) -> Any:
+        try:
+            resp = await service_discovery_client.get(f"{consul_url}{path}")
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as exc:
+            logging.debug(f"Consul query failed for {path}: {exc}")
+        return None
+
+    (
+        prom_metrics,
+        proc_rows,
+        consul_services,
+        consul_checks,
+        nomad_jobs,
+        nomad_allocs,
+        cached_uis,
+    ) = await asyncio.gather(
+        _fetch_prometheus_task_metrics(),
+        _read_ps_rows(),
+        _consul_json("/v1/catalog/services"),
+        _consul_json("/v1/health/state/any"),
+        _nomad_api_get("/v1/jobs"),
+        _nomad_api_get("/v1/allocations?task_states=true"),
+        service_cache_all.get(),
+        return_exceptions=True,
+    )
+
+    prom_map = prom_metrics if isinstance(prom_metrics, dict) else {}
+    rows = proc_rows if isinstance(proc_rows, list) else []
+    c_svcs = consul_services if isinstance(consul_services, dict) else {}
+    c_chks = consul_checks if isinstance(consul_checks, list) else []
+    n_jobs = nomad_jobs if isinstance(nomad_jobs, list) else []
+    n_allocs = nomad_allocs if isinstance(nomad_allocs, list) else []
+    web_uis = cached_uis if isinstance(cached_uis, list) else []
+
+    si_status = build_self_improve_status(nomad_jobs=n_jobs, nomad_allocs=n_allocs)
+    await self_improve_cache.set(si_status)
+
+    svc_ids = list(c_svcs.keys()) + [
+        str(j.get("ID")) for j in n_jobs if isinstance(j, dict) and j.get("ID")
+    ]
+    proc_stats = _build_proc_stats_map(rows, svc_ids)
+
+    topology = ClusterNodeFactory().build_topology(
+        consul_services=c_svcs,
+        consul_checks=c_chks,
+        nomad_jobs=n_jobs,
+        nomad_allocs=n_allocs,
+        prom_metrics=prom_map,
+        proc_stats=proc_stats,
+        web_uis=web_uis,
+        self_improve_status=si_status,
+    )
+    return topology
+
+
 @app.get(
     "/api/cluster/metrics",
     summary="Get Cluster Metrics",
-    description="Retrieves CPU and Memory metrics for services from Prometheus.",
+    description="Retrieves live node metrics, statuses, and failure reasons for cluster services.",
     tags=["System"],
 )
 async def get_cluster_metrics(
-    api_key: Optional[str] = Security(get_optional_api_key), rate_limit: None = Depends(strict_limiter)
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(strict_limiter),
 ):
-    """Retrieves cluster metrics from Prometheus."""
-    # Bolt ⚡ Optimization: Return cached metrics if available
+    """Retrieves live cluster service metrics and health statuses via ClusterNodeFactory."""
     cached_metrics = await metrics_cache.get()
     if cached_metrics is not None:
         return JSONResponse(content=cached_metrics)
 
-    prom_url = os.getenv("PROMETHEUS_URL", "http://localhost:9090")
+    topology = await _collect_cluster_topology()
+    await topology_cache.set(topology)
+    nodes = topology.get("nodes", [])
+    if nodes:
+        await metrics_cache.set(nodes)
+    return JSONResponse(content=nodes)
 
-    services = []
 
-    try:
-        # Bolt ⚡ Optimization: Reuse client and parallelize requests
-        client = metrics_client
+@app.get(
+    "/api/cluster/topology",
+    summary="Get Live Cluster Topology and Failures",
+    description="Generates live topology nodes, edges, role bindings, and detailed service failure reports (when/how).",
+    tags=["System"],
+)
+async def get_cluster_topology(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(standard_limiter),
+):
+    """Returns full ClusterNodeFactory topology, failure timeline, and legacy role bindings."""
+    cached_topology = await topology_cache.get()
+    if cached_topology is not None:
+        return JSONResponse(content=cached_topology)
 
-        # CPU Query (rate over 1m)
-        cpu_query = "sum by (task) (rate(nomad_client_allocs_cpu_total_ticks[1m]))"
+    topology = await _collect_cluster_topology()
+    await topology_cache.set(topology)
+    nodes = topology.get("nodes", [])
+    if nodes:
+        await metrics_cache.set(nodes)
+    return JSONResponse(content=topology)
 
-        # Memory Query
-        mem_query = "sum by (task) (nomad_client_allocs_memory_usage)"
 
-        # Execute in parallel
-        cpu_resp, mem_resp = await asyncio.gather(
-            client.get(
-                f"{prom_url}/api/v1/query", params={"query": cpu_query}, timeout=2.0
-            ),
-            client.get(
-                f"{prom_url}/api/v1/query", params={"query": mem_query}, timeout=2.0
-            ),
-        )
+@app.get(
+    "/api/self-improve/status",
+    summary="Get Self-Improve Loops Status",
+    description="Returns live self-configuration state, trajectory history, Safe-Outputs audit trail, and Nomad periodic job status.",
+    tags=["System"],
+)
+async def get_self_improve_status(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(standard_limiter),
+):
+    """Returns real disk and Nomad status for self-improve-loop and meta-reflect."""
+    cached = await self_improve_cache.get()
+    if cached is not None:
+        return JSONResponse(content=cached)
 
-        cpu_data = {}
-        if cpu_resp.status_code == 200:
-            data = cpu_resp.json()
-            if data.get("status") == "success":
-                results = data.get("data", {}).get("result", [])
-                for res in results:
-                    task = res["metric"].get("task")
-                    # Prometheus value is [timestamp, "value"]
-                    try:
-                        val = float(res["value"][1])
-                        if task:
-                            cpu_data[task] = val
-                    except (ValueError, IndexError):
-                        continue
-
-        mem_data = {}
-        if mem_resp.status_code == 200:
-            data = mem_resp.json()
-            if data.get("status") == "success":
-                results = data.get("data", {}).get("result", [])
-                for res in results:
-                    task = res["metric"].get("task")
-                    try:
-                        val = float(res["value"][1])
-                        if task:
-                            mem_data[task] = val
-                    except (ValueError, IndexError):
-                        continue
-
-        # Combine
-        all_tasks = set(cpu_data.keys()) | set(mem_data.keys())
-        for task in all_tasks:
-            services.append(
-                {
-                    "id": task,
-                    "cpu": cpu_data.get(task, 0),
-                    "mem": mem_data.get(task, 0),
-                    "status": "running",
-                }
-            )
-    except Exception as e:
-        logging.debug(f"Prometheus metrics unavailable ({prom_url}), falling back to Consul: {e}")
-
-    # Fallback to Consul catalog services + live host process stats if Prometheus metrics are not available
-    if not services:
-        try:
-            proc_rows = []
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    "ps",
-                    "-eo",
-                    "pcpu,rss,args",
-                    "--no-headers",
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
-                for line in stdout.decode("utf-8", errors="ignore").splitlines():
-                    parts = line.strip().split(None, 2)
-                    if len(parts) == 3:
-                        try:
-                            proc_rows.append((float(parts[0]) / 100.0, int(parts[1]) * 1024, parts[2].lower()))
-                        except ValueError:
-                            continue
-            except Exception as ps_ex:
-                logging.debug(f"Process stats lookup failed: {ps_ex}")
-
-            service_aliases = {
-                "smol-agent-server": ("llama-server", "smol-agent"),
-                "pipecat-app": ("pipecatapp",),
-                "pipecat_app": ("pipecatapp",),
-                "moe-gateway": ("moe_gateway", "gateway.py"),
-                "archivist-api": ("archivist_service", "archivist"),
-                "opencode-api": ("opencode",),
-                "browser-runner": ("chromium", "chrome", "playwright"),
-                "nomad": ("nomad agent",),
-                "consul": ("consul agent",),
-                "docker": ("dockerd", "containerd"),
-            }
-
-            consul_url = format_url(
-                "http", os.getenv("CONSUL_HOST", os.getenv("CLUSTER_IP", "127.0.0.1")), 8500
-            )
-            consul_resp = await service_discovery_client.get(f"{consul_url}/v1/catalog/services")
-            if consul_resp.status_code == 200:
-                catalog_services = consul_resp.json()
-                for svc_name in catalog_services.keys():
-                    svc_lower = svc_name.lower()
-                    tokens = service_aliases.get(
-                        svc_lower,
-                        (svc_lower, svc_lower.replace("-", "_")),
-                    )
-                    cpu_total = 0.0
-                    mem_total = 0
-                    for pcpu, rss_bytes, cmd in proc_rows:
-                        if any(tok and len(tok) >= 5 and tok in cmd for tok in tokens):
-                            cpu_total += pcpu
-                            mem_total += rss_bytes
-                    services.append(
-                        {
-                            "id": svc_name,
-                            "cpu": round(cpu_total, 4),
-                            "mem": mem_total,
-                            "status": "running",
-                        }
-                    )
-        except Exception as ex:
-            logging.warning(f"Consul catalog fallback for metrics failed: {ex}")
-
-    # Cache the result
-    if services:
-        await metrics_cache.set(services)
-
-    return JSONResponse(content=services)
+    nomad_jobs, nomad_allocs = await asyncio.gather(
+        _nomad_api_get("/v1/jobs"),
+        _nomad_api_get("/v1/allocations?task_states=true"),
+        return_exceptions=True,
+    )
+    status_payload = build_self_improve_status(
+        nomad_jobs=nomad_jobs if isinstance(nomad_jobs, list) else [],
+        nomad_allocs=nomad_allocs if isinstance(nomad_allocs, list) else [],
+    )
+    await self_improve_cache.set(status_payload)
+    return JSONResponse(content=status_payload)
 
 
 # -----------------------------------------------------------------------------
@@ -1842,10 +1982,16 @@ async def get_web_uis(
                     else "unhealthy"
                 )
                 if nomad_status == "healthy" or include_offline:
+                    nomad_scheme = (
+                        "https"
+                        if os.getenv("NOMAD_ADDR", "").startswith("https://")
+                        or os.path.exists(os.getenv("NOMAD_CACERT", "/etc/nomad.d/tls/ca.pem"))
+                        else "http"
+                    )
                     web_uis.append(
                         {
                             "name": "Nomad",
-                            "url": format_url("http", nomad_address, 4646),
+                            "url": format_url(nomad_scheme, nomad_address, 4646),
                             "status": nomad_status,
                         }
                     )
@@ -2357,55 +2503,65 @@ async def get_installed_apps(
 ):
     """Queries Consul and Nomad to retrieve currently installed and running community applications."""
     installed = []
-    cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
-    consul_url = format_url("http", os.getenv("CONSUL_HOST", cluster_ip), 8500)
-    nomad_url = format_url("http", os.getenv("NOMAD_HOST", cluster_ip), 4646)
 
     try:
-        # Query Nomad for active jobs
-        nomad_resp = await service_discovery_client.get(
-            f"{nomad_url}/v1/jobs", timeout=3.0
-        )
-        nomad_jobs = nomad_resp.json() if nomad_resp.status_code == 200 else []
+        # Query Nomad for active jobs using mTLS when available
+        nomad_jobs = await _nomad_api_get("/v1/jobs", timeout=3.0) or []
+        matching_jobs = [
+            job
+            for job in nomad_jobs
+            if isinstance(job, dict)
+            and (
+                job.get("ID", "") in COMMUNITY_APPS_CATALOG
+                or any(app_id in job.get("ID", "") for app_id in COMMUNITY_APPS_CATALOG)
+            )
+        ]
 
-        for job in nomad_jobs:
+        allocs_by_job: Dict[str, List[Dict[str, Any]]] = {}
+        if any(str(j.get("Status") or "").lower() != "running" for j in matching_jobs):
+            raw_allocs = await _nomad_api_get("/v1/allocations?task_states=true", timeout=3.0) or []
+            for alloc in raw_allocs:
+                if isinstance(alloc, dict) and alloc.get("JobID"):
+                    allocs_by_job.setdefault(str(alloc["JobID"]), []).append(alloc)
+
+        for job in matching_jobs:
             job_id = job.get("ID", "")
-            if job_id in COMMUNITY_APPS_CATALOG or any(
-                app_id in job_id for app_id in COMMUNITY_APPS_CATALOG
-            ):
-                matched_id = (
-                    job_id
-                    if job_id in COMMUNITY_APPS_CATALOG
-                    else next(
-                        (a for a in COMMUNITY_APPS_CATALOG if a in job_id), job_id
-                    )
+            matched_id = (
+                job_id
+                if job_id in COMMUNITY_APPS_CATALOG
+                else next(
+                    (a for a in COMMUNITY_APPS_CATALOG if a in job_id), job_id
                 )
-                app_meta = COMMUNITY_APPS_CATALOG.get(
-                    matched_id,
-                    {"name": job_id, "category": "Custom", "image": "unknown"},
-                )
+            )
+            app_meta = COMMUNITY_APPS_CATALOG.get(
+                matched_id,
+                {"name": job_id, "category": "Custom", "image": "unknown"},
+            )
 
-                # Fetch specific job status
-                status_resp = await service_discovery_client.get(
-                    f"{nomad_url}/v1/job/{job_id}", timeout=2.0
+            failure_info: Optional[Dict[str, Any]] = None
+            job_allocs = allocs_by_job.get(job_id, [])
+            if job_allocs:
+                job_allocs.sort(
+                    key=lambda a: a.get("ModifyTime") or a.get("CreateTime") or 0,
+                    reverse=True,
                 )
-                status_info = (
-                    status_resp.json() if status_resp.status_code == 200 else {}
-                )
+                failure_info = extract_nomad_failure(job_allocs[0])
 
-                installed.append(
-                    {
-                        "id": job_id,
-                        "app_id": matched_id,
-                        "name": app_meta.get("name", job_id),
-                        "status": job.get("Status", "unknown"),
-                        "type": job.get("Type", "service"),
-                        "status_description": job.get("StatusDescription", ""),
-                        "image": app_meta.get("image", ""),
-                        "create_index": job.get("CreateIndex", 0),
-                        "modify_index": job.get("ModifyIndex", 0),
-                    }
-                )
+            installed.append(
+                {
+                    "id": job_id,
+                    "app_id": matched_id,
+                    "name": app_meta.get("name", job_id),
+                    "status": job.get("Status", "unknown"),
+                    "type": job.get("Type", "service"),
+                    "status_description": job.get("StatusDescription", ""),
+                    "failure_reason": failure_info.get("how") if failure_info else None,
+                    "failure_when": failure_info.get("when") if failure_info else None,
+                    "image": app_meta.get("image", ""),
+                    "create_index": job.get("CreateIndex", 0),
+                    "modify_index": job.get("ModifyIndex", 0),
+                }
+            )
     except Exception as e:
         logging.error(f"Error listing installed community apps: {e}")
 
@@ -2425,7 +2581,6 @@ async def get_app_status(
     """Queries Consul health checks and Nomad allocation details for a specific app."""
     cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
     consul_url = format_url("http", os.getenv("CONSUL_HOST", cluster_ip), 8500)
-    nomad_url = format_url("http", os.getenv("NOMAD_HOST", cluster_ip), 4646)
 
     # Sanitize app_id
     if not re.match(r"^[a-zA-Z0-9_\-]+$", app_id):
@@ -2436,28 +2591,29 @@ async def get_app_status(
         "nomad_job": None,
         "allocations": [],
         "consul_checks": [],
+        "failure": None,
     }
 
     try:
-        # Fetch Nomad Job
-        job_resp = await service_discovery_client.get(
-            f"{nomad_url}/v1/job/{app_id}", timeout=3.0
+        job_json, allocs_json, consul_resp = await asyncio.gather(
+            _nomad_api_get(f"/v1/job/{app_id}", timeout=3.0),
+            _nomad_api_get(f"/v1/job/{app_id}/allocations?task_states=true", timeout=3.0),
+            service_discovery_client.get(f"{consul_url}/v1/health/service/{app_id}", timeout=3.0),
+            return_exceptions=True,
         )
-        if job_resp.status_code == 200:
-            result["nomad_job"] = job_resp.json()
-
-        # Fetch Nomad Allocations
-        alloc_resp = await service_discovery_client.get(
-            f"{nomad_url}/v1/job/{app_id}/allocations", timeout=3.0
-        )
-        if alloc_resp.status_code == 200:
-            result["allocations"] = alloc_resp.json()
-
-        # Fetch Consul Health
-        consul_resp = await service_discovery_client.get(
-            f"{consul_url}/v1/health/service/{app_id}", timeout=3.0
-        )
-        if consul_resp.status_code == 200:
+        if isinstance(job_json, dict):
+            result["nomad_job"] = job_json
+        if isinstance(allocs_json, list):
+            result["allocations"] = allocs_json
+            if allocs_json:
+                sorted_allocs = sorted(
+                    [a for a in allocs_json if isinstance(a, dict)],
+                    key=lambda a: a.get("ModifyTime") or a.get("CreateTime") or 0,
+                    reverse=True,
+                )
+                if sorted_allocs:
+                    result["failure"] = extract_nomad_failure(sorted_allocs[0])
+        if hasattr(consul_resp, "status_code") and consul_resp.status_code == 200:
             result["consul_checks"] = consul_resp.json()
 
     except Exception as e:
