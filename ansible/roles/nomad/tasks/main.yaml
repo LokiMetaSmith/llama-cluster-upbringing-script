@@ -222,7 +222,6 @@
     - gitea_data
     - radicle_data
     - postgres_data
-    - memory-data
     - traceway
     - influxdb-data
     - openclaw-config
@@ -241,6 +240,16 @@
     - ha-config
     - apt_proxy
     - pypi_proxy
+  become: yes
+
+- name: Ensure memory-data Nomad volume is writable by memory-service container appuser
+  ansible.builtin.file:
+    path: "{{ nomad_volumes_dir }}/memory-data"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: '0755'
+    recurse: yes
   become: yes
 
 - name: Include Nomad TLS tasks
@@ -297,7 +306,6 @@
   notify:
     - Restart nomad
 
-
 - name: Copy Nomad config for local bootstrap
   ansible.builtin.template:
     src: nomad.hcl.server.j2
@@ -305,7 +313,6 @@
   when: "inventory_hostname == 'localhost' and 'controller' not in group_names and 'worker_nodes' not in group_names and ('controller_nodes' not in groups or inventory_hostname not in groups['controller_nodes'])"
   notify:
     - Restart nomad
-
 - name: Deploy Nomad client configuration for worker nodes
   ansible.builtin.template:
     src: client.hcl.j2
@@ -317,7 +324,6 @@
   when: "'worker_nodes' in groups and inventory_hostname in groups['worker_nodes']"
   notify:
     - Restart nomad
-
 
 - name: Ensure /opt/unified_fs_backend/ipfs directory exists for Nomad volume
   ansible.builtin.file:
@@ -367,7 +373,6 @@
   become: yes
   notify:
     - Restart nomad
-
 - name: Copy Nomad systemd service file
   ansible.builtin.template:
     src: nomad.service.j2
@@ -603,4 +608,3 @@
           {{ nomad_logs.stdout }}
   notify:
     - Restart nomad
-

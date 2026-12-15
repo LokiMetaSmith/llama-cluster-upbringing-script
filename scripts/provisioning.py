@@ -42,8 +42,8 @@ class Colors:
     BOLD = '\033[1m'
 
 
-WARNINGS = []
-ERRORS = []
+WARNINGS: list[str] = []
+ERRORS: list[str] = []
 
 # --- Helper Functions ---
 
@@ -215,7 +215,7 @@ def wait_for_ports_freed(ports, timeout=10):
 def get_current_disk_usage():
     """Returns a tuple of (used_mb, free_mb) for the root partition."""
     try:
-        total, used, free = shutil.disk_usage("/")
+        _total, used, free = shutil.disk_usage("/")
         return used // (1024 * 1024), free // (1024 * 1024)
     except Exception:
         pass
@@ -814,6 +814,8 @@ def print_final_status(args, executed_playbooks):
         ("Nomad UI", nomad_port, f"https://{ip}:{nomad_port}", True),
         ("Consul UI", consul_port, f"https://{ip}:{consul_port}", True),
         ("Pipecat App", pipecat_port, f"{pipecat_scheme}://{ip}:{pipecat_port}", stack_mode != "Infrastructure Only"),
+        ("Monitor UI", pipecat_port, f"{pipecat_scheme}://{ip}:{pipecat_port}/monitor", stack_mode != "Infrastructure Only"),
+        ("3D Cluster Viz", pipecat_port, f"{pipecat_scheme}://{ip}:{pipecat_port}/cluster_viz", stack_mode != "Infrastructure Only"),
     ]
 
     for name, port, url, should_be_active in interfaces:
@@ -1077,6 +1079,7 @@ def main():
             "playbooks/services/training_services.yaml",
             "playbooks/services/distributed_compute.yaml",
             "playbooks/services/streaming_services.yaml",
+            "playbooks/services/self_improve.yaml",
             "playbooks/services/final_verification.yaml",
         ]
 
@@ -1088,6 +1091,7 @@ def main():
             "playbooks/services/model_services.yaml",
             "playbooks/services/core_ai_services.yaml",
             "playbooks/services/ai_experts.yaml",
+            "playbooks/services/self_improve.yaml",
         ]
 
         # Define what constitutes a "minimal" stack
@@ -1118,12 +1122,12 @@ def main():
             print(f"{Colors.OKCYAN}ℹ️  Including playbook '{os.path.basename(normalized_path)}' as a core infrastructure dependency.{Colors.ENDC}")
 
         # Wait for ports before app services
-        if "app_services.yaml" in normalized_path:
-            global_vars = load_global_vars()
-            pipecat_port = global_vars.get("pipecat_port", 8007)
-            # router_port = global_vars.get("router_port", 8081)
-            mqtt_port = global_vars.get("mqtt_port", 1883)
-            # wait_for_ports_freed([pipecat_port, router_port, mqtt_port])  # Disabled as these are Nomad-managed
+        # if "app_services.yaml" in normalized_path:
+        #     global_vars = load_global_vars()
+        #     pipecat_port = global_vars.get("pipecat_port", 8007)
+        #     router_port = global_vars.get("router_port", 8081)
+        #     mqtt_port = global_vars.get("mqtt_port", 1883)
+        #     wait_for_ports_freed([pipecat_port, router_port, mqtt_port])  # Disabled as these are Nomad-managed
 
         # Cleanup before Core AI
         if "core_ai_services.yaml" in normalized_path:

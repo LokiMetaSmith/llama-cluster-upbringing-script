@@ -63,3 +63,48 @@ def test_nomad_templates_have_prestart_and_poststop_tasks():
         assert "cli.key.pem" in content
         assert "/cert.pem" not in content
         assert "/key.pem" not in content
+
+
+def test_bootstrap_manifests_and_provisioning_include_self_improve():
+    for rel_path in ("playbook.yaml", "playbooks/controller.yaml", "scripts/test_playbooks_dry_run.sh"):
+        path = os.path.join(REPO_ROOT, rel_path)
+        content = open(path, "r", encoding="utf-8").read()
+        assert "playbooks/services/self_improve.yaml" in content, f"{rel_path} missing self_improve.yaml"
+
+    prov_path = os.path.join(REPO_ROOT, "scripts", "provisioning.py")
+    prov_content = open(prov_path, "r", encoding="utf-8").read()
+    assert prov_content.count("playbooks/services/self_improve.yaml") >= 2
+    assert "/monitor" in prov_content
+    assert "/cluster_viz" in prov_content
+
+
+def test_memory_data_and_agent_factory_role_invariants():
+    nomad_tasks_path = os.path.join(REPO_ROOT, "ansible", "roles", "nomad", "tasks", "main.yaml")
+    nomad_tasks = yaml.safe_load(open(nomad_tasks_path, "r", encoding="utf-8"))
+    vol_task = next(t for t in nomad_tasks if isinstance(t, dict) and t.get("name") == "Create subdirectories for Nomad volumes")
+    assert "memory-data" not in vol_task["loop"]
+    mem_vol_task = next(t for t in nomad_tasks if isinstance(t, dict) and "memory-data" in str(t.get("ansible.builtin.file", "")))
+    assert mem_vol_task["ansible.builtin.file"]["owner"] == "1000"
+    assert mem_vol_task["ansible.builtin.file"]["group"] == "1000"
+
+    mem_tasks_path = os.path.join(REPO_ROOT, "ansible", "roles", "memory_service", "tasks", "main.yaml")
+    mem_tasks = yaml.safe_load(open(mem_tasks_path, "r", encoding="utf-8"))
+    mem_role_vol = next(t for t in mem_tasks if isinstance(t, dict) and "memory-data" in str(t.get("ansible.builtin.file", "")))
+    assert mem_role_vol["ansible.builtin.file"]["owner"] == "1000"
+    assert mem_role_vol["ansible.builtin.file"]["group"] == "1000"
+
+    mem_handlers_path = os.path.join(REPO_ROOT, "ansible", "roles", "memory_service", "handlers", "main.yaml")
+    mem_handlers = yaml.safe_load(open(mem_handlers_path, "r", encoding="utf-8"))
+    run_handler = next(h for h in mem_handlers if isinstance(h, dict) and h.get("name") == "Run memory service job")
+    assert run_handler.get("environment") == "{{ nomad_cli_env }}"
+    assert "become" not in run_handler
+
+    pipecat_tasks_path = os.path.join(REPO_ROOT, "ansible", "roles", "pipecatapp", "tasks", "main.yaml")
+    pipecat_content = open(pipecat_tasks_path, "r", encoding="utf-8").read()
+    assert "/var/lib/agent-factory" in pipecat_content
+    assert "/intents" in pipecat_content
+
+    load_tpl_path = os.path.join(REPO_ROOT, "ansible", "templates", "shared", "load_image_task.nomad.j2")
+    load_tpl = open(load_tpl_path, "r", encoding="utf-8").read()
+    assert "ctr -n nomad.slice" in load_tpl
+    assert "docker images -q" in load_tpl

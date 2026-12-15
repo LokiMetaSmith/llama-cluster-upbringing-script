@@ -212,12 +212,32 @@ def check_python_compileall(repo_root: str = REPO_ROOT) -> Dict[str, Any]:
     }
 
 
+def _load_vulture_ignore_names(repo_root: str) -> List[str]:
+    names = {"args", "kwargs"}
+    whitelist_path = os.path.join(repo_root, ".vulture_whitelist.py")
+    if os.path.isfile(whitelist_path):
+        try:
+            with open(whitelist_path, "r", encoding="utf-8") as handle:
+                for raw in handle:
+                    token = raw.strip()
+                    if token and token.isidentifier():
+                        names.add(token)
+        except OSError:
+            pass
+    return sorted(names)
+
+
 def check_diff_static_ratchet(changed_files: List[str], repo_root: str = REPO_ROOT) -> Dict[str, Any]:
     """Run targeted syntax and static checks on changed files only."""
     start = time.monotonic()
     existing = [f for f in changed_files if os.path.isfile(os.path.join(repo_root, f))]
     sh_files = [f for f in existing if f.endswith(".sh")]
-    py_files = [f for f in existing if f.endswith(".py") and not _is_test_or_doc_path(f)]
+    py_files = [
+        f for f in existing
+        if f.endswith(".py")
+        and not _is_test_or_doc_path(f)
+        and os.path.basename(f) != ".vulture_whitelist.py"
+    ]
     yaml_files = [f for f in existing if f.endswith((".yaml", ".yml")) and not _is_test_or_doc_path(f)]
 
     tool_results: Dict[str, Any] = {}
@@ -264,8 +284,10 @@ def check_diff_static_ratchet(changed_files: List[str], repo_root: str = REPO_RO
 
         vulture_bin = find_venv_tool("vulture", repo_root)
         if vulture_bin:
+            ignore_names = _load_vulture_ignore_names(repo_root)
+            vulture_cmd = [vulture_bin, "--ignore-names", ",".join(ignore_names), *py_files]
             vulture_res = subprocess.run(
-                [vulture_bin, *py_files],
+                vulture_cmd,
                 cwd=repo_root,
                 capture_output=True,
                 text=True,

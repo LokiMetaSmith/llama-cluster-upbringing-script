@@ -33,6 +33,20 @@
     mode: "0600"
   become: yes
 
+- name: Check whether Pi CLI is already installed
+  ansible.builtin.command:
+    cmd: which pi
+  register: pi_cli_check
+  changed_when: false
+  failed_when: false
+
+- name: Install @earendil-works/pi-coding-agent globally if missing
+  ansible.builtin.command:
+    cmd: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
+  become: yes
+  changed_when: true
+  when: pi_cli_check.rc != 0 and not ansible_check_mode
+
 - name: Render self-improvement Nomad periodic job files
   ansible.builtin.template:
     src: "{{ ansible_jobs_dir }}/{{ item }}.nomad.j2"

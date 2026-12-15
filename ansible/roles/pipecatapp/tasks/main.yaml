@@ -162,6 +162,20 @@
     mode: '0755'
   become: yes
 
+- name: Ensure agent-factory directories exist for pipecatapp bind mounts
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ target_user | default('pipecatapp') }}"
+    group: "{{ target_user | default('pipecatapp') }}"
+    mode: '0750'
+  loop:
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/processed"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/rejected"
+  become: yes
+
 - name: Synchronize pipecatapp source directory tree
   ansible.posix.synchronize:
     src: "{{ project_root }}/pipecatapp/"
@@ -369,7 +383,6 @@
   until: silero_vad_git_clone is success
   retries: 3
   delay: 10
-
 
 
 - name: Copy Dockerfile.core

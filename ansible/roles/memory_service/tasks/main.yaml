@@ -29,6 +29,13 @@
     source: build
     force_source: true
 
+- name: Save memory_service image tarball to local cache
+  ansible.builtin.command:
+    cmd: docker save memory_service:local -o /opt/memory_service.tar
+  become: yes
+  changed_when: true
+  when: not ansible_check_mode
+
 - name: Export memory_service image and pin to IPFS
   ansible.builtin.shell: "set -o pipefail; docker save memory_service:local | ipfs --api /ip4/{{ cluster_ip | default('127.0.0.1') }}/tcp/{{ ipfs_api_port | default(5001) }} add -Q -"
   args:
@@ -44,6 +51,16 @@
 - name: Set memory_service_ipfs_cid fact
   ansible.builtin.set_fact:
     memory_service_ipfs_cid: "{{ ipfs_add_result_memory.stdout }}"
+
+- name: Ensure memory-data volume directory is writable by container appuser
+  ansible.builtin.file:
+    path: "{{ nomad_volumes_dir | default('/opt/nomad/volumes') }}/memory-data"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: '0755'
+    recurse: yes
+  become: yes
 
 - name: Template memory service Nomad job
   ansible.builtin.template:

@@ -322,7 +322,6 @@ DummyTTSService
 Prehashed
 load_der_private_key
 load_der_public_key
-return
 fact_key
 find_capable_service
 connection_made
@@ -352,7 +351,6 @@ get_ip
 __spec__
 sample_endpoint
 __getattr__
-if
 duration_seconds
 OCRToolInput
 name_tool

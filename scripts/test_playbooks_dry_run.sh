@@ -13,6 +13,7 @@ PLAYBOOKS=(
     "playbooks/services/model_services.yaml"
     "playbooks/services/core_ai_services.yaml"
     "playbooks/services/ai_experts.yaml"
+    "playbooks/services/self_improve.yaml"
     "playbooks/services/final_verification.yaml"
 )
 
