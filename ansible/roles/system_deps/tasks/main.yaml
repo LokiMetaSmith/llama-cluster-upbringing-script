@@ -14,7 +14,6 @@
   apt:
     name:
       - acl
-      - aria2
       - avahi-daemon
       - build-essential
       - chrony
