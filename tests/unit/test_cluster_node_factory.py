@@ -304,5 +304,7 @@ def test_monitoring_pages_and_nomad_template_wiring():
     assert "cli.cert.pem" in nomad_tpl
     assert "cli.key.pem" in nomad_tpl
     assert "WORKTREE_BASE_DIR" in nomad_tpl
+    assert "agent_factory_worktree_base_dir" in nomad_tpl
+    assert "readonly = true" in nomad_tpl
     assert "/cert.pem" not in nomad_tpl
     assert "/key.pem" not in nomad_tpl

@@ -194,6 +194,30 @@ EOT
             source   = "/opt/pipecatapp/chromadb"
             target   = "/app/chromadb_storage"
             readonly = false
+          },
+          {
+            type     = "bind"
+            source   = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+            target   = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+            readonly = true
+          },
+          {
+            type     = "bind"
+            source   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
+            target   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
+            readonly = true
+          },
+          {
+            type     = "bind"
+            source   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
+            target   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
+            readonly = true
+          },
+          {
+            type     = "bind"
+            source   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
+            target   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
+            readonly = true
           }
         ]
       }
