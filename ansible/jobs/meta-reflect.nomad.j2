@@ -25,22 +25,61 @@ job "meta-reflect" {
         command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
         args = [
           "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/meta_reflect.py",
+          "--history-file",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/self_improve_history.jsonl",
+          "--output-dir",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents",
           "--json",
         ]
       }
 
       env {
-        NOMAD_ADDR        = "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT      = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
-        NOMAD_CLIENT_CERT = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
-        NOMAD_CLIENT_KEY  = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
-        WORKTREE_BASE_DIR = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
-        MPLBACKEND        = "Agg"
+        NOMAD_ADDR         = "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
+        NOMAD_CACERT       = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
+        NOMAD_CLIENT_CERT  = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
+        NOMAD_CLIENT_KEY   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
+        WORKTREE_BASE_DIR  = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+        AGENT_MODEL        = "{{ self_improve_pi_model | default('cluster-local/LFM2.5-1.2B') }}"
+        MEMORY_SERVICE_URL = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
+        MPLBACKEND         = "Agg"
       }
 
       resources {
         cpu    = 500
         memory = 512
+      }
+    }
+
+    task "safe-outputs-sweeper" {
+      driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
+
+      lifecycle {
+        hook    = "poststop"
+        sidecar = false
+      }
+
+      config {
+        command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
+        args = [
+          "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/safe_outputs_executor.py",
+          "--sweep-dir",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents",
+          "--json",
+{% if self_improve_apply_intents | default(false) | bool %}
+          "--apply",
+{% endif %}
+        ]
+      }
+
+      env {
+        FORGEJO_URL        = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        MEMORY_SERVICE_URL = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
+      }
+
+      resources {
+        cpu    = 200
+        memory = 256
       }
     }
   }

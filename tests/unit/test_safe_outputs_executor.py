@@ -113,3 +113,31 @@ def test_apply_dispatches_forgejo_pr_and_memory_event_with_strict_tls(tmp_path):
         assert mock_post.call_args_list[1].args[0] == "http://100.64.0.1:8000/events"
         for call in mock_post.call_args_list:
             assert "verify" not in call.kwargs
+
+
+def test_sweep_intents_dir_moves_and_audits(tmp_path):
+    intents_dir = tmp_path / "intents"
+    intents_dir.mkdir()
+
+    # Empty dir returns passed=True, swept=0
+    empty_res = safe_outputs_executor.sweep_intents_dir(str(intents_dir), apply=False)
+    assert empty_res["passed"] is True
+    assert empty_res["swept_count"] == 0
+
+    (intents_dir / "01-good.json").write_text(json.dumps(_valid_manifest()), encoding="utf-8")
+    bad_manifest = _valid_manifest()
+    bad_manifest["intents"][0]["source_branch"] = "main"
+    (intents_dir / "02-bad.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+
+    res = safe_outputs_executor.sweep_intents_dir(str(intents_dir), apply=False)
+    assert res["passed"] is False
+    assert res["swept_count"] == 2
+    assert res["processed"] == 1
+    assert res["rejected"] == 1
+    assert (intents_dir / "processed" / "01-good.json").is_file()
+    assert (intents_dir / "rejected" / "02-bad.json").is_file()
+
+    audit_lines = (intents_dir / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(audit_lines) == 2
+    assert json.loads(audit_lines[0])["passed"] is True
+    assert json.loads(audit_lines[1])["passed"] is False

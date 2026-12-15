@@ -25,6 +25,10 @@ job "self-improve-loop" {
         command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
         args = [
           "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/self_improve_loop.py",
+          "--worktree-base-dir",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}",
+          "--history-file",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/self_improve_history.jsonl",
           "--json",
 {% if self_improve_open_pr | default(false) | bool %}
           "--open-pr",
@@ -39,13 +43,48 @@ job "self-improve-loop" {
         NOMAD_CLIENT_KEY             = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
         WORKTREE_BASE_DIR            = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
         AGENT_FACTORY_MAX_DAILY_RUNS = "{{ agent_factory_max_daily_runs | default(10) }}"
+        AGENT_MODEL                  = "{{ self_improve_pi_model | default('cluster-local/LFM2.5-1.2B') }}"
         FORGEJO_URL                  = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        MEMORY_SERVICE_URL           = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
         MPLBACKEND                   = "Agg"
       }
 
       resources {
         cpu    = 1000
         memory = 1024
+      }
+    }
+
+    task "safe-outputs-sweeper" {
+      driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
+
+      lifecycle {
+        hook    = "poststop"
+        sidecar = false
+      }
+
+      config {
+        command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
+        args = [
+          "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/safe_outputs_executor.py",
+          "--sweep-dir",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents",
+          "--json",
+{% if self_improve_apply_intents | default(false) | bool %}
+          "--apply",
+{% endif %}
+        ]
+      }
+
+      env {
+        FORGEJO_URL        = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        MEMORY_SERVICE_URL = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
+      }
+
+      resources {
+        cpu    = 200
+        memory = 256
       }
     }
   }

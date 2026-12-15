@@ -1,0 +1,54 @@
+- name: Ensure agent-factory state directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ target_user | default('pipecatapp') }}"
+    group: "{{ target_user | default('pipecatapp') }}"
+    mode: "0750"
+  loop:
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/mirrors"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/worktrees"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/processed"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/rejected"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/patches"
+  become: yes
+
+- name: Ensure Pi agent config directory exists
+  ansible.builtin.file:
+    path: "/home/{{ target_user | default('pipecatapp') }}/.pi/agent"
+    state: directory
+    owner: "{{ target_user | default('pipecatapp') }}"
+    group: "{{ target_user | default('pipecatapp') }}"
+    mode: "0700"
+  become: yes
+
+- name: Configure Pi local cluster model providers
+  ansible.builtin.template:
+    src: pi_models.json.j2
+    dest: "/home/{{ target_user | default('pipecatapp') }}/.pi/agent/models.json"
+    owner: "{{ target_user | default('pipecatapp') }}"
+    group: "{{ target_user | default('pipecatapp') }}"
+    mode: "0600"
+  become: yes
+
+- name: Render self-improvement Nomad periodic job files
+  ansible.builtin.template:
+    src: "{{ ansible_jobs_dir }}/{{ item }}.nomad.j2"
+    dest: "{{ nomad_jobs_dir }}/{{ item }}.nomad"
+    mode: "0644"
+  loop:
+    - self-improve-loop
+    - meta-reflect
+  become: yes
+
+- name: Register self-improvement Nomad periodic jobs
+  ansible.builtin.command:
+    cmd: "/usr/local/bin/nomad job run {{ nomad_jobs_dir }}/{{ item }}.nomad"
+  environment: "{{ nomad_cli_env }}"
+  loop:
+    - self-improve-loop
+    - meta-reflect
+  changed_when: true
+  when: not ansible_check_mode

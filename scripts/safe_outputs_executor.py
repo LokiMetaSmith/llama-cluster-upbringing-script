@@ -8,9 +8,11 @@ is passed) executes approved intents against Forgejo and `memory_service`.
 """
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
+import shutil
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -325,9 +327,92 @@ def _resolve_patch_text(manifest_path: str, manifest: Dict[str, Any], explicit_p
     return ""
 
 
+def sweep_intents_dir(
+    intents_dir: str,
+    apply: bool = False,
+    forgejo_url: str = "",
+    forgejo_token: str = "",
+    memory_service_url: str = "",
+    schema_path: str = SCHEMA_PATH,
+) -> Dict[str, Any]:
+    """Validate/execute all pending `*.json` intent manifests in `intents_dir`."""
+    if not os.path.isdir(intents_dir):
+        return {
+            "passed": True,
+            "swept_count": 0,
+            "processed": 0,
+            "rejected": 0,
+            "results": [],
+        }
+
+    processed_dir = os.path.join(intents_dir, "processed")
+    rejected_dir = os.path.join(intents_dir, "rejected")
+    os.makedirs(processed_dir, exist_ok=True)
+    os.makedirs(rejected_dir, exist_ok=True)
+    audit_path = os.path.join(intents_dir, "audit.jsonl")
+
+    manifest_files = sorted(
+        name
+        for name in os.listdir(intents_dir)
+        if name.endswith(".json") and os.path.isfile(os.path.join(intents_dir, name))
+    )
+
+    results: List[Dict[str, Any]] = []
+    processed_count = 0
+    rejected_count = 0
+
+    for name in manifest_files:
+        fpath = os.path.join(intents_dir, name)
+        try:
+            with open(fpath, "r", encoding="utf-8") as handle:
+                manifest = json.load(handle)
+            patch_text = _resolve_patch_text(fpath, manifest if isinstance(manifest, dict) else {}, None)
+            outcome = execute_manifest(
+                manifest,
+                apply=apply,
+                forgejo_url=forgejo_url,
+                forgejo_token=forgejo_token,
+                memory_service_url=memory_service_url,
+                patch_text=patch_text,
+                schema_path=schema_path,
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            outcome = {
+                "passed": False,
+                "dry_run": not apply,
+                "violations": [f"Failed to read manifest: {exc}"],
+                "executed": [],
+            }
+
+        dest_dir = processed_dir if outcome["passed"] else rejected_dir
+        if outcome["passed"]:
+            processed_count += 1
+        else:
+            rejected_count += 1
+        shutil.move(fpath, os.path.join(dest_dir, name))
+
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "file": name,
+            **outcome,
+        }
+        results.append(entry)
+        with open(audit_path, "a", encoding="utf-8") as audit_handle:
+            audit_handle.write(json.dumps(entry) + "\n")
+
+    return {
+        "passed": rejected_count == 0,
+        "swept_count": len(results),
+        "processed": processed_count,
+        "rejected": rejected_count,
+        "results": results,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Validate and optionally execute a Safe-Outputs manifest.")
-    parser.add_argument("manifest_path", help="Path to Safe-Outputs intent manifest JSON file.")
+    parser.add_argument("manifest_path", nargs="?", default=None, help="Path to Safe-Outputs intent manifest JSON file.")
+    parser.add_argument("--sweep-dir", default=None, help="Sweep all pending *.json manifests in a directory.")
     parser.add_argument("--patch", default=None, help="Optional associated unified diff patch file to scan.")
     parser.add_argument("--apply", action="store_true", help="Execute intents against Forgejo / memory_service.")
     parser.add_argument(
@@ -343,6 +428,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print JSON result to stdout.")
 
     args = parser.parse_args(argv)
+    forgejo_token = os.environ.get("FORGEJO_TOKEN", "").strip()
+
+    if args.sweep_dir:
+        sweep_result = sweep_intents_dir(
+            args.sweep_dir,
+            apply=args.apply,
+            forgejo_url=args.forgejo_url,
+            forgejo_token=forgejo_token,
+            memory_service_url=args.memory_service_url,
+        )
+        if args.json:
+            print(json.dumps(sweep_result, indent=2))
+        else:
+            status = "PASSED" if sweep_result["passed"] else "FAILED"
+            print(
+                f"Safe-Outputs sweep {status}: swept={sweep_result['swept_count']}, "
+                f"processed={sweep_result['processed']}, rejected={sweep_result['rejected']}"
+            )
+        return 0 if sweep_result["passed"] else 1
+
+    if not args.manifest_path:
+        parser.error("either manifest_path or --sweep-dir is required")
+
     try:
         with open(args.manifest_path, "r", encoding="utf-8") as handle:
             manifest = json.load(handle)
@@ -359,7 +467,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         manifest,
         apply=args.apply,
         forgejo_url=args.forgejo_url,
-        forgejo_token=os.environ.get("FORGEJO_TOKEN", "").strip(),
+        forgejo_token=forgejo_token,
         memory_service_url=args.memory_service_url,
         patch_text=patch_text,
     )

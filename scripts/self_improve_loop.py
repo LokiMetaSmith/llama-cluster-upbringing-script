@@ -250,9 +250,82 @@ def cleanup_worktree(
     )
 
 
-def build_pi_prompt(candidate: Dict[str, Any], branch: str) -> str:
+def load_recent_reflection_lessons(
+    intents_dir: str,
+    memory_service_url: str = "",
+    max_lessons: int = 3,
+    timeout: int = 5,
+) -> List[str]:
+    """Load recent meta-reflection lessons from local manifests and memory_service."""
+    lessons: List[str] = []
+    seen = set()
+
+    candidates: List[tuple[float, str]] = []
+    for search_dir in (intents_dir, os.path.join(intents_dir, "processed")):
+        if not os.path.isdir(search_dir):
+            continue
+        try:
+            for name in os.listdir(search_dir):
+                if name.startswith("meta-reflect-") and name.endswith(".json"):
+                    fpath = os.path.join(search_dir, name)
+                    if os.path.isfile(fpath):
+                        candidates.append((os.path.getmtime(fpath), fpath))
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, fpath in candidates:
+        if len(lessons) >= max_lessons:
+            break
+        try:
+            with open(fpath, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for intent in data.get("intents", []):
+            if isinstance(intent, dict) and intent.get("action") == "promote_memory":
+                content = str(intent.get("content", "")).strip()[:600]
+                if content and content not in seen:
+                    seen.add(content)
+                    lessons.append(content)
+                    if len(lessons) >= max_lessons:
+                        break
+
+    if len(lessons) < max_lessons and memory_service_url:
+        try:
+            url = f"{memory_service_url.rstrip('/')}/events"
+            resp = requests.get(
+                url,
+                params={"kind": "self_improve_memory", "limit": str(max_lessons)},
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                events = resp.json()
+                if isinstance(events, list):
+                    for ev in events:
+                        if not isinstance(ev, dict):
+                            continue
+                        content = str(ev.get("content", "")).strip()[:600]
+                        if content and content not in seen:
+                            seen.add(content)
+                            lessons.append(content)
+                            if len(lessons) >= max_lessons:
+                                break
+        except (requests.RequestException, ValueError):
+            pass
+
+    return lessons[:max_lessons]
+
+
+def build_pi_prompt(
+    candidate: Dict[str, Any],
+    branch: str,
+    lessons: Optional[List[str]] = None,
+) -> str:
     """Construct a scoped, invariant-aware prompt for Pi inside the isolated worktree."""
-    return (
+    prompt = (
         f"You are working on isolated branch '{branch}' to resolve an observed issue.\n"
         f"Candidate: {candidate.get('title', 'unknown')}\n"
         f"Kind: {candidate.get('kind', 'unknown')} | Target: {candidate.get('target', 'unknown')}\n"
@@ -264,6 +337,10 @@ def build_pi_prompt(candidate: Dict[str, Any], branch: str) -> str:
         "3. Add or update unit tests for any code change.\n"
         "4. Do NOT run git push or switch branches; leave your verified edits on this branch."
     )
+    if lessons:
+        bullet_lines = "\n".join(f"- {lesson}" for lesson in lessons)
+        prompt += f"\n\nRecent Meta-Reflection Lessons:\n{bullet_lines}"
+    return prompt
 
 
 def run_pi_in_worktree(
@@ -561,7 +638,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "duration_s": round(time.monotonic() - start, 3),
             }
         else:
-            prompt = build_pi_prompt(candidate, str(session["branch"]))
+            lessons = load_recent_reflection_lessons(
+                os.path.join(args.worktree_base_dir, "intents"),
+                memory_service_url=os.environ.get("MEMORY_SERVICE_URL", "").strip(),
+            )
+            prompt = build_pi_prompt(candidate, str(session["branch"]), lessons=lessons)
             model = os.environ.get("AGENT_MODEL", "").strip() or None
             api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
             pi_rc = run_pi_in_worktree(wt_path, prompt, model=model, api_key=api_key, repo_root=REPO_ROOT)

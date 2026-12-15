@@ -1,0 +1,46 @@
+{
+  "providers": {
+    "cluster-local": {
+      "baseUrl": "http://{{ cluster_ip | default('100.64.0.1') }}:{{ smol_agent_server_port | default(8091) }}/v1",
+      "api": "openai-completions",
+      "apiKey": "sk-no-key-required",
+      "models": [
+        {
+          "id": "LFM2.5-1.2B",
+          "name": "LFM2.5 1.2B (Cluster Local)",
+          "reasoning": false,
+          "input": ["text"],
+          "contextWindow": 16384,
+          "maxTokens": 4096,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    }{% if self_improve_strix_halo_base_url | default('') | length > 0 %},
+    "strix-halo": {
+      "baseUrl": "{{ self_improve_strix_halo_base_url }}",
+      "api": "openai-completions",
+      "apiKey": "sk-no-key-required",
+      "models": [
+        {
+          "id": "{{ self_improve_strix_halo_model | default('Qwen4-35B-A3B-UD-Q4_K_XL') }}",
+          "name": "Strix Halo Model",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 131072,
+          "maxTokens": 8192,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    }{% endif %}
+  }
+}

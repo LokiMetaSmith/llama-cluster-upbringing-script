@@ -198,3 +198,47 @@ def test_nomad_template_tls_and_periodic_invariants():
     assert "cli.key.pem" in content
     assert "/cert.pem" not in content
     assert "/key.pem" not in content
+
+
+def test_load_recent_reflection_lessons_and_prompt_injection(tmp_path):
+    intents_dir = tmp_path / "intents"
+    processed_dir = intents_dir / "processed"
+    processed_dir.mkdir(parents=True)
+
+    (intents_dir / "meta-reflect-1111111111111111.json").write_text(
+        json.dumps({
+            "intents": [
+                {"action": "promote_memory", "target": "memory_service", "content": "Lesson from local intents"}
+            ]
+        }),
+        encoding="utf-8",
+    )
+    (processed_dir / "meta-reflect-2222222222222222.json").write_text(
+        json.dumps({
+            "intents": [
+                {"action": "promote_memory", "target": "memory_service", "content": "Lesson from processed dir"}
+            ]
+        }),
+        encoding="utf-8",
+    )
+
+    mock_mem_resp = MagicMock(status_code=200)
+    mock_mem_resp.json.return_value = [{"content": "Lesson from memory_service"}]
+    with patch("self_improve_loop.requests.get", return_value=mock_mem_resp) as mock_get:
+        lessons = self_improve_loop.load_recent_reflection_lessons(
+            str(intents_dir),
+            memory_service_url="http://100.64.0.1:8000",
+            max_lessons=3,
+        )
+        assert "Lesson from local intents" in lessons
+        assert "Lesson from processed dir" in lessons
+        assert "Lesson from memory_service" in lessons
+        assert "verify" not in mock_get.call_args.kwargs
+
+    prompt = self_improve_loop.build_pi_prompt(
+        {"kind": "nomad_job", "target": "beszel-hub", "title": "Fix job", "details": "{}"},
+        "agent/repo-issue-1-implement",
+        lessons=lessons,
+    )
+    assert "Recent Meta-Reflection Lessons:" in prompt
+    assert "Lesson from memory_service" in prompt

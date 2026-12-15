@@ -1,0 +1,10 @@
+- name: Deploy Self-Improvement Loop and Meta-Reflection Jobs
+  hosts: controller_nodes[0]
+  gather_facts: yes
+  become: no
+
+  tags:
+    - self-improve
+
+  roles:
+    - self_improve
