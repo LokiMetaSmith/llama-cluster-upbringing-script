@@ -186,6 +186,7 @@ EOT
         image = "{{ pipecatapp_image_name | default('pipecatapp') }}-core:{{ pipecat_versioned_tag | default('local') }}"
         force_pull = false
         ports = ["http"]
+        group_add = ["{{ nomad_group_gid | default('988') }}"]
         # Mount volumes for models and config. Models are read-only.
         # Assumes /app is the WORKDIR in the container.
         mounts = [
