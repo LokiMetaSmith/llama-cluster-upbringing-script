@@ -95,6 +95,31 @@ def sanitize(name):
     return re.sub(r"[^A-Za-z0-9._-]", "_", (name or "").strip().strip("/"))
 
 
+# Matches an HF resolve/raw URL and captures the ``<org>/<repo>`` namespace.
+_HF_REPO_RE = re.compile(
+    r"^https?://(?:[^/]*\.)?(?:huggingface\.co|hf\.co)/([^/]+/[^/]+)",
+    re.IGNORECASE)
+
+
+def derive_repo(repo_id=None, source_url=None):
+    """Derive the unified-manifest repo namespace for a model.
+
+    Hub-based models carry an explicit ``repo_id``; URL-based models carry an
+    HF resolve/raw URL from which ``<org>/<repo>`` is extracted. Non-HF URLs
+    fall back to the URL itself (``sanitize`` turns it into a stable key
+    segment downstream). Returns "" when neither is available.
+    """
+    if repo_id and repo_id.strip():
+        return repo_id.strip()
+    url = (source_url or "").strip()
+    if url:
+        match = _HF_REPO_RE.match(url)
+        if match:
+            return match.group(1)
+        return url
+    return ""
+
+
 def build_magnet(infohash, name=None, trackers=None, web_seeds=None):
     """Construct a magnet URI from a v1 infohash plus optional parts.
 
@@ -328,6 +353,21 @@ def _cli_resolve(args):
     return 0
 
 
+def _cli_pin(args):
+    repo = derive_repo(repo_id=args.repo_id, source_url=args.source_url)
+    if not repo:
+        print("pin requires --repo-id or --source-url", file=sys.stderr)
+        return 2
+    updates = {"ipfs_cid": args.cid, "repo": repo}
+    if args.category:
+        updates["category"] = args.category
+    if args.ipfs_rel_path:
+        updates["ipfs_rel_path"] = args.ipfs_rel_path
+    record = write_manifest(repo, args.filename, updates, prefix=args.prefix)
+    json.dump(record, sys.stdout, sort_keys=True)
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Unified distribution manifest (single source of truth "
@@ -367,6 +407,21 @@ def main(argv=None):
     p_resolve.add_argument("repo")
     p_resolve.add_argument("filename", nargs="?", default=None)
     p_resolve.set_defaults(func=_cli_resolve)
+
+    p_pin = sub.add_parser(
+        "pin",
+        help="record an IPFS pin (derives the repo from --repo-id or --source-url)")
+    p_pin.add_argument("--repo-id", dest="repo_id",
+                       help="HF repo id for Hub-based models")
+    p_pin.add_argument("--source-url", dest="source_url",
+                       help="HF resolve/raw URL for URL-based models")
+    p_pin.add_argument("--filename", required=True,
+                       help="filename (URL-based) or repo dir name (Hub-based)")
+    p_pin.add_argument("--cid", required=True, help="IPFS CID to record")
+    p_pin.add_argument("--category", help="model category (llm, vllm, stt, ...)")
+    p_pin.add_argument("--ipfs-rel-path", dest="ipfs_rel_path",
+                       help="path within an IPFS directory tree (usually empty)")
+    p_pin.set_defaults(func=_cli_pin)
 
     args = parser.parse_args(argv)
     if getattr(args, "files_json", None):

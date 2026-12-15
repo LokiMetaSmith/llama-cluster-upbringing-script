@@ -117,6 +117,23 @@
   loop: "{{ llm_ipfs_cids.results }}"
   when: item.stdout is defined
 
+# Best-effort: additive unified-manifest record; never aborts seeding (the CID
+# storage above is the fatal, critical step).
+- name: Write unified manifest records for LLM models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --source-url "{{ item.item.url | default('') }}"
+      --filename "{{ item.item.filename }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "llm"
+  loop: "{{ llm_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
+
 # --- vLLM Models ---
 - name: Ensure vLLM model directory exists
   ansible.builtin.file:
@@ -174,6 +191,22 @@
   delay: 10
   loop: "{{ vllm_ipfs_cids.results }}"
   when: item.stdout is defined
+
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for vLLM models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --repo-id "{{ item.item.repo_id }}"
+      --filename "{{ item.item.repo_id.split('/')[-1] }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "vllm"
+  loop: "{{ vllm_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
 
 # --- STT Models ---
 - name: Create provider-specific STT model directories
@@ -257,6 +290,22 @@
   loop: "{{ stt_url_ipfs_cids.results }}"
   when: item.stdout is defined
 
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for STT (URL) models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --source-url "{{ item.item[1].url }}"
+      --filename "{{ item.item[1].filename }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "stt"
+  loop: "{{ stt_url_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
+
 - name: Pin STT models (Hub-based) to IPFS
   ansible.builtin.command:
     cmd: ipfs --api /ip4/{{ cluster_ip | default('127.0.0.1') }}/tcp/{{ ipfs_api_port | default(5001) }} add --nocopy -Q -r "{{ nomad_models_dir }}/stt/{{ item[0].key }}/{{ item[1].name }}"
@@ -282,6 +331,22 @@
   delay: 10
   loop: "{{ stt_hub_ipfs_cids.results }}"
   when: item.stdout is defined
+
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for STT (Hub) models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --repo-id "{{ item.item[1].repo_id }}"
+      --filename "{{ item.item[1].name }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "stt"
+  loop: "{{ stt_hub_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
 
 # --- TTS Models ---
 - name: Ensure TTS model directory exists
@@ -339,6 +404,22 @@
   delay: 10
   loop: "{{ tts_ipfs_cids.results }}"
   when: item.stdout is defined
+
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for TTS models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --source-url "{{ item.item.url | default('') }}"
+      --filename "{{ item.item.filename }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "tts"
+  loop: "{{ tts_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
 
 # --- Vision Models ---
 - name: Ensure Vision model directory exists
@@ -421,6 +502,22 @@
   loop: "{{ vision_url_ipfs_cids.results }}"
   when: item.stdout is defined
 
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for Vision (URL) models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --source-url "{{ item.item.url | default('') }}"
+      --filename "{{ item.item.filename }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "vision"
+  loop: "{{ vision_url_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
+
 - name: Pin Vision models (Hub) to IPFS
   ansible.builtin.command:
     cmd: ipfs --api /ip4/{{ cluster_ip | default('127.0.0.1') }}/tcp/{{ ipfs_api_port | default(5001) }} add --nocopy -Q -r "{{ nomad_models_dir }}/vision/{{ item.name }}"
@@ -446,6 +543,22 @@
   delay: 10
   loop: "{{ vision_hub_ipfs_cids.results }}"
   when: item.stdout is defined
+
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for Vision (Hub) models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --repo-id "{{ item.item.repo_id }}"
+      --filename "{{ item.item.name }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "vision"
+  loop: "{{ vision_hub_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
 
 # --- Embedding Models ---
 - name: Ensure Embedding model directory exists
@@ -504,6 +617,22 @@
   delay: 10
   loop: "{{ embedding_ipfs_cids.results }}"
   when: item.stdout is defined
+
+# Best-effort: additive unified-manifest record; never aborts seeding.
+- name: Write unified manifest records for Embedding models
+  ansible.builtin.command:
+    cmd: >
+      /opt/pipecatapp/venv/bin/python3
+      {{ role_path }}/files/unified_manifest.py
+      pin
+      --repo-id "{{ item.item.repo_id }}"
+      --filename "{{ item.item.name }}"
+      --cid "{{ item.stdout | trim }}"
+      --category "embedding"
+  loop: "{{ embedding_ipfs_cids.results }}"
+  when: item.stdout is defined
+  become: yes
+  failed_when: false
 
 # --- Reference Data ---
 - name: Pin reference data directory to IPFS

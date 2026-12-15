@@ -258,3 +258,59 @@ def test_cli_put_then_resolve(um, fake_consul, capsys):
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["ipfs_cid"] == "bafy"
     assert resolved["bt_infohash"] == "abc"
+
+
+# ---------------------------------------------------------------------------
+# pin subcommand + repo derivation (the seed_models writer path)
+# ---------------------------------------------------------------------------
+
+def test_derive_repo_prefers_repo_id(um):
+    assert um.derive_repo(repo_id="org/model",
+                          source_url="https://huggingface.co/other/x/resolve/main/f") \
+        == "org/model"
+
+
+def test_derive_repo_from_hf_resolve_url(um):
+    url = ("https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+           "/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf")
+    assert um.derive_repo(source_url=url) == "LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+
+
+def test_derive_repo_from_hf_co_short_domain(um):
+    url = "https://hf.co/bartowski/Phi-3-mini-4k-instruct-GGUF/raw/main/f.gguf"
+    assert um.derive_repo(source_url=url) == "bartowski/Phi-3-mini-4k-instruct-GGUF"
+
+
+def test_derive_repo_non_hf_url_falls_back_to_url(um):
+    url = "https://example.com/models/file.gguf"
+    assert um.derive_repo(source_url=url) == "https://example.com/models/file.gguf"
+
+
+def test_derive_repo_empty(um):
+    assert um.derive_repo() == ""
+    assert um.derive_repo(repo_id="", source_url="") == ""
+
+
+def test_cli_pin_records_cid_for_url_model(um, fake_consul, capsys):
+    url = ("https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+           "/resolve/main/model.gguf")
+    assert um.main(["pin", "--source-url", url, "--filename", "model.gguf",
+                    "--cid", "bafy123", "--category", "llm"]) == 0
+    capsys.readouterr()
+    record = um.read_manifest("LiquidAI/LFM2.5-1.2B-Instruct-GGUF", "model.gguf")
+    assert record["ipfs_cid"] == "bafy123"
+    assert record["repo"] == "LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+    assert record["category"] == "llm"
+
+
+def test_cli_pin_records_cid_for_hub_model(um, fake_consul, capsys):
+    assert um.main(["pin", "--repo-id", "bartowski/Phi-3", "--filename", "Phi-3",
+                    "--cid", "bafy456", "--category", "vllm"]) == 0
+    capsys.readouterr()
+    record = um.read_manifest("bartowski/Phi-3", "Phi-3")
+    assert record["ipfs_cid"] == "bafy456"
+
+
+def test_cli_pin_requires_source(um, capsys):
+    assert um.main(["pin", "--filename", "model.gguf", "--cid", "bafy123"]) == 2
+    assert "requires" in capsys.readouterr().err
