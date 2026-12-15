@@ -111,10 +111,24 @@ def observe_cluster(repo_root: str = REPO_ROOT) -> Dict[str, Any]:
         return {"error": f"invalid probe JSON: {exc}"}
 
 
+def load_runtime_config(worktree_base_dir: str) -> Dict[str, Any]:
+    """Load prestart-generated runtime_config.json if present and valid."""
+    cfg_path = os.path.join(worktree_base_dir, "runtime_config.json")
+    if not os.path.exists(cfg_path):
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
 def select_candidate(
     probe_data: Dict[str, Any],
     explicit_task: Optional[str] = None,
     include_dead: bool = False,
+    cooldown_targets: Optional[set[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Select the highest-priority actionable candidate from probe data or explicit task."""
     if explicit_task and explicit_task.strip():
@@ -126,13 +140,17 @@ def select_candidate(
             "details": text,
         }
 
+    cooldown = cooldown_targets or set()
+
     if "error" in probe_data:
-        return {
-            "kind": "probe_error",
-            "target": "troubleshoot_probe",
-            "title": "Cluster health probe failed",
-            "details": str(probe_data["error"]),
-        }
+        if "troubleshoot_probe" not in cooldown:
+            return {
+                "kind": "probe_error",
+                "target": "troubleshoot_probe",
+                "title": "Cluster health probe failed",
+                "details": str(probe_data["error"]),
+            }
+        return None
 
     nomad_jobs = probe_data.get("nomad_jobs", [])
     # Prioritize pending/failed jobs over dead jobs unless include_dead is True
@@ -145,6 +163,8 @@ def select_candidate(
             status = str(job.get("status", "")).lower()
             if job.get("healthy") is False and status in status_filter:
                 job_id = str(job.get("id", "unknown"))
+                if job_id in cooldown:
+                    continue
                 return {
                     "kind": "nomad_job",
                     "target": job_id,
@@ -155,6 +175,8 @@ def select_candidate(
     for svc in probe_data.get("systemd_services", []):
         if isinstance(svc, dict) and svc.get("status") != "healthy":
             name = str(svc.get("name") or svc.get("service") or "unknown")
+            if name in cooldown:
+                continue
             return {
                 "kind": "systemd_service",
                 "target": name,
@@ -165,6 +187,8 @@ def select_candidate(
     for chk in probe_data.get("consul_checks", []):
         if isinstance(chk, dict) and chk.get("healthy") is False:
             name = str(chk.get("service") or chk.get("name") or chk.get("check_id") or "unknown")
+            if name in cooldown:
+                continue
             return {
                 "kind": "consul_check",
                 "target": name,
@@ -580,8 +604,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     start = time.monotonic()
     timestamp = datetime.now(timezone.utc).isoformat()
+    runtime_cfg = load_runtime_config(args.worktree_base_dir)
 
-    if not args.dry_run and count_recent_runs(args.history_file) >= args.max_daily_runs:
+    effective_cap = args.max_daily_runs
+    raw_runtime_cap = runtime_cfg.get("effective_max_daily_runs")
+    if isinstance(raw_runtime_cap, int) and not isinstance(raw_runtime_cap, bool) and raw_runtime_cap >= 1:
+        effective_cap = min(args.max_daily_runs, raw_runtime_cap)
+
+    if not args.dry_run and count_recent_runs(args.history_file) >= effective_cap:
         record: Dict[str, Any] = {
             "timestamp": timestamp,
             "status": "rate_limited",
@@ -592,8 +622,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(record, indent=2))
         return 0
 
+    raw_cooldown = runtime_cfg.get("cooldown_targets", [])
+    cooldown_targets = (
+        {str(t).strip() for t in raw_cooldown if str(t).strip()}
+        if isinstance(raw_cooldown, list)
+        else set()
+    )
     probe_data: Dict[str, Any] = {} if args.task else observe_cluster(REPO_ROOT)
-    candidate = select_candidate(probe_data, explicit_task=args.task)
+    candidate = select_candidate(
+        probe_data,
+        explicit_task=args.task,
+        cooldown_targets=cooldown_targets,
+    )
     if candidate is None:
         record = {
             "timestamp": timestamp,
@@ -643,7 +683,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 memory_service_url=os.environ.get("MEMORY_SERVICE_URL", "").strip(),
             )
             prompt = build_pi_prompt(candidate, str(session["branch"]), lessons=lessons)
-            model = os.environ.get("AGENT_MODEL", "").strip() or None
+            env_model = os.environ.get("AGENT_MODEL", "").strip()
+            if env_model and env_model.lower() != "auto":
+                model: Optional[str] = env_model
+            else:
+                model = str(runtime_cfg.get("selected_model") or "").strip() or None
             api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
             pi_rc = run_pi_in_worktree(wt_path, prompt, model=model, api_key=api_key, repo_root=REPO_ROOT)
             changed_files = get_worktree_changed_files(wt_path)

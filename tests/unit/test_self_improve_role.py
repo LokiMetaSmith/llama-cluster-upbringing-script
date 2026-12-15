@@ -48,10 +48,14 @@ def test_pi_models_template_renders_valid_json():
     assert "strix-halo" in rendered_strix["providers"]
 
 
-def test_nomad_templates_have_poststop_safe_outputs_sweeper():
+def test_nomad_templates_have_prestart_and_poststop_tasks():
     for name in ("self-improve-loop.nomad.j2", "meta-reflect.nomad.j2"):
         path = os.path.join(REPO_ROOT, "ansible", "jobs", name)
         content = open(path, "r", encoding="utf-8").read()
+        assert 'hook    = "prestart"' in content
+        assert 'task "self-configure"' in content
+        assert "self_configure.py" in content
+        assert "default('auto')" in content
         assert 'hook    = "poststop"' in content
         assert "safe-outputs-sweeper" in content
         assert "--sweep-dir" in content

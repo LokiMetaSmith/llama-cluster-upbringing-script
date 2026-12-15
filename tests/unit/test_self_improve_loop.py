@@ -242,3 +242,54 @@ def test_load_recent_reflection_lessons_and_prompt_injection(tmp_path):
     )
     assert "Recent Meta-Reflection Lessons:" in prompt
     assert "Lesson from memory_service" in prompt
+
+
+def test_select_candidate_skips_cooldown_targets():
+    probe_data = {
+        "nomad_jobs": [
+            {"id": "flaky-job", "status": "failed", "healthy": False},
+            {"id": "healthy-actionable", "status": "pending", "healthy": False},
+        ],
+        "systemd_services": [],
+        "consul_checks": [],
+    }
+    candidate = self_improve_loop.select_candidate(
+        probe_data,
+        cooldown_targets={"flaky-job"},
+    )
+    assert candidate is not None
+    assert candidate["kind"] == "nomad_job"
+    assert candidate["target"] == "healthy-actionable"
+
+
+def test_load_runtime_config_and_tighter_rate_cap(tmp_path):
+    base_dir = tmp_path / "agent-factory"
+    base_dir.mkdir()
+    history = tmp_path / "history.jsonl"
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    history.write_text(
+        "\n".join(json.dumps({"timestamp": now_iso, "status": "completed"}) for _ in range(2))
+        + "\n",
+        encoding="utf-8",
+    )
+    (base_dir / "runtime_config.json").write_text(
+        json.dumps({"effective_max_daily_runs": 2, "selected_model": "strix-halo/Qwen4"}),
+        encoding="utf-8",
+    )
+
+    rc = self_improve_loop.main(
+        [
+            "--worktree-base-dir",
+            str(base_dir),
+            "--history-file",
+            str(history),
+            "--max-daily-runs",
+            "10",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    lines = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert lines[-1]["status"] == "rate_limited"

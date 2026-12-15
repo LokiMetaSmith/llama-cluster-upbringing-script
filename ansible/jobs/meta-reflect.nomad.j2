@@ -17,6 +17,43 @@ job "meta-reflect" {
       mode     = "fail"
     }
 
+    task "self-configure" {
+      lifecycle {
+        hook    = "prestart"
+        sidecar = false
+      }
+
+      driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
+
+      config {
+        command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/python"
+        args = [
+          "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/scripts/self_configure.py",
+          "--worktree-base-dir",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}",
+          "--history-file",
+          "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/self_improve_history.jsonl",
+          "--pi-models-path",
+          "/home/{{ target_user | default('pipecatapp') }}/.pi/agent/models.json",
+          "--json",
+        ]
+      }
+
+      env {
+        WORKTREE_BASE_DIR            = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
+        AGENT_FACTORY_MAX_DAILY_RUNS = "{{ agent_factory_max_daily_runs | default(10) }}"
+        SELF_CONFIGURE_ENDPOINTS     = "{{ self_improve_llm_endpoints | default('strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1') }}"
+        FORGEJO_URL                  = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        MEMORY_SERVICE_URL           = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
+      }
+
+      resources {
+        cpu    = 200
+        memory = 256
+      }
+    }
+
     task "meta-reflect" {
       driver = "raw_exec"
       user   = "{{ target_user | default('pipecatapp') }}"
@@ -39,7 +76,7 @@ job "meta-reflect" {
         NOMAD_CLIENT_CERT  = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
         NOMAD_CLIENT_KEY   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem"
         WORKTREE_BASE_DIR  = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
-        AGENT_MODEL        = "{{ self_improve_pi_model | default('cluster-local/LFM2.5-1.2B') }}"
+        AGENT_MODEL        = "{{ self_improve_pi_model | default('auto') }}"
         MEMORY_SERVICE_URL = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
         MPLBACKEND         = "Agg"
       }

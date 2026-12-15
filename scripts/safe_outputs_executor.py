@@ -180,6 +180,7 @@ def _dispatch_intent(
     forgejo_token: str,
     memory_service_url: str,
     timeout: int,
+    memory_service_healthy: Optional[bool] = None,
 ) -> Dict[str, Any]:
     action = str(intent["action"])
     repo_slug = str(manifest["repo_slug"])
@@ -232,6 +233,12 @@ def _dispatch_intent(
 
     # promote_memory
     if intent.get("target") == "memory_service":
+        if memory_service_healthy is False:
+            return {
+                "action": "promote_memory",
+                "target": "memory_service",
+                "status": "deferred_service_unhealthy",
+            }
         if not memory_service_url:
             raise RuntimeError("MEMORY_SERVICE_URL is required to promote memory to memory_service.")
         url = f"{memory_service_url.rstrip('/')}/events"
@@ -261,6 +268,7 @@ def execute_manifest(
     patch_text: str = "",
     timeout: int = 30,
     schema_path: str = SCHEMA_PATH,
+    memory_service_healthy: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Validate, security-scan, and optionally execute an intent manifest."""
     violations = validate_manifest(manifest, schema_path=schema_path)
@@ -293,6 +301,7 @@ def execute_manifest(
                 forgejo_token=forgejo_token,
                 memory_service_url=memory_service_url,
                 timeout=timeout,
+                memory_service_healthy=memory_service_healthy,
             )
             executed.append(result)
         except (requests.RequestException, RuntimeError, ValueError) as exc:
@@ -361,6 +370,23 @@ def sweep_intents_dir(
     processed_count = 0
     rejected_count = 0
 
+    memory_service_healthy: Optional[bool] = None
+    runtime_cfg_path = os.path.join(
+        os.path.dirname(os.path.abspath(intents_dir.rstrip(os.sep))),
+        "runtime_config.json",
+    )
+    if os.path.exists(runtime_cfg_path):
+        try:
+            with open(runtime_cfg_path, "r", encoding="utf-8") as handle:
+                cfg = json.load(handle)
+            caps = cfg.get("capabilities") if isinstance(cfg, dict) else None
+            if isinstance(caps, dict) and "memory_service_healthy" in caps:
+                val = caps["memory_service_healthy"]
+                if isinstance(val, bool):
+                    memory_service_healthy = val
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
     for name in manifest_files:
         fpath = os.path.join(intents_dir, name)
         try:
@@ -375,6 +401,7 @@ def sweep_intents_dir(
                 memory_service_url=memory_service_url,
                 patch_text=patch_text,
                 schema_path=schema_path,
+                memory_service_healthy=memory_service_healthy,
             )
         except (OSError, json.JSONDecodeError) as exc:
             outcome = {

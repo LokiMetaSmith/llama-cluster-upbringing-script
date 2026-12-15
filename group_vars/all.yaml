@@ -337,6 +337,7 @@ self_improve_cron: "0 3 * * *"
 meta_reflect_cron: "0 4 * * 0"
 self_improve_open_pr: false
 self_improve_apply_intents: false
-self_improve_pi_model: "cluster-local/LFM2.5-1.2B"
+self_improve_pi_model: "auto"
+self_improve_llm_endpoints: "strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1"
 self_improve_strix_halo_base_url: ""
 self_improve_strix_halo_model: "Qwen4-35B-A3B-UD-Q4_K_XL"

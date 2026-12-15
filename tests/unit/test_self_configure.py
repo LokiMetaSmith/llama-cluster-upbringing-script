@@ -1,0 +1,231 @@
+"""Unit tests for scripts/self_configure.py and Safe-Outputs health deferral."""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import stat
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../scripts")))
+
+import safe_outputs_executor
+import self_configure
+
+
+def test_parse_endpoints_spec():
+    spec = " strix-halo = http://192.168.1.229:8080/v1/ , broken-entry , cluster-local=http://100.64.0.1:8091/v1 "
+    assert self_configure.parse_endpoints_spec(spec) == [
+        ("strix-halo", "http://192.168.1.229:8080/v1"),
+        ("cluster-local", "http://100.64.0.1:8091/v1"),
+    ]
+
+
+def test_probe_openai_models_orders_loaded_first():
+    payload = {
+        "object": "list",
+        "data": [
+            {"id": "unloaded-a", "status": {"value": "unloaded"}},
+            {"id": "loaded-b", "status": {"value": "loaded"}},
+            {"id": "implicit-c"},
+        ],
+        "models": ["smol-fallback", "loaded-b"],
+    }
+    with patch.object(self_configure, "_http_get_json", return_value=(200, payload)):
+        models = self_configure.probe_openai_models("http://192.168.1.229:8080/v1")
+
+    assert models == ["loaded-b", "implicit-c", "smol-fallback", "unloaded-a"]
+
+
+def test_compute_adaptive_policy_clamps_circuit_breaker_and_cooldown(tmp_path):
+    history_path = tmp_path / "self_improve_history.jsonl"
+    now = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)
+    records = [
+        # Old failure (> 24h ago) should NOT trigger 24h cooldown
+        {
+            "timestamp": (now - timedelta(hours=30)).isoformat(),
+            "status": "failed",
+            "candidate": {"target": "old-job"},
+            "oracle_passed": True,
+        },
+        # Three consecutive recent failures, including two on nomad_job 'memory-service'
+        {
+            "timestamp": (now - timedelta(hours=4)).isoformat(),
+            "status": "failed",
+            "candidate": {"target": "memory-service"},
+            "oracle_passed": False,
+        },
+        {
+            "timestamp": (now - timedelta(hours=2)).isoformat(),
+            "status": "failed",
+            "candidate": {"target": "memory-service"},
+            "oracle_passed": False,
+        },
+        {
+            "timestamp": (now - timedelta(hours=1)).isoformat(),
+            "status": "oracle_failed",
+            "candidate": {"target": "other-svc"},
+            "oracle_passed": False,
+        },
+        {
+            "timestamp": (now - timedelta(minutes=30)).isoformat(),
+            "status": "failed",
+            "candidate": {"target": "third-svc"},
+            "oracle_passed": False,
+        },
+    ]
+    history_path.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+
+    policy = self_configure.compute_adaptive_policy(
+        str(history_path),
+        base_max_daily_runs=99,  # Must be clamped down to <= 10, then circuit-breaker <= 2
+        small_model="cluster-local/LFM2.5-1.2B",
+        strong_model="strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL",
+        now=now,
+    )
+
+    assert policy["circuit_breaker_active"] is True
+    assert policy["effective_max_daily_runs"] == 2
+    assert policy["cooldown_targets"] == ["memory-service"]
+    assert policy["selected_model"] == "strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL"
+    assert policy["selection_reason"] == "escalated_due_to_recent_failures"
+
+
+def test_compute_adaptive_policy_healthy_uses_small_model(tmp_path):
+    history_path = tmp_path / "self_improve_history.jsonl"
+    history_path.write_text(
+        json.dumps(
+            {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "status": "completed",
+                "candidate": {"target": "nomad-job"},
+                "oracle_passed": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    policy = self_configure.compute_adaptive_policy(
+        str(history_path),
+        base_max_daily_runs=8,
+        small_model="cluster-local/LFM2.5-1.2B",
+        strong_model="strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL",
+    )
+
+    assert policy["circuit_breaker_active"] is False
+    assert policy["effective_max_daily_runs"] == 8
+    assert policy["cooldown_targets"] == []
+    assert policy["selected_model"] == "cluster-local/LFM2.5-1.2B"
+
+
+def test_run_self_configure_writes_atomic_files_with_permissions(tmp_path):
+    base_dir = tmp_path / "agent-factory"
+    pi_models = tmp_path / "home" / ".pi" / "agent" / "models.json"
+
+    def fake_get(url, headers=None, timeout=3):
+        if "8080/v1/models" in url:
+            return 200, {"data": [{"id": "Qwen4-35B-A3B-UD-Q4_K_XL", "status": {"value": "loaded"}}]}
+        if "8091/v1/models" in url:
+            return 200, {"models": ["LFM2.5-1.2B"]}
+        return None, None
+
+    def fake_ok(url, headers=None, timeout=3):
+        return "/health" in url
+
+    with (
+        patch.object(self_configure, "_http_get_json", side_effect=fake_get),
+        patch.object(self_configure, "_http_check_ok", side_effect=fake_ok),
+    ):
+        cfg = self_configure.run_self_configure(
+            worktree_base_dir=str(base_dir),
+            pi_models_path=str(pi_models),
+            endpoints_spec="strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1",
+            memory_service_url="http://127.0.0.1:8000",
+            forgejo_url="http://127.0.0.1:3002",
+        )
+
+    runtime_file = base_dir / "runtime_config.json"
+    assert runtime_file.exists()
+    assert pi_models.exists()
+    assert stat.S_IMODE(runtime_file.stat().st_mode) == 0o640
+    assert stat.S_IMODE(pi_models.stat().st_mode) == 0o600
+    assert cfg["pi_models_updated"] is True
+    assert cfg["capabilities"] == {
+        "memory_service_healthy": True,
+        "forgejo_healthy": False,
+    }
+    models_data = json.loads(pi_models.read_text(encoding="utf-8"))
+    assert "strix-halo" in models_data["providers"]
+    assert "cluster-local" in models_data["providers"]
+
+
+def test_run_self_configure_preserves_models_json_when_no_providers(tmp_path):
+    base_dir = tmp_path / "agent-factory"
+    pi_models = tmp_path / "models.json"
+    original_content = '{"providers": {"existing": {}}}\n'
+    pi_models.write_text(original_content, encoding="utf-8")
+
+    with (
+        patch.object(self_configure, "_http_get_json", return_value=(None, None)),
+        patch.object(self_configure, "_http_check_ok", return_value=False),
+    ):
+        cfg = self_configure.run_self_configure(
+            worktree_base_dir=str(base_dir),
+            pi_models_path=str(pi_models),
+        )
+
+    assert cfg["pi_models_updated"] is False
+    assert cfg["discovered_providers"] == []
+    assert pi_models.read_text(encoding="utf-8") == original_content
+
+
+def test_main_always_exits_zero_on_unexpected_exception():
+    with patch.object(self_configure, "run_self_configure", side_effect=RuntimeError("boom")):
+        rc = self_configure.main([])
+    assert rc == 0
+
+
+def test_safe_outputs_defers_promote_memory_when_service_unhealthy(tmp_path):
+    base_dir = tmp_path / "agent-factory"
+    intents_dir = base_dir / "intents"
+    intents_dir.mkdir(parents=True)
+    (base_dir / "runtime_config.json").write_text(
+        json.dumps({"capabilities": {"memory_service_healthy": False}}),
+        encoding="utf-8",
+    )
+    manifest = {
+        "schema_version": "1.0",
+        "session_id": "0123456789abcdef",
+        "repo_slug": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 12,
+        "stage": "research",
+        "limits": {"max_issues": 3, "max_prs": 1},
+        "intents": [
+            {
+                "action": "promote_memory",
+                "target": "memory_service",
+                "content": "Weekly reflection summary body",
+            }
+        ],
+    }
+    (intents_dir / "meta.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    res = safe_outputs_executor.sweep_intents_dir(
+        str(intents_dir),
+        apply=True,
+        memory_service_url="http://127.0.0.1:8000",
+    )
+
+    assert res["passed"] is True
+    assert res["processed"] == 1
+    assert res["rejected"] == 0
+    assert res["results"][0]["executed"] == [
+        {
+            "action": "promote_memory",
+            "target": "memory_service",
+            "status": "deferred_service_unhealthy",
+        }
+    ]

@@ -218,9 +218,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     records = load_trajectories(args.history_file, limit=args.limit)
     summary = summarize_trajectories(records)
 
+    runtime_cfg: Dict[str, Any] = {}
+    runtime_cfg_path = os.path.join(
+        os.path.dirname(os.path.abspath(args.output_dir.rstrip(os.sep))),
+        "runtime_config.json",
+    )
+    if os.path.exists(runtime_cfg_path):
+        try:
+            with open(runtime_cfg_path, "r", encoding="utf-8") as handle:
+                parsed_cfg = json.load(handle)
+                if isinstance(parsed_cfg, dict):
+                    runtime_cfg = parsed_cfg
+        except (OSError, json.JSONDecodeError, ValueError):
+            runtime_cfg = {}
+
     analysis_text = ""
     if not args.dry_run and records:
-        model = os.environ.get("AGENT_MODEL", "").strip() or None
+        env_model = os.environ.get("AGENT_MODEL", "").strip()
+        if env_model and env_model.lower() != "auto":
+            model: Optional[str] = env_model
+        else:
+            model = str(runtime_cfg.get("selected_model") or "").strip() or None
         api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
         analysis_text = run_readonly_pi_reflection(summary, REPO_ROOT, model=model, api_key=api_key) or ""
 
