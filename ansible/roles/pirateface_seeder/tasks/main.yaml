@@ -1,4 +1,3 @@
----
 # Pirateface swarm seeding — additive, opt-in distribution layer.
 #
 # Flow (mirrors the seed_models Consul mTLS pattern):
@@ -59,12 +58,87 @@
           environment:
             UV_TOOL_DIR: "{{ pirateface_tool_dir }}"
             UV_TOOL_BIN_DIR: "{{ pirateface_bin_dir }}"
+            # Provision the managed CPython into a world-readable system path
+            # so the (unprivileged) Nomad job user can execute the env python
+            # that carries libtorrent (it would otherwise symlink into root's
+            # private ~/.local/share/uv/python).
+            UV_PYTHON_INSTALL_DIR: "{{ pirateface_python_install_dir }}"
           when: pirateface_version not in (pirateface_pf_version.stdout | default(''))
           # Idempotency is guarded by the version check above; when this
           # runs it genuinely installs/updates the tool.
           changed_when: true
           become: yes
           register: pirateface_install
+
+        - name: Make pirateface tool env world-readable for the job user
+          ansible.builtin.command: "chmod -R a+rX {{ pirateface_tool_dir }}"
+          become: yes
+          changed_when: true
+
+        - name: Check uv-managed python directory
+          ansible.builtin.stat:
+            path: "{{ pirateface_python_install_dir }}"
+          register: pirateface_python_dir_stat
+          become: yes
+
+        - name: Make uv-managed python world-readable
+          ansible.builtin.command: "chmod -R a+rX {{ pirateface_python_install_dir }}"
+          become: yes
+          changed_when: true
+          when: pirateface_python_dir_stat.stat.exists
+
+        # The pf shim's shebang is the canonical pointer to the env python
+        # that bundles libtorrent; resolve it rather than guessing the layout.
+        - name: Read pirateface env python from pf shim shebang
+          ansible.builtin.slurp:
+            src: "{{ pirateface_bin_dir }}/pf"
+          register: pirateface_pf_shim
+          become: yes
+
+        - name: Resolve pirateface env python fact
+          ansible.builtin.set_fact:
+            pirateface_env_python: "{{ (pirateface_pf_shim.content | b64decode).splitlines()[0] | regex_replace('^#!', '') | trim }}"
+
+        - name: Verify env python imports libtorrent
+          ansible.builtin.command:
+            cmd: "{{ pirateface_env_python }} -c 'import libtorrent'"
+          register: pirateface_libtorrent_check
+          failed_when: false
+          changed_when: false
+          become: yes
+
+        - name: Warn if env python lacks libtorrent
+          ansible.builtin.debug:
+            msg: >-
+              The pirateface env python ({{ pirateface_env_python }}) cannot
+              import libtorrent; the seed job will fail until the tool env is
+              reinstalled. Re-run with --force or check the uv install step.
+          when: pirateface_libtorrent_check.rc != 0
+
+        - name: Ensure pirateface key directory exists
+          ansible.builtin.file:
+            path: "{{ pirateface_key_file | dirname }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          become: yes
+
+        - name: Check pirateface account key file
+          ansible.builtin.stat:
+            path: "{{ pirateface_key_file }}"
+          register: pirateface_key_stat
+          become: yes
+
+        - name: Warn if pirateface account key is absent
+          ansible.builtin.debug:
+            msg: >-
+              No pirateface account key at {{ pirateface_key_file }}; the
+              seeder will contribute via DHT/default trackers but remain
+              unattributed. Provision the key out-of-band (e.g. SOPS-decrypted,
+              mode 0600) for attributed seeding. The key is referenced by path
+              only and is never templated into the job spec or git.
+          when: not pirateface_key_stat.stat.exists
 
         - name: Ensure pirateface state directory
           ansible.builtin.file:
@@ -135,7 +209,7 @@
     - name: Build Consul mapping from seed results
       ansible.builtin.command:
         cmd: >-
-          /usr/bin/python3 /usr/local/bin/pirateface-seed.py
+          {{ pirateface_env_python | default('python3') }} /usr/local/bin/pirateface-seed.py
           --emit-consul {{ nomad_models_dir }}/pirateface/seed_results.jsonl
           --consul-prefix {{ pirateface_consul_prefix }}
       register: pirateface_consul_mapping
