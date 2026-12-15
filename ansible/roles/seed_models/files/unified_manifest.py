@@ -5,7 +5,7 @@ Every model / distribution unit is described by ONE Consul KV record that
 carries every channel needed to fetch it, so the internal IPFS network and the
 external BitTorrent swarm can serve the same bytes interchangeably:
 
-    models/unified/<sanitized-id>  ->  JSON {
+    models/unified/<repo_slug>/<filename>  ->  JSON {
         "name",            # human/model name (filename or repo slug)
         "repo",            # Hugging Face repo id ("" when not HF-backed)
         "category",        # llm | vllm | stt | tts | vision | embedding | ...
@@ -36,6 +36,12 @@ Design constraints (see AGENTS.md):
   * Writes are additive merges: seed_models contributes ``ipfs_cid``, the
     torrent step contributes ``bt_infohash``/``magnet``/``web_seeds``, and the
     fields converge into a single record without clobbering each other.
+  * Keys are ``<repo_slug>/<filename>`` so two repos sharing a filename
+    (``config.json``, ``mmproj-*.gguf``, sharded ``.safetensors``) never
+    clobber one another's record.
+  * The CA path and Consul endpoint are fixed constants (never env overrides
+    or the system trust store); the writer token is scoped to
+    ``models/unified/*`` (+ ``models/ipfs/*`` for legacy reads).
 """
 
 import argparse
@@ -53,9 +59,13 @@ import urllib.request
 # ---------------------------------------------------------------------------
 
 CONSUL_PREFIX = "models/unified"
-DEFAULT_CONSUL_ADDR = os.environ.get("CONSUL_ADDR", "https://127.0.0.1:8501")
-DEFAULT_CA_PATH = os.environ.get("CONSUL_CA_PATH", "/etc/consul.d/ca.pem")
-DEFAULT_TOKEN_PATH = os.environ.get("CONSUL_TOKEN_PATH", "/etc/consul.d/management_token")
+# Pinned constants, not env-overridable: the writer must trust the internal CA
+# bundle explicitly (BEST_PRACTICES.md §4) and talk only to the local agent on
+# loopback. An attacker-controllable CONSUL_CA_PATH / CONSUL_ADDR must never be
+# able to redirect certificate verification or the endpoint.
+DEFAULT_CONSUL_ADDR = "https://127.0.0.1:8501"
+DEFAULT_CA_PATH = "/etc/consul.d/ca.pem"
+DEFAULT_TOKEN_PATH = "/etc/consul.d/management_token"
 
 # Record fields, in canonical order. Anything outside this set is ignored on
 # merge so stray keys cannot creep into the source of truth.
@@ -200,59 +210,70 @@ def consul_put(key, value, **kwargs):
 # Manifest read / write / resolve
 # ---------------------------------------------------------------------------
 
-def manifest_key(ident, prefix=CONSUL_PREFIX):
-    return "%s/%s" % (prefix.rstrip("/"), sanitize(ident))
+def manifest_key(repo, filename=None, prefix=CONSUL_PREFIX):
+    """Build the Consul key for a model record.
+
+    File-level records are keyed ``<repo_slug>/<filename>`` so two repos that
+    share a filename (``config.json``, ``mmproj-*.gguf``, sharded
+    ``.safetensors``) never collide in ``models/unified/*``. Omit ``filename``
+    for a repo-level record.
+    """
+    parts = [prefix.rstrip("/"), sanitize(repo)]
+    if filename:
+        parts.append(sanitize(filename))
+    return "/".join(parts)
 
 
-def read_manifest(ident, prefix=CONSUL_PREFIX, **kwargs):
-    """Read + parse the unified record for a model identifier.
+def read_manifest(repo, filename=None, prefix=CONSUL_PREFIX, **kwargs):
+    """Read + parse the unified record for a model.
 
     Returns the record dict, or None when absent/unparseable.
     """
-    raw = consul_get(manifest_key(ident, prefix), **kwargs)
+    raw = consul_get(manifest_key(repo, filename, prefix), **kwargs)
     if raw is None:
         return None
     try:
         record = json.loads(raw)
     except json.JSONDecodeError as exc:
-        print("Manifest %s is not valid JSON: %s" % (ident, exc), file=sys.stderr)
+        print("Manifest %s is not valid JSON: %s" % (repo, exc), file=sys.stderr)
         return None
     return record if isinstance(record, dict) else None
 
 
-def write_manifest(ident, updates, prefix=CONSUL_PREFIX, **kwargs):
-    """Merge ``updates`` into the existing record for ``ident`` and write it.
+def write_manifest(repo, filename=None, updates=None, prefix=CONSUL_PREFIX, **kwargs):
+    """Merge ``updates`` into the existing record for a model and write it.
 
     Only non-None update values are applied, so independent producers
     (IPFS pin step vs torrent step) can each contribute their fields without
     clobbering one another. Returns the merged record.
     """
-    record = read_manifest(ident, prefix, **kwargs) or {}
+    updates = updates or {}
+    record = read_manifest(repo, filename, prefix, **kwargs) or {}
     for field, value in updates.items():
         if field in RECORD_FIELDS and value is not None:
             record[field] = value
     # Preserve identity fields even when merging into an empty record.
     record.setdefault("name", "")
-    record.setdefault("repo", "")
+    record.setdefault("repo", repo or "")
     record.setdefault("category", "")
     record["updated"] = int(time.time())
     # Normalise to the canonical field set + order.
     ordered = {field: record.get(field, "" if field not in ("web_seeds", "files") else [])
                for field in RECORD_FIELDS}
     ordered["updated"] = record["updated"]
-    consul_put(manifest_key(ident, prefix),
+    consul_put(manifest_key(repo, filename, prefix),
                json.dumps(ordered, sort_keys=True), **kwargs)
     return ordered
 
 
-def resolve(ident, prefix=CONSUL_PREFIX, **kwargs):
+def resolve(repo, filename=None, prefix=CONSUL_PREFIX, **kwargs):
     """Resolve the fetch channels for a model from the unified manifest.
 
     Returns ``{ipfs_cid, bt_infohash, bt_v2_infohash, magnet, web_seeds}`` or
     None when no record exists. This is the shape both unified_download.py and
     unified_fs_agent.py consume.
     """
-    record = read_manifest(ident, prefix, **kwargs)
+    record = read_manifest(repo, filename, prefix, **kwargs)
     if not record:
         return None
     return {
@@ -286,13 +307,13 @@ def _cli_put(args):
     if not isinstance(updates, dict):
         print("--updates must be a JSON object", file=sys.stderr)
         return 2
-    record = write_manifest(args.ident, updates, prefix=args.prefix)
+    record = write_manifest(args.repo, args.filename, updates, prefix=args.prefix)
     json.dump(record, sys.stdout, sort_keys=True)
     return 0
 
 
 def _cli_get(args):
-    record = read_manifest(args.ident, prefix=args.prefix)
+    record = read_manifest(args.repo, args.filename, prefix=args.prefix)
     if record is None:
         return 1
     json.dump(record, sys.stdout, sort_keys=True)
@@ -300,7 +321,7 @@ def _cli_get(args):
 
 
 def _cli_resolve(args):
-    resolved = resolve(args.ident, prefix=args.prefix)
+    resolved = resolve(args.repo, args.filename, prefix=args.prefix)
     if resolved is None:
         return 1
     json.dump(resolved, sys.stdout, sort_keys=True)
@@ -331,16 +352,20 @@ def main(argv=None):
     p_build.set_defaults(func=_cli_build)
 
     p_put = sub.add_parser("put", help="merge updates into a record and write it")
-    p_put.add_argument("ident", help="model identifier (repo id or filename)")
+    p_put.add_argument("repo", help="HF repo id (the record's namespace)")
+    p_put.add_argument("filename", nargs="?", default=None,
+                       help="filename for a file-level record (omit for repo-level)")
     p_put.add_argument("--updates", help="JSON object of field updates")
     p_put.set_defaults(func=_cli_put)
 
     p_get = sub.add_parser("get", help="read a record")
-    p_get.add_argument("ident")
+    p_get.add_argument("repo")
+    p_get.add_argument("filename", nargs="?", default=None)
     p_get.set_defaults(func=_cli_get)
 
     p_resolve = sub.add_parser("resolve", help="resolve fetch channels for a model")
-    p_resolve.add_argument("ident")
+    p_resolve.add_argument("repo")
+    p_resolve.add_argument("filename", nargs="?", default=None)
     p_resolve.set_defaults(func=_cli_resolve)
 
     args = parser.parse_args(argv)

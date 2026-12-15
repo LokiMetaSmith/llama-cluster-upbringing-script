@@ -159,10 +159,10 @@ def test_read_manifest_bad_json_returns_none(um, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_write_manifest_merges_without_clobbering(um, fake_consul):
-    um.write_manifest("repo/x", {"ipfs_cid": "bafy123"})
-    um.write_manifest("repo/x", {"bt_infohash": "abc",
+    um.write_manifest("repo", "x", {"ipfs_cid": "bafy123"})
+    um.write_manifest("repo", "x", {"bt_infohash": "abc",
                                  "magnet": "magnet:?xt=urn:btih:abc"})
-    record = um.read_manifest("repo/x")
+    record = um.read_manifest("repo", "x")
     assert record["ipfs_cid"] == "bafy123"      # IPFS field survived
     assert record["bt_infohash"] == "abc"       # torrent field added
     assert record["magnet"] == "magnet:?xt=urn:btih:abc"
@@ -170,15 +170,15 @@ def test_write_manifest_merges_without_clobbering(um, fake_consul):
 
 
 def test_write_manifest_ignores_stray_fields(um, fake_consul):
-    um.write_manifest("x", {"ipfs_cid": "bafy", "evil_field": "nope"})
-    record = um.read_manifest("x")
+    um.write_manifest("repo", "x", {"ipfs_cid": "bafy", "evil_field": "nope"})
+    record = um.read_manifest("repo", "x")
     assert "evil_field" not in record
     assert record["ipfs_cid"] == "bafy"
 
 
 def test_write_manifest_normalises_to_canonical_fields(um, fake_consul):
-    um.write_manifest("x", {"name": "n", "ipfs_cid": "c"})
-    record = um.read_manifest("x")
+    um.write_manifest("repo", "x", {"name": "n", "ipfs_cid": "c"})
+    record = um.read_manifest("repo", "x")
     for field in um.RECORD_FIELDS:
         assert field in record, "missing canonical field: %s" % field
 
@@ -188,10 +188,10 @@ def test_write_manifest_normalises_to_canonical_fields(um, fake_consul):
 # ---------------------------------------------------------------------------
 
 def test_resolve_shape(um, fake_consul):
-    um.write_manifest("repo/x", {"ipfs_cid": "bafy", "bt_infohash": "abc",
+    um.write_manifest("repo", "x", {"ipfs_cid": "bafy", "bt_infohash": "abc",
                                  "magnet": "magnet:?xt=urn:btih:abc",
                                  "web_seeds": ["http://gw/"]})
-    resolved = um.resolve("repo/x")
+    resolved = um.resolve("repo", "x")
     assert resolved["ipfs_cid"] == "bafy"
     assert resolved["bt_infohash"] == "abc"
     assert resolved["magnet"] == "magnet:?xt=urn:btih:abc"
@@ -201,6 +201,31 @@ def test_resolve_shape(um, fake_consul):
 
 def test_resolve_missing_returns_none(um, fake_consul):
     assert um.resolve("does-not-exist") is None
+
+
+def test_manifest_key_disambiguates_repos(um):
+    # BEST_PRACTICES collision guard: the same filename in two repos must not
+    # share a key, or an additive merge would clobber the other repo's record.
+    k_llama = um.manifest_key("owner/llama", "config.json")
+    k_mistral = um.manifest_key("owner/mistral", "config.json")
+    assert k_llama != k_mistral
+    assert k_llama == "models/unified/owner_llama/config.json"
+    assert k_mistral == "models/unified/owner_mistral/config.json"
+
+
+def test_same_filename_different_repos_no_clobber(um, fake_consul):
+    um.write_manifest("owner/llama", "config.json", {"ipfs_cid": "cid-llama"})
+    um.write_manifest("owner/mistral", "config.json", {"ipfs_cid": "cid-mistral"})
+    assert um.read_manifest("owner/llama", "config.json")["ipfs_cid"] == "cid-llama"
+    assert um.read_manifest("owner/mistral", "config.json")["ipfs_cid"] == "cid-mistral"
+
+
+def test_trust_constants_are_fixed(um):
+    # BEST_PRACTICES §4: the CA + endpoint are explicit constants, never env
+    # overrides or the system trust store. Guard against re-introducing reads.
+    assert um.DEFAULT_CA_PATH == "/etc/consul.d/ca.pem"
+    assert um.DEFAULT_CONSUL_ADDR == "https://127.0.0.1:8501"
+    assert um.DEFAULT_TOKEN_PATH == "/etc/consul.d/management_token"
 
 
 # ---------------------------------------------------------------------------
@@ -224,11 +249,11 @@ def test_cli_build_with_files(um, capsys):
 
 
 def test_cli_put_then_resolve(um, fake_consul, capsys):
-    rc = um.main(["put", "repo/x", "--updates",
+    rc = um.main(["put", "repo", "x", "--updates",
                   json.dumps({"ipfs_cid": "bafy", "bt_infohash": "abc"})])
     assert rc == 0
     capsys.readouterr()
-    rc = um.main(["resolve", "repo/x"])
+    rc = um.main(["resolve", "repo", "x"])
     assert rc == 0
     resolved = json.loads(capsys.readouterr().out)
     assert resolved["ipfs_cid"] == "bafy"

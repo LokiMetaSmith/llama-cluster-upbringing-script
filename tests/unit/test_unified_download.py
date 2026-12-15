@@ -234,13 +234,13 @@ def test_main_tries_manifest_ipfs_then_torrent(ud, tmp_path):
               "magnet": "magnet:?xt=urn:btih:abc", "web_seeds": []}
     argv = ["prog", "--uri", "https://hf.co/x/model.gguf",
             "--dest-dir", str(tmp_path / "dest"),
-            "--filename", "model.gguf", "--manifest-key", "repo/x"]
+            "--filename", "model.gguf", "--manifest-repo", "repo"]
     with patch.object(ud, "resolve_from_manifest", return_value=record) as mock_resolve, \
             patch.object(ud, "download_ipfs", return_value=False) as mock_ipfs, \
             patch.object(ud, "download_torrent", return_value=True) as mock_torrent, \
             patch.object(sys, "argv", argv):
         ud.main()
-    mock_resolve.assert_called_once_with("repo/x")
+    mock_resolve.assert_called_once_with("repo", "model.gguf")
     mock_ipfs.assert_called_once()      # IPFS tried first (internal cluster)
     mock_torrent.assert_called_once()   # then BitTorrent carried it
 
@@ -250,7 +250,7 @@ def test_manifest_ipfs_success_skips_torrent(ud, tmp_path):
               "magnet": "magnet:?xt=urn:btih:abc", "web_seeds": []}
     argv = ["prog", "--uri", "https://hf.co/x/model.gguf",
             "--dest-dir", str(tmp_path / "dest"),
-            "--filename", "model.gguf", "--manifest-key", "repo/x"]
+            "--filename", "model.gguf", "--manifest-repo", "repo"]
     with patch.object(ud, "resolve_from_manifest", return_value=record), \
             patch.object(ud, "download_ipfs", return_value=True) as mock_ipfs, \
             patch.object(ud, "download_torrent", return_value=False) as mock_torrent, \
@@ -264,15 +264,15 @@ def test_resolve_from_manifest_graceful_none(ud, monkeypatch):
     import types
     fake = types.ModuleType("unified_manifest")
 
-    def boom(key):
+    def boom(repo, filename=None):
         raise RuntimeError("consul unreachable")
 
     fake.resolve = boom
     monkeypatch.setitem(sys.modules, "unified_manifest", fake)
-    assert ud.resolve_from_manifest("repo/x") is None
+    assert ud.resolve_from_manifest("repo", "x") is None
 
 
-def test_no_manifest_key_skips_manifest_block(ud, tmp_path):
+def test_no_manifest_repo_skips_manifest_block(ud, tmp_path):
     argv = ["prog", "--uri", "https://hf.co/x/model.gguf",
             "--dest-dir", str(tmp_path / "dest"),
             "--filename", "model.gguf"]
