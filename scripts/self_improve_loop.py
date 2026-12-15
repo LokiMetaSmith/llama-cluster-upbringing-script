@@ -154,24 +154,37 @@ def fetch_nomad_task_logs(
         )
         if status_res.returncode != 0:
             return ""
-        alloc_id = ""
+        candidates: List[tuple[int, str]] = []
+        seen_allocs = set()
         for raw in status_res.stdout.splitlines():
             parts = raw.strip().split()
             if parts and len(parts[0]) == 8 and all(c in "0123456789abcdefABCDEF" for c in parts[0]):
-                alloc_id = parts[0]
-                break
-        if not alloc_id:
+                aid = parts[0]
+                if aid in seen_allocs:
+                    continue
+                seen_allocs.add(aid)
+                row_lower = raw.lower()
+                prio = 0 if ("failed" in row_lower or "pending" in row_lower) else 1
+                candidates.append((prio, aid))
+        if not candidates:
             return ""
+        candidates.sort(key=lambda item: item[0])
 
         base_cmd = [nomad_bin, "alloc", "logs"]
         clean_task = (task_name or "").strip()
-        for flag in (["-stderr"], []):
-            cmd = list(base_cmd) + flag + [alloc_id]
-            if clean_task and all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in clean_task):
-                cmd.append(clean_task)
-            log_res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-            output = (log_res.stdout or log_res.stderr or "").strip()
-            if output:
+        valid_task = bool(
+            clean_task
+            and all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in clean_task)
+        )
+        for _, alloc_id in candidates[:6]:
+            for flag in (["-stderr"], []):
+                cmd = list(base_cmd) + flag + [alloc_id]
+                if valid_task:
+                    cmd.append(clean_task)
+                log_res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+                output = (log_res.stdout or log_res.stderr or "").strip()
+                if not output or "unknown task name" in output.lower():
+                    continue
                 return output[-max_chars:]
     except (subprocess.SubprocessError, OSError):
         return ""
@@ -504,7 +517,16 @@ def run_pi_in_worktree(
         cmd.extend(["--api-key", api_key])
     cmd.extend(["--", prompt])
 
-    res = subprocess.run(cmd, cwd=worktree_path, timeout=timeout, check=False)
+    env = os.environ.copy()
+    if os.getuid() != 0 and (not env.get("HOME") or env.get("HOME") == "/root"):
+        try:
+            import pwd
+
+            env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+        except (KeyError, ImportError):
+            pass
+
+    res = subprocess.run(cmd, cwd=worktree_path, env=env, timeout=timeout, check=False)
     return res.returncode
 
 

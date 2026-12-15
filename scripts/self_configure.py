@@ -202,8 +202,13 @@ def discover_service_capabilities(
         headers: Dict[str, str] = {}
         if forgejo_token:
             headers["Authorization"] = f"token {forgejo_token}"
+        clean_forgejo = forgejo_url.strip().rstrip("/")
         forgejo_healthy = _http_check_ok(
-            f"{forgejo_url.strip().rstrip('/')}/api/v1/version",
+            f"{clean_forgejo}/api/v1/version",
+            headers=headers,
+            timeout=timeout,
+        ) or _http_check_ok(
+            f"{clean_forgejo}/",
             headers=headers,
             timeout=timeout,
         )

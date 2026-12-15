@@ -104,6 +104,33 @@ def test_extract_consul_failure_reports_critical_output():
     assert extract_consul_failure([checks[0]]) is None
 
 
+def test_extract_consul_failure_ignores_zombie_stopped_instance_when_live_passes():
+    checks = [
+        {
+            "ServiceID": "_nomad-task-old-alloc-homebox",
+            "ServiceName": "homebox",
+            "CheckID": "_nomad-check-old",
+            "Status": "critical",
+            "Output": "connection refused",
+        },
+        {
+            "ServiceID": "_nomad-task-new-alloc-homebox",
+            "ServiceName": "homebox",
+            "CheckID": "serfHealth",
+            "Status": "passing",
+            "Output": "Agent alive",
+        },
+        {
+            "ServiceID": "_nomad-task-new-alloc-homebox",
+            "ServiceName": "homebox",
+            "CheckID": "_nomad-check-new",
+            "Status": "passing",
+            "Output": "HTTP GET 200 OK",
+        },
+    ]
+    assert extract_consul_failure(checks) is None
+
+
 def test_build_self_improve_status_reads_files_and_nomad(tmp_path):
     base_dir = tmp_path / "agent-factory"
     intents_dir = base_dir / "intents"
@@ -450,3 +477,10 @@ def test_monitoring_pages_and_nomad_template_wiring():
     browser_sh = open(os.path.join(REPO_ROOT, "pipecatapp", "start_browser.sh"), encoding="utf-8").read()
     assert "9223" in browser_sh
     assert "9222" in browser_sh
+
+    for loop_tpl_name in ("self-improve-loop.nomad.j2", "meta-reflect.nomad.j2"):
+        loop_tpl = open(os.path.join(REPO_ROOT, "ansible", "jobs", loop_tpl_name), encoding="utf-8").read()
+        assert 'HOME                         = "/home/' in loop_tpl or 'HOME               = "/home/' in loop_tpl
+
+    mem_df = open(os.path.join(REPO_ROOT, "docker", "memory_service", "Dockerfile"), encoding="utf-8").read()
+    assert "httpx" in mem_df

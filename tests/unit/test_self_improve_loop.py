@@ -353,3 +353,25 @@ def test_fetch_topology_failures_handles_http_200_and_error():
             {"id": "forgejo-http", "status": "unhealthy"}
         ]
     assert self_improve_loop.fetch_topology_failures("") == []
+
+
+def test_fetch_nomad_task_logs_skips_unknown_task_alloc():
+    from unittest.mock import MagicMock, patch
+
+    status_out = (
+        "27b622aa  c812  tool-server-rea   0  run  running\n"
+        "672be175  c812  tool-server-core  0  run  pending\n"
+    )
+    responses = [
+        MagicMock(returncode=0, stdout=status_out, stderr=""),
+        MagicMock(returncode=1, stdout="", stderr='Unexpected response code: 400 (unknown task name "tool-server-core-task")'),
+        MagicMock(returncode=1, stdout="", stderr='Unexpected response code: 400 (unknown task name "tool-server-core-task")'),
+        MagicMock(returncode=0, stdout="", stderr="ModuleNotFoundError: No module named 'aiohttp'"),
+    ]
+    with (
+        patch.object(self_improve_loop.shutil, "which", return_value="/usr/local/bin/nomad"),
+        patch.object(self_improve_loop.os.path, "exists", return_value=True),
+        patch.object(self_improve_loop.subprocess, "run", side_effect=responses),
+    ):
+        logs = self_improve_loop.fetch_nomad_task_logs("tool-server", task_name="tool-server-core-task")
+    assert "No module named 'aiohttp'" in logs

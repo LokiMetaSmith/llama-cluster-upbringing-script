@@ -41,6 +41,7 @@ job "self-improve-loop" {
       }
 
       env {
+        HOME                         = "/home/{{ target_user | default('pipecatapp') }}"
         WORKTREE_BASE_DIR            = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}"
         AGENT_FACTORY_MAX_DAILY_RUNS = "{{ agent_factory_max_daily_runs | default(10) }}"
         SELF_CONFIGURE_ENDPOINTS     = "{{ self_improve_llm_endpoints | default('strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1') }}"
@@ -74,6 +75,7 @@ job "self-improve-loop" {
       }
 
       env {
+        HOME                         = "/home/{{ target_user | default('pipecatapp') }}"
         NOMAD_ADDR                   = "https://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
         NOMAD_CACERT                 = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
         NOMAD_CLIENT_CERT            = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem"
@@ -116,6 +118,7 @@ job "self-improve-loop" {
       }
 
       env {
+        HOME               = "/home/{{ target_user | default('pipecatapp') }}"
         FORGEJO_URL        = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
         MEMORY_SERVICE_URL = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
       }

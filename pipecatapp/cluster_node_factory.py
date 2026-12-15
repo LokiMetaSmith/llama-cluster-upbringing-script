@@ -236,9 +236,35 @@ def extract_nomad_failure(alloc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def extract_consul_failure(checks: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Extract failure details from Consul health checks for a service."""
+    """Extract failure details from Consul health checks for a service.
+
+    Consul often retains orphaned critical ``_nomad-task-*`` check entries for
+    stopped historical allocations alongside a healthy live allocation. When at
+    least one ``ServiceID`` instance has an active passing non-serf check and no
+    unhealthy checks on that instance, report healthy (``None``).
+    """
     if not checks:
         return None
+
+    by_instance: Dict[str, List[Dict[str, Any]]] = {}
+    for chk in checks:
+        if not isinstance(chk, dict):
+            continue
+        sid = str(chk.get("ServiceID") or chk.get("ServiceName") or "_default")
+        by_instance.setdefault(sid, []).append(chk)
+
+    for inst_checks in by_instance.values():
+        has_service_passing = any(
+            str(c.get("Status") or "").lower() == "passing"
+            and str(c.get("CheckID") or "") != "serfHealth"
+            for c in inst_checks
+        )
+        has_inst_unhealthy = any(
+            str(c.get("Status") or "").lower() in ("critical", "warning")
+            for c in inst_checks
+        )
+        if has_service_passing and not has_inst_unhealthy:
+            return None
 
     worst_rank = 0
     worst_check: Optional[Dict[str, Any]] = None
@@ -543,7 +569,10 @@ class ClusterNodeFactory:
             allocs_by_job.setdefault(jid, []).append(alloc)
         for jid in allocs_by_job:
             allocs_by_job[jid].sort(
-                key=lambda a: _parse_int(a.get("ModifyTime")) or _parse_int(a.get("CreateTime")) or 0,
+                key=lambda a: (
+                    1 if str(a.get("DesiredStatus") or "run").lower() == "run" else 0,
+                    _parse_int(a.get("ModifyTime")) or _parse_int(a.get("CreateTime")) or 0,
+                ),
                 reverse=True,
             )
 
