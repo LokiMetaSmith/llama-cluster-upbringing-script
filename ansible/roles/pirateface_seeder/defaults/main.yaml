@@ -1,4 +1,3 @@
----
 # Pirateface swarm-seeding integration.
 #
 # Additive, opt-in distribution layer that sits alongside the existing
@@ -6,9 +5,25 @@
 # pirateface_enabled is false (the default) this role is a complete no-op
 # and the IPFS/HF path is untouched.
 #
+# Architecture (libtorrent-based, no aria2c):
+#   The seeder runs inside the isolated pirateface uv-tool Python (which
+#   bundles libtorrent + the canonical PACKING_SPEC packer). It stages
+#   *complete* listings from the local model store and seeds them to the
+#   Pirate Face swarm as hybrid v1+v2 torrents. Listings seeded from the API
+#   are already PF-standard (pirateface builds them); torrents we package
+#   ourselves are built with pirateface.seed.hybrid so the info dict is
+#   byte-identical to the spec. IPFS remains the internal-network layer; the
+#   torrent layer is the external-swarm complement (docs design option (a):
+#   one canonical staging step feeds both).
+#
 # Safety invariants (see docs/pirateface_seeding.md):
 #   - The seeding Nomad job carries NO credentials: no Consul token, no
-#     Nomad management token, no SSH keys, no sudo.
+#     Nomad management token, no SSH keys, no sudo. The optional pirateface
+#     account key lives in a host key file (pirateface_key_file) referenced
+#     by path only — never templated into the job spec or git.
+#   - The seeder NEVER submits new listings (`pf submit` is a public act
+#     requiring human confirmation); it only seeds listings that already
+#     exist on Pirate Face.
 #   - Only model directories under nomad_models_dir are ever seeded; the
 #     repository working tree is never a seed source.
 #   - All Nomad CLI invocations use the cli.cert.pem / cli.key.pem pair via
@@ -27,38 +42,70 @@ pirateface_version: "0.3.0"
 # pirateface requires >=3.12,<3.14; the repo venv (3.10) must NOT be used.
 pirateface_python_version: "3.12"
 
-# Where `uv tool install` places the tool venv and the `pf` shim.
+# Where `uv tool install` places the tool venv and the `pf` shim, and where
+# uv places the managed CPython it provisions. Both live under world-readable
+# system paths so the Nomad job's (unprivileged) user can execute the env
+# python that carries libtorrent.
 pirateface_tool_dir: "/opt/uv-tools"
+pirateface_python_install_dir: "/opt/uv-python"
 pirateface_bin_dir: "/usr/local/bin"
 
 # uv binary name/path used to install the pinned CLI. Override if uv lives
 # at a non-standard location for the target user.
 pirateface_uv_path: "uv"
 
-# Disk budget pledged to the swarm for smart-seed rotation.
-pirateface_seed_budget: "10GiB"
+# Local model store the seeder stages from (hardlinks files, no extra disk
+# when staging shares this filesystem). Mirrors nomad_models_dir.
+pirateface_models_dir: "{{ nomad_models_dir }}"
 
-# Per-model wall-clock cap for a single seed attempt (seconds). 0 = no cap.
-# Seeding is long-running by nature; the batch job is expected to run for
-# hours and can be stopped with `nomad job stop pirateface-seed`.
+# Staging area for seeded torrents. Keep this on the SAME filesystem as
+# pirateface_models_dir so model files hardlink instead of copy.
+pirateface_staging_dir: "{{ nomad_models_dir }}/pirateface/staging"
+
+# Pirate Face API base (read-only directory + tracker lookups).
+pirateface_api: "https://pirateface.co"
+
+# Optional pirateface account key, stored in a host file (mode 0600) and
+# referenced by PATH only — the key bytes are never in the job spec or git.
+# Provision out-of-band (e.g. SOPS-decrypted, or placed manually). When the
+# file is absent the seeder still contributes via DHT/default trackers but
+# is unattributed.
+pirateface_key_file: "/etc/pirateface/api_key"
+
+# Per-target wall-clock cap (seconds) to wait for a torrent to finish
+# rechecking and reach the seeding state. 0 = use the seeder's internal
+# safety cap (30 min). Seeding itself is long-running; the batch job holds
+# until stopped with `nomad job stop pirateface-seed`.
 pirateface_seed_timeout: 0
 
-# pf subcommand template applied per target; {repo} is substituted with the
-# listing id. Defaults to "seed {repo}" — the seeder only seeds existing
-# listings and never submits new ones via `pf submit` (a public act
-# requiring human confirmation).
-pirateface_seed_cmd: "seed {repo}"
+# Global cap (seconds) for the seeding loop before the job exits. 0 = run
+# until stopped (the normal long-running-seeder behaviour).
+pirateface_max_runtime: 0
+
+# Enable the BitTorrent DHT (kademlia). Strongly recommended: it lets the
+# seed stay discoverable even when trackers flap.
+pirateface_enable_dht: true
+
+# Fetch listing files that are not present locally from their Hugging Face
+# repo (small auxiliary files). Large models must exist under
+# pirateface_models_dir; they are never downloaded by the seeder.
+pirateface_fetch_missing: true
 
 # Models to seed, as a list of {repo, filename} dicts. `repo` is the
-# Pirate Face listing id (owner/repo) or a magnet/infohash; `filename` is
-# informational. Defaults to empty: with no targets the job renders and
-# exits 0 without touching the network.
+# Pirate Face listing id (owner/repo); `filename` is informational.
+# Defaults to empty: with no targets the job renders and exits 0 without
+# touching the network.
 #
 # Example:
 #   pirateface_seed_targets:
-#     - repo: "unsloth/Qwen3.5-9B-GGUF"
+#     - repo: "jc-builds/Qwen3.5-9B-Q4_K_M-GGUF"
 #       filename: "Qwen3.5-9B-Q4_K_M.gguf"
 pirateface_seed_targets: []
+
+# Nomad task resource bounds for the seeder (Level 2: must not OOM the node).
+# Hashing/rechecking large models is I/O-bound; libtorrent memory is modest.
+pirateface_seed_cpu: 1000
+pirateface_seed_memory_mb: 2048
 
 # Consul KV prefix under which seed results are published, mirroring the
 # existing models/ipfs/llm/<filename> CID registry pattern.

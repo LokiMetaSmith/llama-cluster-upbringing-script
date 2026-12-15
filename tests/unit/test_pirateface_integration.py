@@ -2,16 +2,29 @@
 
 Covers the safety invariants documented in docs/pirateface_seeding.md:
 opt-in defaults, credential-free Nomad job, TLS-invariant job submission,
-stdlib-only seeder driver behavior, and additive playbook wiring.
+the libtorrent-based seeder's static safety properties + stdlib helpers,
+and additive playbook wiring.
+
+The seeder no longer shells out to `pf seed` (which required a running
+torrent client). It talks to the Pirate Face API read-only and seeds
+directly via libtorrent, so these tests focus on the invariants that must
+hold regardless of the engine: no secrets in the job spec, GET-only API
+access, never submitting listings, stdlib-only top level (libtorrent loads
+lazily so the Ansible collect step runs under a plain system Python), and
+PF-standard infohash conformance (verified against canonical hybrid when a
+libtorrent-capable interpreter is present).
 """
 
 import ast
+import hashlib
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 
+import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader
 
@@ -19,7 +32,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(BASE_DIR, "..", ".."))
 ROLE_DIR = os.path.abspath(os.path.join(REPO_ROOT, "ansible", "roles", "pirateface_seeder"))
 TEMPLATE_DIR = os.path.join(ROLE_DIR, "templates")
-SEEDER_SCRIPT = os.path.join(ROLE_DIR, "files", "pirateface_seed.py")
+ROLE_FILES_DIR = os.path.join(ROLE_DIR, "files")
+SEEDER_SCRIPT = os.path.join(ROLE_FILES_DIR, "pirateface_seed.py")
 SEED_PLAYBOOK = os.path.join(REPO_ROOT, "playbooks", "services", "seed_models_to_ipfs.yaml")
 PIRATEFACE_PLAYBOOK = os.path.join(REPO_ROOT, "playbooks", "services", "pirateface_seeding.yaml")
 
@@ -28,10 +42,20 @@ JOB_CONTEXT = {
     "nomad_datacenters": ["dc1"],
     "nomad_namespace": "default",
     "nomad_models_dir": "/opt/unified_fs_backend/models",
-    "pirateface_bin_dir": "/usr/local/bin",
-    "pirateface_seed_cmd": "seed {repo}",
-    "pirateface_seed_budget": "10GiB",
+    "pirateface_models_dir": "/opt/unified_fs_backend/models",
+    "pirateface_staging_dir": "/opt/unified_fs_backend/models/pirateface/staging",
+    "pirateface_api": "https://pirateface.co",
     "pirateface_seed_timeout": 0,
+    "pirateface_max_runtime": 0,
+    "pirateface_enable_dht": True,
+    "pirateface_fetch_missing": True,
+    "pirateface_key_file": "/etc/pirateface/api_key",
+    "pirateface_seed_cpu": 1000,
+    "pirateface_seed_memory_mb": 2048,
+    # Required: the role resolves this from the pf shim shebang (the env
+    # python that bundles libtorrent).
+    "pirateface_env_python": "/opt/uv-tools/pirateface/bin/python",
+    "target_user": "pipecatapp",
 }
 
 FORBIDDEN_TLS_BYPASS = [
@@ -43,6 +67,22 @@ FORBIDDEN_TLS_BYPASS = [
 ]
 
 NOMAD_DAEMON_CERT_REGEX = re.compile(r"NOMAD_CLIENT_(CERT|KEY).*/(cert|key)\.pem")
+
+# Top-level (module-scope) imports of the seeder must all be stdlib so the
+# Ansible collect step (`--emit-consul`) runs under a plain system Python.
+# libtorrent / pirateface.seed.hybrid are imported lazily inside functions.
+ALLOWED_TOP_LEVEL_IMPORTS = {
+    "argparse", "hashlib", "json", "os", "re", "signal", "sys", "time",
+    "urllib", "warnings",
+}
+
+# Candidate interpreters that bundle libtorrent (the pirateface uv-tool env).
+# Used by the guarded infohash-conformance integration test; skipped when
+# none is present (e.g. a bare CI checkout without the tool env installed).
+PF_ENV_PYTHON_CANDIDATES = [
+    os.path.expanduser("~/.local/share/uv/tools/pirateface/bin/python"),
+    "/opt/uv-tools/pirateface/bin/python",
+]
 
 
 def _render(template_name, context):
@@ -68,16 +108,8 @@ def _iter_tasks(node):
         yield from _iter_tasks(node.get("block", []))
 
 
-def _make_pf_stub(tmp_path, body, name="pf-stub"):
-    stub = tmp_path / name
-    stub.write_text("#!/bin/sh\n" + body)
-    stub.chmod(0o755)
-    return str(stub)
-
-
-def _run_seeder(args, tmp_path, env_extra=None):
+def _run_seeder(args, env_extra=None):
     env = dict(os.environ)
-    env["PF_STUB_LOG"] = str(tmp_path / "stub_args.log")
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
@@ -87,6 +119,32 @@ def _run_seeder(args, tmp_path, env_extra=None):
         timeout=60,
         env=env,
     )
+
+
+def _load_seeder_module():
+    """Import the seeder as a module (top level is stdlib-only, so safe)."""
+    spec = importlib.util.spec_from_file_location("pirateface_seed_under_test", SEEDER_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _find_pf_env_python():
+    """Return a python that can import libtorrent, else None."""
+    for candidate in PF_ENV_PYTHON_CANDIDATES:
+        if os.path.exists(candidate):
+            probe = subprocess.run(
+                [candidate, "-c", "import libtorrent"],
+                capture_output=True, timeout=60,
+            )
+            if probe.returncode == 0:
+                return candidate
+    return None
+
+
+@pytest.fixture(scope="module")
+def seeder_mod():
+    return _load_seeder_module()
 
 
 # --- Nomad job template ---------------------------------------------------
@@ -101,33 +159,39 @@ def test_seed_job_renders_as_credential_free_batch_job():
     assert 'datacenters = ["dc1"]' in result
     assert 'driver = "raw_exec"' in result
 
+    # Runs as the unprivileged job user (ipfs role precedent), never root.
+    assert re.search(r'user\s*=\s*"pipecatapp"', result)
+
     # Pinned to the controller node where the models live.
     assert 'attribute = "${attr.unique.hostname}"' in result
     assert 'value     = "test-controller"' in result
 
-    # Seeder invocation points at the credential-free driver and the
-    # model-dir state files (never the repo tree).
-    assert "/usr/local/bin/pirateface-seed.py" in result
+    # Runs under the pirateface env python (bundles libtorrent), invoking the
+    # credential-free seeder against model-dir state files (never the repo).
+    assert 'command = "/opt/uv-tools/pirateface/bin/python"' in result
+    assert re.search(r'args\s*=\s*\["/usr/local/bin/pirateface-seed\.py"\]', result)
     assert "/opt/unified_fs_backend/models/pirateface/seed_manifest.json" in result
     assert "/opt/unified_fs_backend/models/pirateface/seed_results.jsonl" in result
     assert REPO_ROOT not in result
     assert "llama-cluster" not in result
 
     # Seeder configuration is passed via task env, not shell interpolation.
-    assert 'PF_BIN     = "/usr/local/bin/pf"' in result
-    assert 'PF_CMD     = "seed {repo}"' in result
-    assert 'PF_BUDGET  = "10GiB"' in result
-    assert 'PF_TIMEOUT = "0"' in result
+    assert re.search(r'PF_TIMEOUT\s*=\s*"0"', result)
+    assert re.search(r'PF_ENABLE_DHT\s*=\s*"1"', result)
+    assert re.search(r'PF_FETCH_MISSING\s*=\s*"1"', result)
+    assert re.search(r'PF_API\s*=\s*"https://pirateface\.co"', result)
 
     # Bounded resources (Level 2: must not OOM the node).
-    assert "cpu    = 500" in result
-    assert "memory = 512" in result
+    assert re.search(r'cpu\s*=\s*1000', result)
+    assert re.search(r'memory\s*=\s*2048', result)
 
 
 def test_seed_job_template_contains_no_secrets():
     result = _render("pirateface-seed.nomad.j2", JOB_CONTEXT)
 
-    # No env assignment that looks like a credential.
+    # The account key is referenced by PATH only (PF_KEY_FILE); no env
+    # assignment carries credential bytes.
+    assert "PF_KEY_FILE" in result
     assert re.search(r"(?i)(token|secret|password|api[_-]?key)\s*=", result) is None
     for needle in ("X-Consul-Token", "NOMAD_CLIENT_", "management_token", "id_rsa", "ssh-"):
         assert needle not in result
@@ -154,115 +218,130 @@ def test_seed_manifest_template_defaults_to_empty_targets():
 # --- Seeder driver: static safety properties ------------------------------
 
 
-def test_seeder_driver_is_stdlib_only():
+def test_seeder_top_level_imports_are_stdlib_only():
     with open(SEEDER_SCRIPT, "r", encoding="utf-8") as handle:
         tree = ast.parse(handle.read())
 
-    allowed = {"argparse", "json", "os", "re", "subprocess", "sys", "time"}
-    imported = set()
-    for node in ast.walk(tree):
+    top_level = set()
+    for node in tree.body:  # module scope only; nested imports are lazy
         if isinstance(node, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                imported.add(node.module.split(".")[0])
-    assert imported <= allowed, f"seeder must stay stdlib-only, found: {sorted(imported - allowed)}"
+            top_level.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top_level.add(node.module.split(".")[0])
+    extra = top_level - ALLOWED_TOP_LEVEL_IMPORTS
+    assert not extra, f"non-stdlib top-level imports found: {sorted(extra)}"
 
 
-def test_seeder_driver_never_submits_listings():
+def test_libtorrent_and_pirateface_are_imported_lazily():
     with open(SEEDER_SCRIPT, "r", encoding="utf-8") as handle:
         source = handle.read()
     tree = ast.parse(source)
 
-    # No string constant in the code is exactly "submit" (pf submit is the
-    # public act we must never invoke); the default command seeds instead.
+    # No module-scope import of libtorrent/pirateface (they must load lazily
+    # so the Ansible collect step runs under a plain system Python).
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        else:
+            continue
+        for name in names:
+            assert not name.startswith(("libtorrent", "pirateface")), \
+                "libtorrent/pirateface must be imported lazily inside functions"
+
+    # ...but they are imported somewhere (inside the seeding functions).
+    assert "import libtorrent" in source
+    assert "pirateface.seed" in source
+
+
+def test_seeder_never_submits_and_issues_only_gets():
+    with open(SEEDER_SCRIPT, "r", encoding="utf-8") as handle:
+        source = handle.read()
+    tree = ast.parse(source)
+
+    # No string constant is exactly "submit" (pf submit is the public act we
+    # must never invoke); the seeder only seeds existing listings.
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            assert node.value.strip() != "submit", "seeder must never invoke pf submit"
-    assert 'or "seed {repo}"' in source
+            assert node.value.strip() != "submit", "seeder must never submit listings"
+
+    # Every urllib Request is a GET: no request carries a body or method.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr == "Request":
+                for keyword in node.keywords:
+                    assert keyword.arg not in ("data", "method"), \
+                        "seeder must only issue GET requests (read-only API)"
 
 
-# --- Seeder driver: functional behavior -----------------------------------
+# --- Seeder driver: stdlib helpers ----------------------------------------
 
 
-def test_seeder_seeds_targets_and_records_results(tmp_path):
-    stub = _make_pf_stub(
-        tmp_path,
-        'echo "args: $@" >> "$PF_STUB_LOG"\n'
-        "echo 'listing seeded, infohash 0123456789abcdef0123456789abcdef01234567'\n",
+def test_sha256_of_matches_hashlib(seeder_mod, tmp_path):
+    target = tmp_path / "f.bin"
+    target.write_bytes(b"hello world")
+    assert seeder_mod.sha256_of(str(target)) == hashlib.sha256(b"hello world").hexdigest()
+
+
+def test_find_model_file_locates_by_basename(seeder_mod, tmp_path):
+    nested = tmp_path / "llm" / "sub"
+    nested.mkdir(parents=True)
+    (nested / "model.gguf").write_bytes(b"x")
+    assert seeder_mod.find_model_file(str(tmp_path), "model.gguf") == str(nested / "model.gguf")
+    assert seeder_mod.find_model_file(str(tmp_path), "absent.gguf") is None
+
+
+def test_find_model_file_bounds_search_depth(seeder_mod, tmp_path):
+    deep = tmp_path
+    for i in range(5):  # well beyond MAX_MODEL_SEARCH_DEPTH
+        deep = deep / f"d{i}"
+    deep.mkdir(parents=True)
+    (deep / "deep.gguf").write_bytes(b"x")
+    assert seeder_mod.find_model_file(str(tmp_path), "deep.gguf") is None
+
+
+def test_hardlink_shares_inode_on_same_filesystem(seeder_mod, tmp_path):
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"data")
+    dst = tmp_path / "dst.bin"
+    seeder_mod.hardlink(str(src), str(dst))
+    assert dst.read_bytes() == b"data"
+    assert os.stat(str(src)).st_ino == os.stat(str(dst)).st_ino
+
+
+def test_load_api_key_resolution_order(seeder_mod, tmp_path, monkeypatch):
+    monkeypatch.delenv("PIRATEFACE_KEY", raising=False)
+    # explicit argument wins
+    assert seeder_mod.load_api_key(explicit_key="pfct_explicit") == "pfct_explicit"
+    # environment next
+    monkeypatch.setenv("PIRATEFACE_KEY", "pfct_env")
+    assert seeder_mod.load_api_key() == "pfct_env"
+    # key file fallback
+    monkeypatch.delenv("PIRATEFACE_KEY")
+    key_file = tmp_path / "key"
+    key_file.write_text("pfct_file\n")
+    assert seeder_mod.load_api_key(key_file=str(key_file)) == "pfct_file"
+    # absent file -> empty (graceful unattributed seeding)
+    assert seeder_mod.load_api_key(key_file=str(tmp_path / "absent")) == ""
+
+
+def test_build_consul_mapping_sanitizes_and_skips_bad_lines(seeder_mod, tmp_path):
+    results = tmp_path / "r.jsonl"
+    results.write_text(
+        json.dumps({"repo": "owner/repo name!", "status": "seeding"}) + "\n"
+        + "not json at all\n"
+        + json.dumps({"filename": "orphan.gguf", "status": "error"}) + "\n"
     )
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"targets": [
-        {"repo": "owner/repo", "filename": "m.gguf"},
-        {"repo": "", "filename": ""},
-    ]}))
-    results = tmp_path / "results.jsonl"
-
-    proc = _run_seeder(
-        ["--manifest", str(manifest), "--results", str(results), "--pf-bin", stub],
-        tmp_path,
-    )
-    assert proc.returncode == 0
-
-    lines = [json.loads(line) for line in results.read_text().splitlines()]
-    assert len(lines) == 2
-    assert lines[0]["status"] == "seeded"
-    assert lines[0]["exit_code"] == 0
-    assert lines[0]["infohash"] == "0123456789abcdef0123456789abcdef01234567"
-    assert lines[1]["status"] == "missing"
-
-    # The cmd template must substitute the repo into the pf invocation.
-    assert "seed owner/repo" in (tmp_path / "stub_args.log").read_text()
+    mapping = seeder_mod.build_consul_mapping(str(results))
+    assert set(mapping.keys()) == {
+        "models/pirateface/owner_repo_name_",
+        "models/pirateface/unknown",
+    }
 
 
-def test_seeder_appends_budget_flag(tmp_path):
-    stub = _make_pf_stub(tmp_path, 'echo "args: $@" >> "$PF_STUB_LOG"\nexit 0\n')
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"targets": [{"repo": "owner/repo", "filename": "m.gguf"}]}))
-    results = tmp_path / "results.jsonl"
-
-    proc = _run_seeder(
-        ["--manifest", str(manifest), "--results", str(results),
-         "--pf-bin", stub, "--budget", "1GiB"],
-        tmp_path,
-    )
-    assert proc.returncode == 0
-    assert "seed owner/repo --budget 1GiB" in (tmp_path / "stub_args.log").read_text()
-
-
-def test_seeder_records_timeout_as_failure(tmp_path):
-    stub = _make_pf_stub(tmp_path, "sleep 5\n")
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"targets": [{"repo": "owner/repo", "filename": "m.gguf"}]}))
-    results = tmp_path / "results.jsonl"
-
-    proc = _run_seeder(
-        ["--manifest", str(manifest), "--results", str(results),
-         "--pf-bin", stub, "--timeout", "1"],
-        tmp_path,
-    )
-    assert proc.returncode == 0
-
-    entry = json.loads(results.read_text().splitlines()[0])
-    assert entry["status"] == "failed"
-    assert entry["detail"] == "timed out"
-
-
-def test_seeder_records_missing_binary_as_error(tmp_path):
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"targets": [{"repo": "owner/repo", "filename": "m.gguf"}]}))
-    results = tmp_path / "results.jsonl"
-
-    proc = _run_seeder(
-        ["--manifest", str(manifest), "--results", str(results),
-         "--pf-bin", "/nonexistent/pf-binary"],
-        tmp_path,
-    )
-    assert proc.returncode == 0
-
-    entry = json.loads(results.read_text().splitlines()[0])
-    assert entry["status"] == "error"
-    assert "not found" in entry["detail"]
+# --- Seeder driver: CLI behavior (stdlib-only paths) ----------------------
 
 
 def test_seeder_rejects_malformed_manifest(tmp_path):
@@ -270,11 +349,7 @@ def test_seeder_rejects_malformed_manifest(tmp_path):
     manifest.write_text('{"targets": "not-a-list"}')
     results = tmp_path / "results.jsonl"
 
-    proc = _run_seeder(
-        ["--manifest", str(manifest), "--results", str(results),
-         "--pf-bin", "/nonexistent/pf-binary"],
-        tmp_path,
-    )
+    proc = _run_seeder(["--manifest", str(manifest), "--results", str(results)])
     assert proc.returncode == 2
     assert "invalid manifest" in proc.stderr
 
@@ -284,11 +359,7 @@ def test_seeder_empty_manifest_is_noop(tmp_path):
     manifest.write_text('{"targets": []}')
     results = tmp_path / "results.jsonl"
 
-    proc = _run_seeder(
-        ["--manifest", str(manifest), "--results", str(results),
-         "--pf-bin", "/nonexistent/pf-binary"],
-        tmp_path,
-    )
+    proc = _run_seeder(["--manifest", str(manifest), "--results", str(results)])
     assert proc.returncode == 0
     assert not results.exists()
 
@@ -296,12 +367,12 @@ def test_seeder_empty_manifest_is_noop(tmp_path):
 def test_seeder_emit_consul_maps_and_sanitizes_results(tmp_path):
     results = tmp_path / "results.jsonl"
     results.write_text(
-        json.dumps({"repo": "owner/repo name!", "filename": "m.gguf", "status": "seeded"}) + "\n"
+        json.dumps({"repo": "owner/repo name!", "filename": "m.gguf", "status": "seeding"}) + "\n"
         + "{not json at all\n"
-        + json.dumps({"filename": "orphan.gguf", "status": "missing"}) + "\n"
+        + json.dumps({"filename": "orphan.gguf", "status": "error"}) + "\n"
     )
 
-    proc = _run_seeder(["--emit-consul", str(results)], tmp_path)
+    proc = _run_seeder(["--emit-consul", str(results)])
     assert proc.returncode == 0
 
     mapping = json.loads(proc.stdout)
@@ -310,13 +381,48 @@ def test_seeder_emit_consul_maps_and_sanitizes_results(tmp_path):
         "models/pirateface/unknown",
     }
     for value in mapping.values():
-        assert json.loads(value)["status"] in ("seeded", "missing")
+        assert json.loads(value)["status"] in ("seeding", "error")
 
 
 def test_seeder_emit_consul_missing_file_is_empty_mapping(tmp_path):
-    proc = _run_seeder(["--emit-consul", str(tmp_path / "absent.jsonl")], tmp_path)
+    proc = _run_seeder(["--emit-consul", str(tmp_path / "absent.jsonl")])
     assert proc.returncode == 0
     assert json.loads(proc.stdout) == {}
+
+
+# --- Seeder driver: PF-standard infohash conformance ----------------------
+
+
+def test_seeder_infohash_matches_canonical_hybrid():
+    """The seeder's v1/v2 infohash functions must agree with pirateface's
+    canonical PACKING_SPEC implementation (hybrid.build). Requires a
+    libtorrent-capable interpreter; skipped otherwise."""
+    pf_python = _find_pf_env_python()
+    if pf_python is None:
+        pytest.skip("no libtorrent-capable interpreter (pirateface tool env) available")
+
+    snippet = (
+        "import sys, os, tempfile\n"
+        f"sys.path.insert(0, {ROLE_FILES_DIR!r})\n"
+        "import pirateface_seed as ps\n"
+        "from pirateface.seed import hybrid\n"
+        "d = tempfile.mkdtemp()\n"
+        "root = os.path.join(d, 'golden')\n"
+        "os.makedirs(os.path.join(root, 'a'))\n"
+        "open(os.path.join(root, 'a', 'b'), 'wb').write(b'x' * 16385)\n"
+        "open(os.path.join(root, 'a.txt'), 'wb').write(b'hello')\n"
+        "tb, v1, v2 = hybrid.build(root, trackers=ps.DEFAULT_TRACKERS)\n"
+        "assert ps.v1_infohash(tb) == v1, (ps.v1_infohash(tb), v1)\n"
+        "assert ps.v2_infohash(tb) == v2, (ps.v2_infohash(tb), v2)\n"
+        "wt1, wt2 = ps.build_pfspec_torrent(root)[1:]\n"
+        "assert (wt1, wt2) == (v1, v2)\n"
+        "print('OK')\n"
+    )
+    proc = subprocess.run(
+        [pf_python, "-c", snippet], capture_output=True, text=True, timeout=180,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "OK" in proc.stdout
 
 
 # --- Role defaults and task structure -------------------------------------
@@ -330,10 +436,21 @@ def test_role_defaults_are_safe_and_pinned():
         "pirateface_version must be pinned to an exact release"
     assert defaults["pirateface_python_version"] == "3.12"
     assert defaults["pirateface_seed_targets"] == []
-    assert defaults["pirateface_seed_cmd"] == "seed {repo}"
     assert defaults["pirateface_collect_results"] is False
     assert defaults["pirateface_job_name"] == "pirateface-seed"
     assert defaults["pirateface_consul_prefix"] == "models/pirateface"
+
+    # libtorrent seeder configuration
+    assert defaults["pirateface_api"] == "https://pirateface.co"
+    assert defaults["pirateface_enable_dht"] is True
+    assert defaults["pirateface_fetch_missing"] is True
+    # The managed CPython must live in a world-readable path so the
+    # unprivileged job user can execute the env python that carries libtorrent.
+    assert defaults["pirateface_python_install_dir"] == "/opt/uv-python"
+
+    # The old pf-shellout knobs are gone (the seeder no longer invokes pf).
+    assert "pirateface_seed_cmd" not in defaults
+    assert "pirateface_seed_budget" not in defaults
 
 
 def test_nomad_submit_task_uses_cli_cert_env_without_become():
@@ -354,6 +471,22 @@ def test_nomad_submit_task_uses_cli_cert_env_without_become():
         if task.get("name") == "Locate uv"
     )
     assert locate_uv.get("become") is False, "uv is per-user; must not resolve under root PATH"
+
+
+def test_role_installs_python_into_world_readable_dir():
+    tasks = _load_yaml(os.path.join(ROLE_DIR, "tasks", "main.yaml"))
+
+    install = next(
+        task for task in _iter_tasks(tasks)
+        if task.get("name") == "Install pinned pirateface CLI via uv tool"
+    )
+    env = install.get("environment", {})
+    assert env.get("UV_PYTHON_INSTALL_DIR") == "{{ pirateface_python_install_dir }}"
+
+    # The tool env (and managed python) are made world-readable so the job
+    # user can traverse them.
+    names = {task.get("name") for task in _iter_tasks(tasks)}
+    assert "Make pirateface tool env world-readable for the job user" in names
 
 
 def test_integration_files_contain_no_tls_bypasses_or_daemon_cert_refs():

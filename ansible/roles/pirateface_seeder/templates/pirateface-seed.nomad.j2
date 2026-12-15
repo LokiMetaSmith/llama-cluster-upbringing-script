@@ -2,8 +2,14 @@
 #
 # Credential-free pirateface swarm seeder (Level 2: out-of-process batch).
 # This job intentionally carries NO secrets: no Consul token, no Nomad
-# management credentials, no SSH keys. It only talks to the pirateface
-# swarm via the `pf` CLI over the node's public egress.
+# management credentials, no SSH keys, and no pirateface account key bytes.
+# The optional account key is referenced by PATH only (PF_KEY_FILE) and read
+# at runtime from a host file provisioned out-of-band (e.g. SOPS).
+#
+# The seeder runs under the isolated pirateface uv-tool Python, which bundles
+# libtorrent (hybrid v1+v2 seeding) — no aria2c, no external torrent client.
+# It stages complete listings from the model store and seeds them to the
+# public swarm while IPFS keeps serving the internal network.
 #
 # It is pinned to the controller node where the model files live
 # ({{ nomad_models_dir }}), mirroring the grafana hostname-constraint pattern.
@@ -24,26 +30,32 @@ job "{{ pirateface_job_name | default('pirateface-seed') }}" {
 
     task "seed-task" {
       driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
 
       config {
-        command = "/usr/bin/python3"
-        args    = [
-          "/usr/local/bin/pirateface-seed.py",
-          "--manifest", "{{ nomad_models_dir }}/pirateface/seed_manifest.json",
-          "--results",  "{{ nomad_models_dir }}/pirateface/seed_results.jsonl",
-        ]
+        # The pirateface uv-tool env python carries libtorrent + the canonical
+        # PACKING_SPEC packer; resolved by the role from the `pf` shim shebang.
+        command = "{{ pirateface_env_python }}"
+        args    = ["/usr/local/bin/pirateface-seed.py"]
       }
 
       env {
-        PF_BIN     = "{{ pirateface_bin_dir | default('/usr/local/bin') }}/pf"
-        PF_CMD     = "{{ pirateface_seed_cmd | default('seed {repo}') }}"
-        PF_BUDGET  = "{{ pirateface_seed_budget | default('') }}"
-        PF_TIMEOUT = "{{ pirateface_seed_timeout | default(0) }}"
+        PF_MANIFEST    = "{{ nomad_models_dir }}/pirateface/seed_manifest.json"
+        PF_RESULTS     = "{{ nomad_models_dir }}/pirateface/seed_results.jsonl"
+        PF_MODELS_DIR  = "{{ pirateface_models_dir | default(nomad_models_dir) }}"
+        PF_STAGING_DIR = "{{ pirateface_staging_dir | default(nomad_models_dir ~ '/pirateface/staging') }}"
+        PF_API         = "{{ pirateface_api | default('https://pirateface.co') }}"
+        PF_TIMEOUT     = "{{ pirateface_seed_timeout | default(0) }}"
+        PF_MAX_RUNTIME = "{{ pirateface_max_runtime | default(0) }}"
+        PF_ENABLE_DHT  = "{{ '1' if pirateface_enable_dht | default(true) else '0' }}"
+        PF_FETCH_MISSING = "{{ '1' if pirateface_fetch_missing | default(true) else '0' }}"
+        # Key referenced by path only; absent file => unattributed seeding.
+        PF_KEY_FILE    = "{{ pirateface_key_file | default('/etc/pirateface/api_key') }}"
       }
 
       resources {
-        cpu    = 500
-        memory = 512
+        cpu    = {{ pirateface_seed_cpu | default(1000) }}
+        memory = {{ pirateface_seed_memory_mb | default(2048) }}
       }
 
       logs {
