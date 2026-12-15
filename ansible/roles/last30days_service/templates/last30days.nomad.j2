@@ -20,8 +20,10 @@ job "last30days-service" {
     }
 
     network {
+      mode = "bridge"
       port "http" {
         static = {{ last30days_port | default(8009) }}
+        to     = 8008
       }
     }
 
@@ -35,6 +37,7 @@ job "last30days-service" {
       config {
         image = "last30days-service:local"
         force_pull = false
+        ports = ["http"]
       }
 
       env {

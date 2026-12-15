@@ -66,14 +66,16 @@ job "homebox" {
       }
 
       config {
-        image = "{{ homebox_image | default('ghcr.io/sysadminsmedia/homebox:latest') }}"
+        image        = "{{ homebox_image | default('ghcr.io/sysadminsmedia/homebox:latest') }}"
+        host_network = true
       }
 
       env {
-        HBOX_MODE               = "production"
-        HBOX_STORAGE_SQLITE_URL = "/data/homebox.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
-        HBOX_WEB_PORT           = "{{ homebox_port | default(7745) }}"
-        HBOX_LOG_LEVEL          = "{{ homebox_log_level | default('info') }}"
+        HBOX_MODE                = "production"
+        HBOX_STORAGE_SQLITE_URL  = "/data/homebox.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+        HBOX_WEB_PORT            = "{{ homebox_port | default(7745) }}"
+        HBOX_LOG_LEVEL           = "{{ homebox_log_level | default('info') }}"
+        HBOX_AUTH_API_KEY_PEPPER = "{{ homebox_api_key_pepper | default('pipecat-homebox-default-pepper-change-in-sops-0123456789abcdef') }}"
       }
 
       resources {

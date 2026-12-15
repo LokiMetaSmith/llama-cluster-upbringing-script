@@ -204,6 +204,12 @@ EOT
           },
           {
             type     = "bind"
+            source   = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents"
+            target   = "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents"
+            readonly = false
+          },
+          {
+            type     = "bind"
             source   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
             target   = "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem"
             readonly = true
@@ -291,12 +297,19 @@ EOT
       config {
         image = "{{ pipecatapp_image_name | default('pipecatapp') }}-browser:{{ pipecat_versioned_tag | default('local') }}"
         force_pull = false
+        entrypoint = ["/opt/pipecatapp/start_browser.sh"]
 
         # Expose the CDP port
         ports = ["cdp"]
 
         # Browser might need some shared memory
         shm_size = 256 * 1024 * 1024 # 256MB
+      }
+
+      volume_mount {
+        volume      = "pipecatapp"
+        destination = "/opt/pipecatapp"
+        read_only   = true
       }
 
       env {

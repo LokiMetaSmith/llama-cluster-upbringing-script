@@ -111,6 +111,73 @@ def observe_cluster(repo_root: str = REPO_ROOT) -> Dict[str, Any]:
         return {"error": f"invalid probe JSON: {exc}"}
 
 
+def fetch_topology_failures(api_url: str, timeout: int = 5) -> List[Dict[str, Any]]:
+    """Fetch structured cluster service failure diagnostics from /api/cluster/topology."""
+    clean_url = (api_url or "").strip().rstrip("/")
+    if not clean_url:
+        return []
+    headers: Dict[str, str] = {}
+    api_key = os.environ.get("PIPECAT_API_KEY", "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        resp = requests.get(f"{clean_url}/api/cluster/topology", headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        failures = data.get("failures") if isinstance(data, dict) else None
+        return [f for f in failures if isinstance(f, dict)] if isinstance(failures, list) else []
+    except (requests.RequestException, ValueError):
+        return []
+
+
+def fetch_nomad_task_logs(
+    job_id: str,
+    task_name: Optional[str] = None,
+    max_chars: int = 1800,
+    timeout: int = 5,
+) -> str:
+    """Fetch recent Nomad allocation stderr/stdout logs using inherited CLI TLS env."""
+    clean_job = (job_id or "").strip()
+    if not clean_job or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-" for ch in clean_job):
+        return ""
+    nomad_bin = shutil.which("nomad") or "/usr/local/bin/nomad"
+    if not os.path.exists(nomad_bin):
+        return ""
+    try:
+        status_res = subprocess.run(
+            [nomad_bin, "job", "status", clean_job],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if status_res.returncode != 0:
+            return ""
+        alloc_id = ""
+        for raw in status_res.stdout.splitlines():
+            parts = raw.strip().split()
+            if parts and len(parts[0]) == 8 and all(c in "0123456789abcdefABCDEF" for c in parts[0]):
+                alloc_id = parts[0]
+                break
+        if not alloc_id:
+            return ""
+
+        base_cmd = [nomad_bin, "alloc", "logs"]
+        clean_task = (task_name or "").strip()
+        for flag in (["-stderr"], []):
+            cmd = list(base_cmd) + flag + [alloc_id]
+            if clean_task and all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in clean_task):
+                cmd.append(clean_task)
+            log_res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            output = (log_res.stdout or log_res.stderr or "").strip()
+            if output:
+                return output[-max_chars:]
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    return ""
+
+
 def load_runtime_config(worktree_base_dir: str) -> Dict[str, Any]:
     """Load prestart-generated runtime_config.json if present and valid."""
     cfg_path = os.path.join(worktree_base_dir, "runtime_config.json")
@@ -129,8 +196,9 @@ def select_candidate(
     explicit_task: Optional[str] = None,
     include_dead: bool = False,
     cooldown_targets: Optional[set[str]] = None,
+    topology_failures: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Select the highest-priority actionable candidate from probe data or explicit task."""
+    """Select the highest-priority actionable candidate from topology failures, probe data, or explicit task."""
     if explicit_task and explicit_task.strip():
         text = explicit_task.strip()
         return {
@@ -141,6 +209,44 @@ def select_candidate(
         }
 
     cooldown = cooldown_targets or set()
+
+    if topology_failures:
+        eligible = [
+            f
+            for f in topology_failures
+            if isinstance(f, dict)
+            and str(f.get("id") or "").strip()
+            and str(f.get("id")).strip() not in cooldown
+        ]
+        if eligible:
+            eligible.sort(
+                key=lambda item: (
+                    1 if item.get("source") == "nomad" else 0,
+                    int(item.get("restarts") or 0) if isinstance(item.get("restarts"), (int, float)) else 0,
+                    str(item.get("when") or ""),
+                ),
+                reverse=True,
+            )
+            top = eligible[0]
+            target_id = str(top["id"]).strip()
+            status_str = str(top.get("status") or "failed")
+            how_str = str(top.get("how") or f"status={status_str}")
+            return {
+                "kind": "service_failure",
+                "target": target_id,
+                "title": f"Fix failing cluster service '{target_id}' (status={status_str})",
+                "details": how_str,
+                "diagnostics": {
+                    "when": top.get("when"),
+                    "how": how_str,
+                    "source": top.get("source"),
+                    "task": top.get("task"),
+                    "exit_code": top.get("exit_code"),
+                    "restarts": int(top.get("restarts") or 0)
+                    if isinstance(top.get("restarts"), (int, float))
+                    else 0,
+                },
+            }
 
     if "error" in probe_data:
         if "troubleshoot_probe" not in cooldown:
@@ -364,6 +470,17 @@ def build_pi_prompt(
     if lessons:
         bullet_lines = "\n".join(f"- {lesson}" for lesson in lessons)
         prompt += f"\n\nRecent Meta-Reflection Lessons:\n{bullet_lines}"
+    diag = candidate.get("diagnostics")
+    if isinstance(diag, dict) and diag:
+        diag_lines = [
+            f"- Source: {diag.get('source') or 'unknown'} | When: {diag.get('when') or 'live check'}",
+            f"- Task: {diag.get('task') or 'n/a'} | Exit Code: {diag.get('exit_code')} | Restarts: {diag.get('restarts', 0)}",
+            f"- Failure Cause (How): {diag.get('how') or candidate.get('details', '')}",
+        ]
+        prompt += "\n\nFailure Diagnostics:\n" + "\n".join(diag_lines)
+        logs_excerpt = str(diag.get("logs_excerpt") or "").strip()
+        if logs_excerpt:
+            prompt += f"\n\nRecent Task Logs:\n```\n{logs_excerpt}\n```"
     return prompt
 
 
@@ -628,11 +745,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         if isinstance(raw_cooldown, list)
         else set()
     )
-    probe_data: Dict[str, Any] = {} if args.task else observe_cluster(REPO_ROOT)
+    topology_failures: List[Dict[str, Any]] = (
+        []
+        if args.task
+        else fetch_topology_failures(os.environ.get("PIPECAT_API_URL", "").strip())
+    )
+    probe_data: Dict[str, Any] = {} if (args.task or topology_failures) else observe_cluster(REPO_ROOT)
     candidate = select_candidate(
         probe_data,
         explicit_task=args.task,
         cooldown_targets=cooldown_targets,
+        topology_failures=topology_failures,
     )
     if candidate is None:
         record = {
@@ -678,6 +801,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "duration_s": round(time.monotonic() - start, 3),
             }
         else:
+            diag = candidate.get("diagnostics")
+            if isinstance(diag, dict) and diag.get("source") == "nomad":
+                excerpt = fetch_nomad_task_logs(
+                    str(candidate.get("target") or ""),
+                    task_name=diag.get("task"),
+                )
+                if excerpt:
+                    diag["logs_excerpt"] = excerpt
             lessons = load_recent_reflection_lessons(
                 os.path.join(args.worktree_base_dir, "intents"),
                 memory_service_url=os.environ.get("MEMORY_SERVICE_URL", "").strip(),

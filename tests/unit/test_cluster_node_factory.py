@@ -6,6 +6,7 @@ import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
+import pytest
 
 from pipecatapp.cluster_node_factory import (
     ClusterNodeFactory,
@@ -14,6 +15,15 @@ from pipecatapp.cluster_node_factory import (
     extract_nomad_failure,
 )
 import pipecatapp.web_server as web_server
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiters():
+    web_server.strict_limiter.requests.clear()
+    web_server.standard_limiter.requests.clear()
+    yield
+    web_server.strict_limiter.requests.clear()
+    web_server.standard_limiter.requests.clear()
 
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -285,9 +295,116 @@ def test_api_cluster_topology_metrics_and_self_improve(tmp_path):
         assert beszel_metric["healthy"] is False
 
 
+def test_trigger_self_improve_rbac_and_nomad_force():
+    client = TestClient(web_server.app)
+
+    denied = client.post(
+        "/api/self-improve/trigger/self-improve-loop",
+        headers={"X-User-Role": "viewer"},
+    )
+    assert denied.status_code == 403
+
+    bad_job = client.post(
+        "/api/self-improve/trigger/other-job",
+        headers={"X-User-Role": "admin"},
+    )
+    assert bad_job.status_code == 400
+
+    with patch.object(
+        web_server,
+        "_nomad_api_post",
+        new=AsyncMock(return_value=(200, {"EvalID": "eval-123", "EvalCreateIndex": 42})),
+    ):
+        ok_res = client.post(
+            "/api/self-improve/trigger/self-improve-loop",
+            headers={"X-User-Role": "admin"},
+        )
+    assert ok_res.status_code == 200
+    body = ok_res.json()
+    assert body["status"] == "triggered"
+    assert body["eval_id"] == "eval-123"
+
+
+def test_intents_review_approve_reject_and_path_traversal(tmp_path):
+    base_dir = tmp_path / "agent-factory"
+    intents_dir = base_dir / "intents"
+    patches_dir = base_dir / "patches"
+    intents_dir.mkdir(parents=True)
+    patches_dir.mkdir(parents=True)
+
+    valid_manifest = {
+        "schema_version": "1.0",
+        "session_id": "0123456789abcdef",
+        "repo_slug": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 9,
+        "stage": "implement",
+        "limits": {"max_issues": 3, "max_prs": 1},
+        "intents": [
+            {
+                "action": "promote_memory",
+                "target": "memory_service",
+                "content": "Verified service health fix.",
+            }
+        ],
+    }
+    (intents_dir / "m1.json").write_text(json.dumps(valid_manifest), encoding="utf-8")
+    (intents_dir / "m2.json").write_text(json.dumps(valid_manifest), encoding="utf-8")
+    (patches_dir / "0123456789abcdef.patch").write_text("diff --git a/x b/x\n", encoding="utf-8")
+
+    client = TestClient(web_server.app)
+    with patch.dict(os.environ, {"WORKTREE_BASE_DIR": str(base_dir)}):
+        list_res = client.get("/api/self-improve/intents")
+        assert list_res.status_code == 200
+        listed = list_res.json()["intents"]
+        assert len(listed) == 2
+        assert "diff --git" in listed[0]["patch_diff"]
+
+        bad_path = client.post(
+            "/api/self-improve/intents/..bad.json/decision",
+            json={"action": "reject"},
+            headers={"X-User-Role": "admin"},
+        )
+        assert bad_path.status_code == 400
+
+        rej_res = client.post(
+            "/api/self-improve/intents/m1.json/decision",
+            json={"action": "reject"},
+            headers={"X-User-Role": "admin"},
+        )
+        assert rej_res.status_code == 200
+        assert (intents_dir / "rejected" / "m1.json").exists()
+
+        app_res = client.post(
+            "/api/self-improve/intents/m2.json/decision",
+            json={"action": "approve", "apply": False},
+            headers={"X-User-Role": "admin"},
+        )
+        assert app_res.status_code == 200
+        assert app_res.json()["passed"] is True
+        assert (intents_dir / "processed" / "m2.json").exists()
+        assert (intents_dir / "audit.jsonl").exists()
+
+
+def test_prometheus_metrics_expose_self_improve_and_cluster_gauges():
+    web_server._update_monitoring_gauges(
+        {
+            "history": {"runs_last_24h": 3, "oracle_pass_rate": 0.75, "status_counts": {"verified": 3}},
+            "runtime_config": {"circuit_breaker_active": False, "cooldown_targets": ["beszel-hub"]},
+        },
+        topology={"summary": {"healthy": 10, "degraded": 1, "failed": 2, "pending": 1, "total": 14}},
+    )
+    client = TestClient(web_server.app)
+    res = client.get("/metrics")
+    assert res.status_code == 200
+    assert "self_improve_runs_24h 3.0" in res.text
+    assert 'cluster_services_by_state{state="failed"} 2.0' in res.text
+
+
 def test_monitoring_pages_and_nomad_template_wiring():
     monitor_html = open(os.path.join(REPO_ROOT, "pipecatapp", "static", "monitor.html"), encoding="utf-8").read()
     assert "/api/self-improve/status" in monitor_html
+    assert "/api/self-improve/trigger/" in monitor_html
+    assert "/api/self-improve/intents" in monitor_html
     assert "/api/cluster/topology" in monitor_html
     assert "Fallback sample docs" not in monitor_html
 
@@ -295,6 +412,10 @@ def test_monitoring_pages_and_nomad_template_wiring():
     assert "class ClusterNodeFactory" in cluster_html
     assert "/api/cluster/topology" in cluster_html
     assert "failures-panel" in cluster_html
+
+    cluster_viz_html = open(os.path.join(REPO_ROOT, "pipecatapp", "static", "cluster_viz.html"), encoding="utf-8").read()
+    assert "/api/cluster/topology" in cluster_viz_html
+    assert "loops" in cluster_viz_html
 
     apps_html = open(os.path.join(REPO_ROOT, "pipecatapp", "static", "apps.html"), encoding="utf-8").read()
     assert "fallbackInstalled" not in apps_html
@@ -307,5 +428,25 @@ def test_monitoring_pages_and_nomad_template_wiring():
     assert "agent_factory_worktree_base_dir" in nomad_tpl
     assert "readonly = true" in nomad_tpl
     assert "group_add" in nomad_tpl
+    assert "/intents" in nomad_tpl
+    assert "start_browser.sh" in nomad_tpl
     assert "/cert.pem" not in nomad_tpl
     assert "/key.pem" not in nomad_tpl
+
+    forgejo_tpl = open(os.path.join(REPO_ROOT, "ansible", "roles", "forgejo", "templates", "forgejo.nomad.j2"), encoding="utf-8").read()
+    assert "host_network = true" in forgejo_tpl
+
+    homebox_tpl = open(os.path.join(REPO_ROOT, "ansible", "roles", "homebox", "templates", "homebox.nomad.j2"), encoding="utf-8").read()
+    assert "host_network = true" in homebox_tpl
+    assert "HBOX_AUTH_API_KEY_PEPPER" in homebox_tpl
+
+    last30_tpl = open(os.path.join(REPO_ROOT, "ansible", "roles", "last30days_service", "templates", "last30days.nomad.j2"), encoding="utf-8").read()
+    assert "to     = 8008" in last30_tpl
+    assert 'ports = ["http"]' in last30_tpl
+
+    tool_df = open(os.path.join(REPO_ROOT, "ansible", "roles", "tool_server", "files", "Dockerfile.core"), encoding="utf-8").read()
+    assert "aiohttp" in tool_df
+
+    browser_sh = open(os.path.join(REPO_ROOT, "pipecatapp", "start_browser.sh"), encoding="utf-8").read()
+    assert "9223" in browser_sh
+    assert "9222" in browser_sh

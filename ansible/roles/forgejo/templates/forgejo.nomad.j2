@@ -19,7 +19,8 @@ job "forgejo" {
       driver = "containerd-driver"
 
       config {
-        image = "codeberg.org/forgejo/forgejo:9-rootless"
+        image        = "codeberg.org/forgejo/forgejo:9-rootless"
+        host_network = true
 
         mounts = [
           {

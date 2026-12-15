@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir --upgrade pip
 
 # Install pipecat-ai core dependencies
 RUN pip install --no-cache-dir \
+    aiohttp \
     docker \
     fastapi \
     httpx \

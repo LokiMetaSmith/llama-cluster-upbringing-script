@@ -293,3 +293,63 @@ def test_load_runtime_config_and_tighter_rate_cap(tmp_path):
     assert rc == 0
     lines = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert lines[-1]["status"] == "rate_limited"
+
+
+def test_select_candidate_prioritizes_topology_failures_and_builds_prompt():
+    topology_failures = [
+        {
+            "id": "noisy-on-cooldown",
+            "status": "pending",
+            "source": "nomad",
+            "restarts": 9999,
+            "when": "2026-12-15T18:00:00+00:00",
+            "how": "restarting",
+        },
+        {
+            "id": "consul-only",
+            "status": "unhealthy",
+            "source": "consul",
+            "restarts": 0,
+            "when": None,
+            "how": "connection refused",
+        },
+        {
+            "id": "tool-server",
+            "status": "pending",
+            "source": "nomad",
+            "task": "tool-server-core-task",
+            "exit_code": 1,
+            "restarts": 510,
+            "when": "2026-12-15T18:05:00+00:00",
+            "how": "ModuleNotFoundError: No module named 'aiohttp'",
+        },
+    ]
+    candidate = self_improve_loop.select_candidate(
+        probe_data={},
+        cooldown_targets={"noisy-on-cooldown"},
+        topology_failures=topology_failures,
+    )
+    assert candidate is not None
+    assert candidate["kind"] == "service_failure"
+    assert candidate["target"] == "tool-server"
+    assert candidate["diagnostics"]["exit_code"] == 1
+
+    candidate["diagnostics"]["logs_excerpt"] = "Traceback... No module named 'aiohttp'"
+    prompt = self_improve_loop.build_pi_prompt(candidate, "agent/fix-tool-server")
+    assert "Failure Diagnostics:" in prompt
+    assert "tool-server-core-task" in prompt
+    assert "Recent Task Logs:" in prompt
+    assert "No module named 'aiohttp'" in prompt
+
+
+def test_fetch_topology_failures_handles_http_200_and_error():
+    from unittest.mock import MagicMock, patch
+
+    ok_resp = MagicMock()
+    ok_resp.status_code = 200
+    ok_resp.json.return_value = {"failures": [{"id": "forgejo-http", "status": "unhealthy"}]}
+    with patch.object(self_improve_loop.requests, "get", return_value=ok_resp):
+        assert self_improve_loop.fetch_topology_failures("http://127.0.0.1:8007") == [
+            {"id": "forgejo-http", "status": "unhealthy"}
+        ]
+    assert self_improve_loop.fetch_topology_failures("") == []

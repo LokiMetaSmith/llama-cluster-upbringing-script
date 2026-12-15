@@ -32,7 +32,7 @@ from pipecatapp.api_keys import get_api_key, get_optional_api_key
 from pipecatapp.security import sanitize_data, escape_html_content
 from pipecatapp.atproto_crypto import generate_key_pair, sign_payload
 from pipecatapp.datalog_engine import DatalogEngine
-from prometheus_client import make_asgi_app, Histogram, Counter
+from prometheus_client import make_asgi_app, Histogram, Counter, Gauge
 
 if __package__:
     from .models import InternalChatRequest, SystemMessageRequest
@@ -353,6 +353,32 @@ websocket_message_counter = Counter(
     "pipecatapp_websocket_messages_total",
     "Total number of messages received on the WebSocket",
     ["client_ip", "message_type"],
+)
+self_improve_runs_by_status_gauge = Gauge(
+    "self_improve_runs_by_status",
+    "Self-improvement loop trajectory runs by status",
+    ["status"],
+)
+self_improve_runs_24h_gauge = Gauge(
+    "self_improve_runs_24h",
+    "Self-improvement loop runs in last 24 hours",
+)
+self_improve_oracle_pass_rate_gauge = Gauge(
+    "self_improve_oracle_pass_rate",
+    "Self-improvement loop oracle pass rate (0..1)",
+)
+self_improve_circuit_breaker_gauge = Gauge(
+    "self_improve_circuit_breaker_active",
+    "Whether the self-improve circuit breaker is active (1 or 0)",
+)
+self_improve_cooldown_targets_gauge = Gauge(
+    "self_improve_cooldown_targets",
+    "Number of targets currently in 24h failure cooldown",
+)
+cluster_services_by_state_gauge = Gauge(
+    "cluster_services_by_state",
+    "Discovered cluster services and jobs by health state",
+    ["state"],
 )
 
 
@@ -856,6 +882,64 @@ async def _nomad_api_get(path: str, timeout: float = 2.5) -> Optional[Any]:
     return None
 
 
+async def _nomad_api_post(
+    path: str,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 5.0,
+) -> tuple[int, Any]:
+    """Send POST request to Nomad API using strict mTLS CLI certs when available."""
+    base_url, ca_path, client_cert = _resolve_nomad_tls_config()
+    url = f"{base_url}{path}"
+    try:
+        if ca_path and client_cert:
+            import ssl
+
+            ssl_ctx = ssl.create_default_context(cafile=ca_path)
+            ssl_ctx.load_cert_chain(certfile=client_cert[0], keyfile=client_cert[1])
+            async with httpx.AsyncClient(verify=ssl_ctx, timeout=timeout) as client:
+                resp = await client.post(url, json=payload or {})
+        else:
+            resp = await service_discovery_client.post(url, json=payload or {}, timeout=timeout)
+        body: Any
+        try:
+            body = resp.json()
+        except Exception:
+            body = getattr(resp, "text", "")
+        return int(getattr(resp, "status_code", 500)), body
+    except Exception as exc:
+        logging.warning(f"Nomad API POST failed for {url}: {exc}")
+        return 502, {"error": str(exc)}
+
+
+def _update_monitoring_gauges(
+    si_status: Optional[Dict[str, Any]],
+    topology: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Refresh Prometheus gauges from real self-improve telemetry and cluster topology."""
+    if isinstance(si_status, dict):
+        hist = si_status.get("history") or {}
+        rt_cfg = si_status.get("runtime_config") or {}
+        self_improve_runs_24h_gauge.set(float(hist.get("runs_last_24h") or 0))
+        rate = hist.get("oracle_pass_rate")
+        self_improve_oracle_pass_rate_gauge.set(float(rate) if rate is not None else 0.0)
+        self_improve_circuit_breaker_gauge.set(
+            1.0 if isinstance(rt_cfg, dict) and rt_cfg.get("circuit_breaker_active") else 0.0
+        )
+        cooldowns = rt_cfg.get("cooldown_targets") if isinstance(rt_cfg, dict) else []
+        self_improve_cooldown_targets_gauge.set(
+            float(len(cooldowns)) if isinstance(cooldowns, list) else 0.0
+        )
+        for st_name, count in (hist.get("status_counts") or {}).items():
+            self_improve_runs_by_status_gauge.labels(status=str(st_name)).set(float(count or 0))
+
+    if isinstance(topology, dict):
+        summary = topology.get("summary") or {}
+        for state_key in ("healthy", "degraded", "failed", "pending", "total"):
+            cluster_services_by_state_gauge.labels(state=state_key).set(
+                float(summary.get(state_key) or 0)
+            )
+
+
 def _build_proc_stats_map(
     proc_rows: List[tuple[float, int, str]],
     service_names: List[str],
@@ -1015,6 +1099,7 @@ async def _collect_cluster_topology() -> Dict[str, Any]:
         web_uis=web_uis,
         self_improve_status=si_status,
     )
+    _update_monitoring_gauges(si_status, topology=topology)
     return topology
 
 
@@ -1088,8 +1173,247 @@ async def get_self_improve_status(
         nomad_jobs=nomad_jobs if isinstance(nomad_jobs, list) else [],
         nomad_allocs=nomad_allocs if isinstance(nomad_allocs, list) else [],
     )
+    _update_monitoring_gauges(status_payload)
     await self_improve_cache.set(status_payload)
     return JSONResponse(content=status_payload)
+
+
+def _get_worktree_base_dir() -> str:
+    return os.getenv("WORKTREE_BASE_DIR", "").strip() or "/var/lib/agent-factory"
+
+
+@app.post(
+    "/api/self-improve/trigger/{job_id}",
+    summary="Trigger Periodic Self-Improve Job",
+    tags=["System"],
+)
+async def trigger_self_improve_job(
+    job_id: str,
+    request: Request,
+    api_key: str = Security(get_api_key),
+    rate_limit: None = Depends(strict_limiter),
+):
+    """Force-trigger an allowlisted Nomad periodic self-improvement job over mTLS."""
+    enforce_admin_role(request)
+    if job_id not in ("self-improve-loop", "meta-reflect"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid job_id: must be 'self-improve-loop' or 'meta-reflect'.",
+        )
+    status_code, body = await _nomad_api_post(f"/v1/job/{job_id}/periodic/force")
+    if status_code not in (200, 201):
+        raise HTTPException(
+            status_code=502,
+            detail=f"Nomad failed to force periodic job '{job_id}' (HTTP {status_code}): {body}",
+        )
+    self_improve_cache.cache = None
+    topology_cache.cache = None
+    return JSONResponse(
+        content={
+            "status": "triggered",
+            "job_id": job_id,
+            "eval_id": body.get("EvalID") if isinstance(body, dict) else None,
+            "eval_create_index": body.get("EvalCreateIndex") if isinstance(body, dict) else None,
+        }
+    )
+
+
+@app.get(
+    "/api/self-improve/intents",
+    summary="List Pending Safe-Outputs Intents",
+    tags=["System"],
+)
+async def list_pending_self_improve_intents(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(standard_limiter),
+):
+    """Return pending Safe-Outputs intent manifests and sibling git patch diffs."""
+    base_dir = _get_worktree_base_dir()
+    intents_dir = os.path.join(base_dir, "intents")
+    patches_dir = os.path.join(base_dir, "patches")
+    items: List[Dict[str, Any]] = []
+    if not os.path.isdir(intents_dir):
+        return JSONResponse(content={"intents": items})
+
+    names = sorted(
+        (
+            name
+            for name in os.listdir(intents_dir)
+            if name.endswith(".json") and os.path.isfile(os.path.join(intents_dir, name))
+        ),
+        key=lambda n: os.path.getmtime(os.path.join(intents_dir, n)),
+        reverse=True,
+    )[:25]
+
+    for name in names:
+        fpath = os.path.join(intents_dir, name)
+        try:
+            with open(fpath, "r", encoding="utf-8") as handle:
+                manifest = json.load(handle)
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        session_id = str(manifest.get("session_id") or "")
+        patch_diff = ""
+        if re.match(r"^[a-fA-F0-9_-]{4,64}$", session_id):
+            patch_path = os.path.join(patches_dir, f"{session_id}.patch")
+            if os.path.isfile(patch_path):
+                try:
+                    with open(patch_path, "r", encoding="utf-8", errors="replace") as ph:
+                        patch_diff = ph.read(65536)
+                except OSError:
+                    patch_diff = ""
+        items.append(
+            {
+                "filename": name,
+                "session_id": session_id,
+                "stage": manifest.get("stage"),
+                "issue_number": manifest.get("issue_number"),
+                "repo_slug": manifest.get("repo_slug"),
+                "intents": manifest.get("intents", []),
+                "patch_diff": patch_diff,
+            }
+        )
+    return JSONResponse(content={"intents": items})
+
+
+def _load_safe_outputs_executor():
+    repo_root = os.path.dirname(script_dir)
+    candidate = os.path.join(repo_root, "scripts", "safe_outputs_executor.py")
+    if not os.path.isfile(candidate):
+        return None
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("safe_outputs_executor", candidate)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@app.post(
+    "/api/self-improve/intents/{filename}/decision",
+    summary="Approve or Reject Pending Safe-Outputs Intent",
+    tags=["System"],
+)
+async def decide_self_improve_intent(
+    filename: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(...),
+    api_key: str = Security(get_api_key),
+    rate_limit: None = Depends(strict_limiter),
+):
+    """Validate/apply (approve) or reject a pending Safe-Outputs intent manifest."""
+    enforce_admin_role(request)
+    if not re.match(r"^[a-zA-Z0-9._-]+\.json$", filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Invalid intent manifest filename.")
+
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="Field 'action' must be 'approve' or 'reject'.")
+    apply_changes = bool(payload.get("apply", False))
+
+    base_dir = _get_worktree_base_dir()
+    intents_dir = os.path.join(base_dir, "intents")
+    src_path = os.path.join(intents_dir, filename)
+    if not os.path.isfile(src_path):
+        raise HTTPException(status_code=404, detail=f"Pending intent '{filename}' not found.")
+
+    processed_dir = os.path.join(intents_dir, "processed")
+    rejected_dir = os.path.join(intents_dir, "rejected")
+    os.makedirs(processed_dir, exist_ok=True)
+    os.makedirs(rejected_dir, exist_ok=True)
+    audit_path = os.path.join(intents_dir, "audit.jsonl")
+
+    from datetime import datetime, timezone
+    import shutil
+
+    ts = datetime.now(timezone.utc).isoformat()
+    if action == "reject":
+        shutil.move(src_path, os.path.join(rejected_dir, filename))
+        audit_entry = {
+            "timestamp": ts,
+            "file": filename,
+            "passed": False,
+            "dry_run": True,
+            "decision": "rejected_by_operator",
+            "violations": ["Rejected by operator"],
+        }
+        with open(audit_path, "a", encoding="utf-8") as ah:
+            ah.write(json.dumps(audit_entry) + "\n")
+        self_improve_cache.cache = None
+        return JSONResponse(content=audit_entry)
+
+    try:
+        with open(src_path, "r", encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid manifest JSON: {exc}")
+
+    executor = _load_safe_outputs_executor()
+    if executor is None and apply_changes:
+        raise HTTPException(
+            status_code=501,
+            detail="safe_outputs_executor.py is not available in this runtime for live apply.",
+        )
+
+    patch_text = ""
+    session_id = str(manifest.get("session_id") or "") if isinstance(manifest, dict) else ""
+    if re.match(r"^[a-fA-F0-9_-]{4,64}$", session_id):
+        pp = os.path.join(base_dir, "patches", f"{session_id}.patch")
+        if os.path.isfile(pp):
+            with open(pp, "r", encoding="utf-8", errors="replace") as ph:
+                patch_text = ph.read()
+
+    mem_healthy: Optional[bool] = None
+    rt_path = os.path.join(base_dir, "runtime_config.json")
+    if os.path.isfile(rt_path):
+        try:
+            with open(rt_path, "r", encoding="utf-8") as rth:
+                rt_data = json.load(rth)
+            caps = rt_data.get("capabilities") if isinstance(rt_data, dict) else None
+            if isinstance(caps, dict) and isinstance(caps.get("memory_service_healthy"), bool):
+                mem_healthy = caps["memory_service_healthy"]
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    if executor is not None:
+        outcome = executor.execute_manifest(
+            manifest,
+            apply=apply_changes,
+            forgejo_url=os.getenv("FORGEJO_URL", "").strip(),
+            forgejo_token=os.getenv("FORGEJO_API_TOKEN", "").strip(),
+            memory_service_url=os.getenv("MEMORY_SERVICE_URL", "").strip(),
+            patch_text=patch_text,
+            memory_service_healthy=mem_healthy,
+        )
+    else:
+        # Lightweight structural guardrail validation when running outside repo scripts/
+        violations: List[str] = []
+        if not isinstance(manifest, dict) or manifest.get("schema_version") != "1.0":
+            violations.append("schema_version must be '1.0'")
+        raw_intents = manifest.get("intents") if isinstance(manifest, dict) else None
+        if not isinstance(raw_intents, list) or not raw_intents:
+            violations.append("intents must be a non-empty list")
+        else:
+            prs = [i for i in raw_intents if isinstance(i, dict) and i.get("action") == "open_pull_request"]
+            issues = [i for i in raw_intents if isinstance(i, dict) and i.get("action") == "create_issue"]
+            if len(prs) > 1 or len(issues) > 3:
+                violations.append("intent limits exceeded")
+            for pr in prs:
+                if pr.get("source_branch") in ("main", "master"):
+                    violations.append("cannot open PR from main/master")
+        outcome = {"passed": len(violations) == 0, "dry_run": True, "violations": violations, "executed": []}
+
+    dest_dir = processed_dir if outcome.get("passed") else rejected_dir
+    shutil.move(src_path, os.path.join(dest_dir, filename))
+    audit_entry = {"timestamp": ts, "file": filename, "decision": "approved_by_operator", **outcome}
+    with open(audit_path, "a", encoding="utf-8") as ah:
+        ah.write(json.dumps(audit_entry) + "\n")
+    self_improve_cache.cache = None
+    return JSONResponse(content=audit_entry)
 
 
 # -----------------------------------------------------------------------------

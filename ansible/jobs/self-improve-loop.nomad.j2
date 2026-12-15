@@ -83,6 +83,7 @@ job "self-improve-loop" {
         AGENT_MODEL                  = "{{ self_improve_pi_model | default('auto') }}"
         FORGEJO_URL                  = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
         MEMORY_SERVICE_URL           = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
+        PIPECAT_API_URL              = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ pipecat_port | default(8007) }}"
         MPLBACKEND                   = "Agg"
       }
 

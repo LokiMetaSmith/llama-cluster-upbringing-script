@@ -86,10 +86,15 @@
             </div>
 
             <div id="tab-self-improve" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
                     <h2 style="margin: 0;">Self-Improving Loops &amp; Cluster Failures</h2>
-                    <button onclick="refreshSelfImproveAndFailures()" class="refresh-btn">Refresh Live State</button>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button onclick="triggerLoopJob('self-improve-loop')" class="refresh-btn" style="background: #238636; border-color: #2ea043;">Run Self-Improve Loop</button>
+                        <button onclick="triggerLoopJob('meta-reflect')" class="refresh-btn" style="background: #1f6feb; border-color: #388bfd;">Run Meta-Reflect</button>
+                        <button onclick="refreshSelfImproveAndFailures()" class="refresh-btn">Refresh Live State</button>
+                    </div>
                 </div>
+                <div id="si-action-banner" style="display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 6px; font-family: monospace; font-size: 0.85em;"></div>
 
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 20px;">
                     <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
@@ -107,7 +112,7 @@
                     <div id="si-failures-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading cluster topology...</div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-bottom: 20px;">
                     <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
                         <h3 style="margin-top: 0; color: #7ee787;">Recent Trajectory Runs</h3>
                         <div id="si-history-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading history...</div>
@@ -116,6 +121,11 @@
                         <h3 style="margin-top: 0; color: #d2a8ff;">Safe-Outputs Audit Trail</h3>
                         <div id="si-audit-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading audit trail...</div>
                     </div>
+                </div>
+
+                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                    <h3 style="margin-top: 0; color: #ffaa00;">Pending Intents &amp; Patch Review</h3>
+                    <div id="si-pending-intents-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading pending intents...</div>
                 </div>
             </div>
 
@@ -293,12 +303,89 @@
                 '</table>';
         }
 
+        function showActionBanner(msg, ok = true) {
+            const banner = document.getElementById('si-action-banner');
+            if (!banner) return;
+            banner.style.display = 'block';
+            banner.style.background = ok ? 'rgba(35, 134, 54, 0.18)' : 'rgba(248, 81, 73, 0.18)';
+            banner.style.border = ok ? '1px solid #2ea043' : '1px solid #f85149';
+            banner.style.color = ok ? '#7ee787' : '#ff7b72';
+            banner.textContent = msg;
+        }
+
+        async function triggerLoopJob(jobId) {
+            try {
+                const res = await fetch(`/api/self-improve/trigger/${encodeURIComponent(jobId)}`, {
+                    method: 'POST',
+                    headers: getMonitorAuthHeaders(),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showActionBanner(`Trigger '${jobId}' failed: ${data.detail || res.status}`, false);
+                    return;
+                }
+                showActionBanner(`Triggered '${jobId}' (Eval ID: ${data.eval_id || 'submitted'})`, true);
+                setTimeout(refreshSelfImproveAndFailures, 1500);
+            } catch (err) {
+                showActionBanner(`Trigger error for '${jobId}': ${err.message}`, false);
+            }
+        }
+
+        function renderPendingIntents(payload) {
+            const el = document.getElementById('si-pending-intents-body');
+            if (!el) return;
+            const items = (payload && payload.intents) || [];
+            if (!items.length) {
+                el.innerHTML = '<div style="color:#8b949e;">No pending Safe-Outputs manifests awaiting review.</div>';
+                return;
+            }
+            el.innerHTML = items.map(item => {
+                const fname = escapeHtmlMonitor(item.filename);
+                const intentsSummary = (item.intents || []).map(i => `${escapeHtmlMonitor(i.action)}(${escapeHtmlMonitor(i.target || i.source_branch || i.title || '')})`).join(', ');
+                const patchBlock = item.patch_diff
+                    ? `<details style="margin-top:6px;"><summary style="cursor:pointer; color:#58a6ff;">View Patch Diff (${item.patch_diff.length} chars)</summary><pre style="max-height:220px; overflow:auto; background:#0d1117; padding:8px; border:1px solid #30363d; margin-top:4px; white-space:pre-wrap;">${escapeHtmlMonitor(item.patch_diff)}</pre></details>`
+                    : '<div style="color:#8b949e; margin-top:4px;">No sibling patch file.</div>';
+                return `<div style="padding:10px; border-bottom:1px solid #30363d;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <div><strong>${fname}</strong> &mdash; session <code>${escapeHtmlMonitor(item.session_id || 'n/a')}</code> (${escapeHtmlMonitor(item.stage || 'unknown')})</div>
+                        <div style="display:flex; gap:6px;">
+                            <button class="refresh-btn" style="padding:4px 10px; background:#238636;" onclick="decideIntent('${fname}', 'approve', false)">Approve (Validate)</button>
+                            <button class="refresh-btn" style="padding:4px 10px; background:#1f6feb;" onclick="decideIntent('${fname}', 'approve', true)">Approve &amp; Apply</button>
+                            <button class="refresh-btn" style="padding:4px 10px; background:#da3633;" onclick="decideIntent('${fname}', 'reject', false)">Reject</button>
+                        </div>
+                    </div>
+                    <div style="color:#8b949e; margin-top:4px;">Intents: ${intentsSummary || 'none'}</div>
+                    ${patchBlock}
+                </div>`;
+            }).join('');
+        }
+
+        async function decideIntent(filename, action, applyChanges) {
+            try {
+                const res = await fetch(`/api/self-improve/intents/${encodeURIComponent(filename)}/decision`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...getMonitorAuthHeaders() },
+                    body: JSON.stringify({ action, apply: Boolean(applyChanges) }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showActionBanner(`Decision '${action}' failed on ${filename}: ${data.detail || res.status}`, false);
+                    return;
+                }
+                showActionBanner(`Intent ${filename}: ${data.decision || action} (passed=${data.passed})`, Boolean(data.passed || action === 'reject'));
+                refreshSelfImproveAndFailures();
+            } catch (err) {
+                showActionBanner(`Decision error for ${filename}: ${err.message}`, false);
+            }
+        }
+
         async function refreshSelfImproveAndFailures() {
             const headers = getMonitorAuthHeaders();
             try {
-                const [siRes, topoRes] = await Promise.all([
+                const [siRes, topoRes, intentsRes] = await Promise.all([
                     fetch('/api/self-improve/status', { headers }),
                     fetch('/api/cluster/topology', { headers }),
+                    fetch('/api/self-improve/intents', { headers }),
                 ]);
                 if (siRes.ok) {
                     renderSelfImproveStatus(await siRes.json());
@@ -309,6 +396,11 @@
                     renderFailuresTable(await topoRes.json());
                 } else {
                     document.getElementById('si-failures-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/cluster/topology (HTTP ${topoRes.status})</div>`;
+                }
+                if (intentsRes.ok) {
+                    renderPendingIntents(await intentsRes.json());
+                } else {
+                    document.getElementById('si-pending-intents-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/self-improve/intents (HTTP ${intentsRes.status})</div>`;
                 }
             } catch (err) {
                 console.warn('Failed to refresh self-improve/topology:', err);
