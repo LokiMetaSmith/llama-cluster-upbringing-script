@@ -841,9 +841,11 @@ async def _nomad_api_get(path: str, timeout: float = 2.5) -> Optional[Any]:
     url = f"{base_url}{path}"
     try:
         if ca_path and client_cert:
-            async with httpx.AsyncClient(
-                verify=ca_path, cert=client_cert, timeout=timeout
-            ) as client:
+            import ssl
+
+            ssl_ctx = ssl.create_default_context(cafile=ca_path)
+            ssl_ctx.load_cert_chain(certfile=client_cert[0], keyfile=client_cert[1])
+            async with httpx.AsyncClient(verify=ssl_ctx, timeout=timeout) as client:
                 resp = await client.get(url)
         else:
             resp = await service_discovery_client.get(url, timeout=timeout)
