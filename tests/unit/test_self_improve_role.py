@@ -333,3 +333,48 @@ def test_monitoring_stack_mtls_consul_alertmanager_node_exporter_and_dashboard()
     assert "cli.cert.pem" in mon_tasks_text
     assert "cli.key.pem" in mon_tasks_text
     assert mon_tasks_text.count('environment: "{{ nomad_cli_env }}"') >= 4
+
+
+def test_traefik_influxdb_mcp_server_templates_and_tls_invariants():
+    traefik_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "traefik", "templates", "traefik.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert 'mode = "host"' in traefik_tpl
+    assert "host_network = true" in traefik_tpl
+    assert "--configFile=/local/traefik.yml" in traefik_tpl
+    assert 'directory: "/local/dynamic"' in traefik_tpl
+    assert "/local/certs/mesh/tls.crt" in traefik_tpl
+    assert "consul_bootstrap_token" in traefik_tpl
+    assert "network_mode" not in traefik_tpl
+    assert "readonly = false" not in traefik_tpl
+
+    influx_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "influxdb", "templates", "influxdb.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert 'mode = "host"' in influx_tpl
+    assert "host_network = true" in influx_tpl
+    assert "INFLUXD_HTTP_BIND_ADDRESS" in influx_tpl
+
+    mcp_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "mcp_server", "templates", "mcp_server.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert 'command    = "uvicorn"' not in mcp_tpl
+    assert '"uvicorn", "app:app"' in mcp_tpl
+    assert "docker image inspect" in mcp_tpl
+
+    for rel in (
+        ("ansible", "roles", "traefik", "tasks", "main.yml"),
+        ("ansible", "roles", "influxdb", "tasks", "main.yaml"),
+        ("ansible", "roles", "mcp_server", "tasks", "main.yaml"),
+        ("ansible", "roles", "mcp_server", "handlers", "main.yaml"),
+    ):
+        txt = open(os.path.join(REPO_ROOT, *rel), "r", encoding="utf-8").read()
+        assert 'environment: "{{ nomad_cli_env }}"' in txt
+        assert "/etc/nomad.d/tls/cert.pem" not in txt
+        assert "/etc/nomad.d/tls/key.pem" not in txt

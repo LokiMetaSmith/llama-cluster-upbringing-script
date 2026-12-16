@@ -5,6 +5,7 @@ job "traefik" {
 
   group "traefik" {
     network {
+      mode = "host"
       port "http" {
         static = {{ traefik_http_port | default(80) }}
       }
@@ -42,35 +43,18 @@ job "traefik" {
 
       config {
         image        = "traefik:v3.0"
-        network_mode = "host"
+        host_network = true
+        args         = ["--configFile=/local/traefik.yml"]
+{% if traefik_acme_enabled | bool %}
         mounts = [
           {
-            type     = "bind"
-            source   = "local/traefik.yml"
-            target   = "/etc/traefik/traefik.yml"
-            readonly = false
-          },
-          {
-            type     = "bind"
-            source   = "local/dynamic"
-            target   = "/etc/traefik/dynamic"
-            readonly = false
-          },
-          {
-            type     = "bind"
-            source   = "local/certs"
-            target   = "/etc/traefik/certs"
-            readonly = false
+            type    = "bind"
+            source  = "{{ nomad_volumes_dir | default('/opt/nomad/volumes') }}/traefik"
+            target  = "/etc/traefik/acme"
+            options = ["rbind", "rw"]
           }
-          {% if traefik_acme_enabled | bool %}
-          ,{
-            type     = "bind"
-            source   = "{{ nomad_volumes_dir | default('/opt/nomad/volumes') }}/traefik"
-            target   = "/etc/traefik/acme"
-            readonly = false
-          }
-          {% endif %}
         ]
+{% endif %}
       }
 
       template {
@@ -97,10 +81,13 @@ providers:
     prefix: "traefik"
     exposedByDefault: false
     endpoint:
-      address: "127.0.0.1:8500"
+      address: "{{ cluster_ip | default('127.0.0.1') }}:{{ consul_http_port | default(8500) }}"
       datacenter: "{{ (nomad_datacenters | default(['dc1']))[0] }}"
+{% if consul_bootstrap_token | default('') | length > 0 %}
+      token: "{{ consul_bootstrap_token }}"
+{% endif %}
   file:
-    directory: "/etc/traefik/dynamic"
+    directory: "/local/dynamic"
     watch: true
 
 {% if traefik_acme_enabled | bool %}
@@ -139,13 +126,13 @@ EOF
         data = <<-EOF
 tls:
   certificates:
-    - certFile: "/etc/traefik/certs/mesh/tls.crt"
-      keyFile: "/etc/traefik/certs/mesh/tls.key"
+    - certFile: "/local/certs/mesh/tls.crt"
+      keyFile: "/local/certs/mesh/tls.key"
   stores:
     default:
       defaultCertificate:
-        certFile: "/etc/traefik/certs/mesh/tls.crt"
-        keyFile: "/etc/traefik/certs/mesh/tls.key"
+        certFile: "/local/certs/mesh/tls.crt"
+        keyFile: "/local/certs/mesh/tls.key"
 EOF
 
         destination = "local/dynamic/tls.yml"
