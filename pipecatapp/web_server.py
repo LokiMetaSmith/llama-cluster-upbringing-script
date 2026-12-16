@@ -44,6 +44,14 @@ if __package__:
         build_self_improve_status,
         extract_nomad_failure,
     )
+    from .mtac_telemetry import (
+        discover_live_eval_targets,
+        get_primary_mtac_dir,
+        list_mtac_jobs,
+        read_mtac_telemetry,
+        run_live_model_eval,
+        validate_mtac_job_id,
+    )
 else:
     from pipecatapp.models import InternalChatRequest, SystemMessageRequest
     from pipecatapp.rate_limiter import RateLimiter
@@ -53,6 +61,14 @@ else:
         ClusterNodeFactory,
         build_self_improve_status,
         extract_nomad_failure,
+    )
+    from pipecatapp.mtac_telemetry import (
+        discover_live_eval_targets,
+        get_primary_mtac_dir,
+        list_mtac_jobs,
+        read_mtac_telemetry,
+        run_live_model_eval,
+        validate_mtac_job_id,
     )
 
 
@@ -1920,38 +1936,86 @@ async def save_workflow_definition(
 
 
 @app.get(
+    "/api/mtac/jobs",
+    summary="List MTaC Jobs & Live Eval Targets",
+    description="Lists recorded MTaC telemetry runs, Nomad MTaC jobs, and live cluster LLM endpoints.",
+    tags=["MTaC"],
+)
+async def get_mtac_jobs(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    nomad_jobs, live_targets = await asyncio.gather(
+        _nomad_api_get("/v1/jobs"),
+        discover_live_eval_targets(),
+        return_exceptions=True,
+    )
+    jobs = list_mtac_jobs(nomad_jobs=nomad_jobs if isinstance(nomad_jobs, list) else None)
+    return JSONResponse(
+        content={
+            "jobs": jobs,
+            "data_dir": get_primary_mtac_dir(),
+            "live_targets": live_targets if isinstance(live_targets, list) else [],
+        }
+    )
+
+
+@app.post(
+    "/api/mtac/eval/run",
+    summary="Run Live Cluster Model Benchmark Evaluation",
+    description="Executes a deterministic 5-prompt benchmark against an allowlisted cluster LLM endpoint and records MTaC telemetry.",
+    tags=["MTaC"],
+)
+async def trigger_mtac_live_eval(
+    request: Request,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    api_key: str = Security(get_api_key),
+    rate_limit: None = Depends(strict_limiter),
+):
+    enforce_admin_role(request)
+    body = payload if isinstance(payload, dict) else {}
+    model = body.get("model")
+    provider = body.get("provider")
+    base_url = body.get("base_url")
+    try:
+        result = await run_live_model_eval(
+            model=str(model) if model is not None else None,
+            provider=str(provider) if provider is not None else None,
+            base_url=str(base_url) if base_url is not None else None,
+        )
+        return JSONResponse(content=result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get(
     "/api/mtac/telemetry/{job_id}",
     summary="Get MTaC Telemetry",
-    description="Retrieves telemetry data (metrics.jsonl) for a specific MTaC Nomad job.",
+    description="Retrieves telemetry data (metrics.jsonl) for a specific MTaC Nomad or live eval job.",
     tags=["MTaC"],
 )
 async def get_mtac_telemetry(
     job_id: str,
-    api_key: str = Security(get_api_key),
-    rate_limit: None = Depends(strict_limiter),
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
-    import os
-    import json
-
-    # Sanitize job_id to prevent path traversal
-    if not job_id.replace("-", "").isalnum():
+    try:
+        safe_id = validate_mtac_job_id(job_id)
+    except ValueError:
         raise HTTPException(status_code=400, detail="Invalid job ID")
 
-    metrics_file = f"/opt/nomad/data/mtac/{job_id}/metrics.jsonl"
-    if not os.path.exists(metrics_file):
-        raise HTTPException(status_code=404, detail="Telemetry not found")
-
-    telemetry = []
     try:
-        with open(metrics_file, "r") as f:
-            for line in f:
-                if line.strip():
-                    telemetry.append(json.loads(line))
-        return {"job_id": job_id, "telemetry": telemetry}
+        data = read_mtac_telemetry(safe_id)
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"Failed to read telemetry: {str(e)}"
         )
+
+    if data is None:
+        raise HTTPException(status_code=404, detail="Telemetry not found")
+    return data
 
 
 def rewrite_webring_redirect_url(target_url: str, request: Request) -> str:

@@ -1,4 +1,5 @@
 import os
+import ssl
 import aiohttp
 
 import json
@@ -6,9 +7,29 @@ import asyncio
 import logging
 import uuid
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
+
+from pipecatapp.mtac_telemetry import get_primary_mtac_dir
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_nomad_cli_tls() -> Tuple[Optional[str], Optional[Tuple[str, str]], bool]:
+    ca_path = os.getenv("NOMAD_CACERT", "").strip() or "/etc/nomad.d/tls/ca.pem"
+    cert_path = os.getenv("NOMAD_CLIENT_CERT", "").strip()
+    key_path = os.getenv("NOMAD_CLIENT_KEY", "").strip()
+    if not cert_path or not key_path or cert_path.endswith("/cert.pem") or key_path.endswith("/key.pem"):
+        cert_path = "/etc/nomad.d/tls/cli.cert.pem"
+        key_path = "/etc/nomad.d/tls/cli.key.pem"
+
+    tls_ready = all(
+        os.path.isfile(p) and os.access(p, os.R_OK)
+        for p in (ca_path, cert_path, key_path)
+    )
+    if tls_ready:
+        return ca_path, (cert_path, key_path), True
+    return None, None, False
+
 
 class MTACPipelineOrchestrator:
     """
@@ -17,7 +38,16 @@ class MTACPipelineOrchestrator:
     """
     def __init__(self):
         cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
-        self.nomad_addr = os.getenv("NOMAD_ADDR", f"http://{cluster_ip}:4646")
+        ca_path, client_cert, tls_ready = _resolve_nomad_cli_tls()
+        self._nomad_ca = ca_path
+        self._nomad_client_cert = client_cert
+        env_addr = os.getenv("NOMAD_ADDR", "").strip().rstrip("/")
+        if env_addr:
+            self.nomad_addr = env_addr
+        else:
+            scheme = "https" if tls_ready else "http"
+            self.nomad_addr = f"{scheme}://{cluster_ip}:4646"
+        self.shared_mount_point = get_primary_mtac_dir()
         self._session = None
 
     async def close(self):
@@ -28,7 +58,16 @@ class MTACPipelineOrchestrator:
 
     def _get_session(self) -> aiohttp.ClientSession:
         if not self._session:
-            self._session = aiohttp.ClientSession()
+            if self.nomad_addr.startswith("https://") and self._nomad_ca and self._nomad_client_cert:
+                ssl_ctx = ssl.create_default_context(cafile=self._nomad_ca)
+                ssl_ctx.load_cert_chain(
+                    certfile=self._nomad_client_cert[0],
+                    keyfile=self._nomad_client_cert[1],
+                )
+                connector = aiohttp.TCPConnector(ssl=ssl_ctx)
+                self._session = aiohttp.ClientSession(connector=connector)
+            else:
+                self._session = aiohttp.ClientSession()
         return self._session
 
     def _generate_job_def(self, stage: str, job_id: str, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -36,7 +75,7 @@ class MTACPipelineOrchestrator:
         Generates a Nomad job definition for a given stage, supporting both mock and real ML container backends.
         """
         backend = config.get("backend", "mock").lower()
-        shared_mount_point = "/opt/nomad/data/mtac"
+        shared_mount_point = self.shared_mount_point
 
         if backend == "mock":
             driver = "docker"
@@ -200,7 +239,7 @@ class MTACPipelineOrchestrator:
             await self._dispatch_job(job_def)
             success = await self._wait_for_job_completion(job_id)
 
-            result = {
+            result: Dict[str, Any] = {
                 "stage": stage,
                 "job_id": job_id,
                 "status": "success" if success else "failed",
@@ -208,7 +247,7 @@ class MTACPipelineOrchestrator:
             }
 
             # Read telemetry from shared workspace
-            metrics_file = f"/opt/nomad/data/mtac/{job_id}/metrics.jsonl"
+            metrics_file = os.path.join(self.shared_mount_point, job_id, "metrics.jsonl")
             if os.path.exists(metrics_file):
                 telemetry = []
                 try:

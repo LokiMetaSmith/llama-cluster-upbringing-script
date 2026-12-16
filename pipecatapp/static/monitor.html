@@ -129,18 +129,35 @@
                 </div>
             </div>
 
-            <div id="tab-mtac" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto;">
-                <h2>Model Training as Code</h2>
-                <div style="margin-bottom: 20px; display: flex; gap: 10px;">
-                    <input type="text" id="mtac-job-id" placeholder="Enter Job ID (e.g., mtac-sft-...)" style="padding: 10px; flex: 1; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
-                    <button onclick="fetchMTaCTelemetry()" class="refresh-btn" style="padding: 10px 20px;">Load Telemetry</button>
+            <div id="tab-mtac" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+                    <h2 style="margin: 0;">Model Training as Code (MTaC)</h2>
+                    <button onclick="refreshMTaCJobs(true)" class="refresh-btn" style="width: auto; padding: 8px 16px;">Refresh Jobs</button>
                 </div>
 
-                <div style="display: flex; gap: 20px;">
-                    <div style="flex: 2; height: 400px; background: var(--panel-bg); padding: 15px; border: 1px solid var(--border-color); border-radius: 4px;">
+                <div id="mtac-action-banner" style="display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 6px; font-family: monospace; font-size: 0.85em;"></div>
+
+                <div style="margin-bottom: 12px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; background: var(--panel-bg); padding: 12px; border: 1px solid var(--border-color); border-radius: 4px;">
+                    <label for="mtac-eval-target" style="color: #8b949e; font-size: 0.85em;">Live Cluster Eval:</label>
+                    <select id="mtac-eval-target" style="padding: 8px 10px; flex: 1; min-width: 240px; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <option value="">Discovering live cluster models...</option>
+                    </select>
+                    <button id="mtac-run-eval-btn" onclick="runLiveMTaCEval()" class="refresh-btn" style="width: auto; padding: 8px 18px; background: #238636; border-color: #2ea043;">Run Live Eval</button>
+                </div>
+
+                <div style="margin-bottom: 20px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                    <select id="mtac-job-select" onchange="onMTaCJobSelectChange()" style="padding: 10px; flex: 1.4; min-width: 260px; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <option value="">Loading recorded MTaC jobs...</option>
+                    </select>
+                    <input type="text" id="mtac-job-id" placeholder="Enter Job ID (e.g., mtac-eval-... or mtac-sft-...)" style="padding: 10px; flex: 1; min-width: 220px; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                    <button onclick="fetchMTaCTelemetry()" class="refresh-btn" style="width: auto; padding: 10px 20px;">Load Telemetry</button>
+                </div>
+
+                <div style="display: flex; gap: 20px; flex-wrap: wrap;">
+                    <div style="flex: 2; min-width: 340px; height: 400px; background: var(--panel-bg); padding: 15px; border: 1px solid var(--border-color); border-radius: 4px;">
                         <canvas id="mtacChart"></canvas>
                     </div>
-                    <div style="flex: 1; background: var(--panel-bg); padding: 15px; border: 1px solid var(--border-color); border-radius: 4px; overflow-y: auto; max-height: 400px;">
+                    <div style="flex: 1; min-width: 280px; background: var(--panel-bg); padding: 15px; border: 1px solid var(--border-color); border-radius: 4px; overflow-y: auto; max-height: 400px;">
                         <h3 style="margin-top: 0; color: #58a6ff;">Evaluation Results</h3>
                         <pre id="mtac-eval-results" style="font-size: 0.85em; white-space: pre-wrap; margin: 0; color: #c9d1d9;">No data loaded.</pre>
                     </div>
@@ -213,6 +230,8 @@
                 window.cy.fit(undefined, 40);
             } else if (tab === 'self-improve') {
                 refreshSelfImproveAndFailures();
+            } else if (tab === 'mtac') {
+                refreshMTaCJobs(true);
             }
         }
 
@@ -447,82 +466,277 @@
             }
         });
 
-        async function fetchMTaCTelemetry() {
-            const jobId = document.getElementById('mtac-job-id').value.trim();
+        let mtacDiscoveredTargets = [];
+
+        function showMTaCBanner(msg, ok = true) {
+            const banner = document.getElementById('mtac-action-banner');
+            if (!banner) return;
+            banner.style.display = 'block';
+            banner.style.background = ok ? 'rgba(35, 134, 54, 0.18)' : 'rgba(248, 81, 73, 0.18)';
+            banner.style.border = ok ? '1px solid #2ea043' : '1px solid #f85149';
+            banner.style.color = ok ? '#7ee787' : '#ff7b72';
+            banner.textContent = msg;
+        }
+
+        function onMTaCJobSelectChange() {
+            const select = document.getElementById('mtac-job-select');
+            const input = document.getElementById('mtac-job-id');
+            if (select && input && select.value) {
+                input.value = select.value;
+                fetchMTaCTelemetry(select.value);
+            }
+        }
+
+        async function refreshMTaCJobs(autoLoadLatest = false) {
+            const select = document.getElementById('mtac-job-select');
+            const targetSelect = document.getElementById('mtac-eval-target');
+            const input = document.getElementById('mtac-job-id');
+            const evalPre = document.getElementById('mtac-eval-results');
+            try {
+                const res = await fetch('/api/mtac/jobs', { headers: getMonitorAuthHeaders() });
+                if (!res.ok) {
+                    showMTaCBanner(`Failed to list MTaC jobs (HTTP ${res.status})`, false);
+                    return;
+                }
+                const data = await res.json();
+                const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+                mtacDiscoveredTargets = Array.isArray(data.live_targets) ? data.live_targets : [];
+
+                if (targetSelect) {
+                    targetSelect.innerHTML = '';
+                    if (mtacDiscoveredTargets.length === 0) {
+                        const opt = document.createElement('option');
+                        opt.value = '';
+                        opt.textContent = 'No reachable cluster LLM targets found';
+                        targetSelect.appendChild(opt);
+                    } else {
+                        mtacDiscoveredTargets.forEach((t, idx) => {
+                            const opt = document.createElement('option');
+                            opt.value = String(idx);
+                            opt.textContent = `${t.provider} / ${t.model} (${t.base_url})`;
+                            targetSelect.appendChild(opt);
+                        });
+                    }
+                }
+
+                if (select) {
+                    const prevVal = select.value || (input ? input.value.trim() : '');
+                    select.innerHTML = '';
+                    if (jobs.length === 0) {
+                        const opt = document.createElement('option');
+                        opt.value = '';
+                        opt.textContent = 'No MTaC runs recorded yet — click Run Live Eval';
+                        select.appendChild(opt);
+                    } else {
+                        jobs.forEach(j => {
+                            const opt = document.createElement('option');
+                            opt.value = j.job_id;
+                            const metricText = j.accuracy !== null && j.accuracy !== undefined
+                                ? `acc=${(j.accuracy * 100).toFixed(1)}%`
+                                : (j.final_loss !== null && j.final_loss !== undefined ? `loss=${j.final_loss}` : j.status);
+                            opt.textContent = `${j.job_id} [${j.stage}] ${j.model || ''} (${metricText})`;
+                            select.appendChild(opt);
+                        });
+                        const chosen = jobs.some(j => j.job_id === prevVal) ? prevVal : jobs[0].job_id;
+                        select.value = chosen;
+                        if (input && !input.value.trim()) {
+                            input.value = chosen;
+                        }
+                        if (autoLoadLatest && chosen) {
+                            await fetchMTaCTelemetry(chosen);
+                        }
+                    }
+                }
+
+                if (jobs.length === 0 && evalPre && (!input || !input.value.trim())) {
+                    evalPre.textContent = `No recorded telemetry found under ${data.data_dir || '/opt/pipecatapp/mtac_data'}.\nSelect a live cluster model above and click "Run Live Eval" to record a real benchmark.`;
+                }
+            } catch (err) {
+                showMTaCBanner(`Error loading MTaC jobs: ${err.message}`, false);
+            }
+        }
+
+        async function runLiveMTaCEval() {
+            const btn = document.getElementById('mtac-run-eval-btn');
+            const targetSelect = document.getElementById('mtac-eval-target');
+            const origLabel = btn ? btn.textContent : 'Run Live Eval';
+            let payload = {};
+            if (targetSelect && targetSelect.value !== '' && mtacDiscoveredTargets[Number(targetSelect.value)]) {
+                const chosen = mtacDiscoveredTargets[Number(targetSelect.value)];
+                payload = {
+                    provider: chosen.provider,
+                    base_url: chosen.base_url,
+                    model: chosen.model,
+                };
+            }
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Running Live Eval...';
+            }
+            try {
+                const res = await fetch('/api/mtac/eval/run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...getMonitorAuthHeaders() },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showMTaCBanner(`Live eval failed (HTTP ${res.status}): ${data.detail || 'unknown error'}`, false);
+                    return;
+                }
+                const acc = data.summary && data.summary.accuracy !== null && data.summary.accuracy !== undefined
+                    ? `${(data.summary.accuracy * 100).toFixed(1)}%`
+                    : 'n/a';
+                showMTaCBanner(`Recorded live eval ${data.job_id} (accuracy=${acc})`, true);
+                const input = document.getElementById('mtac-job-id');
+                if (input && data.job_id) input.value = data.job_id;
+                await refreshMTaCJobs(false);
+                if (data.job_id) {
+                    const select = document.getElementById('mtac-job-select');
+                    if (select) select.value = data.job_id;
+                    renderMTaCTelemetryPayload(data);
+                }
+            } catch (err) {
+                showMTaCBanner(`Live eval request error: ${err.message}`, false);
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = origLabel;
+                }
+            }
+        }
+
+        function renderMTaCTelemetryPayload(data) {
+            const telemetry = Array.isArray(data.telemetry) ? data.telemetry : [];
+            const lossData = [];
+            const accuracyData = [];
+            const latencyData = [];
+            const evalData = [];
+
+            telemetry.forEach(entry => {
+                if (entry.stage === 'eval') {
+                    evalData.push(entry);
+                } else if (entry.stage === 'eval_step') {
+                    if (entry.cumulative_accuracy !== undefined && entry.cumulative_accuracy !== null) {
+                        accuracyData.push({ x: entry.step, y: Number((entry.cumulative_accuracy * 100).toFixed(1)) });
+                    }
+                    if (entry.latency_ms !== undefined && entry.latency_ms !== null) {
+                        latencyData.push({ x: entry.step, y: entry.latency_ms });
+                    }
+                } else if (entry.loss !== undefined) {
+                    lossData.push({ x: entry.step, y: entry.loss });
+                }
+            });
+
+            const evalPre = document.getElementById('mtac-eval-results');
+            if (evalData.length > 0) {
+                evalPre.textContent = JSON.stringify(evalData, null, 2);
+            } else if (telemetry.length > 0) {
+                evalPre.textContent = JSON.stringify(telemetry, null, 2);
+            } else {
+                evalPre.textContent = 'No evaluation data found in telemetry.';
+            }
+
+            const ctx = document.getElementById('mtacChart').getContext('2d');
+            if (mtacChartInstance) {
+                mtacChartInstance.destroy();
+            }
+
+            const isLiveEval = accuracyData.length > 0 || latencyData.length > 0;
+            const datasets = isLiveEval
+                ? [
+                    {
+                        label: 'Cumulative Accuracy (%)',
+                        data: accuracyData,
+                        borderColor: '#3fb950',
+                        backgroundColor: 'rgba(63, 185, 80, 0.15)',
+                        borderWidth: 2,
+                        yAxisID: 'y',
+                        fill: true,
+                        tension: 0.1,
+                    },
+                    {
+                        label: 'Step Latency (ms)',
+                        data: latencyData,
+                        borderColor: '#58a6ff',
+                        backgroundColor: 'rgba(88, 166, 255, 0.1)',
+                        borderWidth: 2,
+                        yAxisID: 'y1',
+                        fill: false,
+                        tension: 0.1,
+                    },
+                ]
+                : [
+                    {
+                        label: 'Training Loss',
+                        data: lossData,
+                        borderColor: '#58a6ff',
+                        backgroundColor: 'rgba(88, 166, 255, 0.1)',
+                        borderWidth: 2,
+                        yAxisID: 'y',
+                        fill: true,
+                        tension: 0.1,
+                    },
+                ];
+
+            const scales = {
+                x: {
+                    type: 'linear',
+                    title: { display: true, text: 'Step', color: '#c9d1d9' },
+                    ticks: { color: '#8b949e', stepSize: 1 },
+                    grid: { color: '#30363d' },
+                },
+                y: {
+                    title: { display: true, text: isLiveEval ? 'Accuracy (%)' : 'Loss', color: '#c9d1d9' },
+                    ticks: { color: '#8b949e' },
+                    grid: { color: '#30363d' },
+                    ...(isLiveEval ? { min: 0, max: 105 } : {}),
+                },
+            };
+            if (isLiveEval) {
+                scales.y1 = {
+                    position: 'right',
+                    title: { display: true, text: 'Latency (ms)', color: '#58a6ff' },
+                    ticks: { color: '#8b949e' },
+                    grid: { drawOnChartArea: false },
+                };
+            }
+
+            mtacChartInstance = new Chart(ctx, {
+                type: 'line',
+                data: { datasets },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales,
+                    plugins: {
+                        legend: { labels: { color: '#c9d1d9' } },
+                    },
+                },
+            });
+            window.mtacChartInstance = mtacChartInstance;
+        }
+
+        async function fetchMTaCTelemetry(explicitJobId) {
+            const input = document.getElementById('mtac-job-id');
+            const select = document.getElementById('mtac-job-select');
+            const jobId = (explicitJobId || (input ? input.value.trim() : '') || (select ? select.value.trim() : '')).trim();
             if (!jobId) return;
+            if (input) input.value = jobId;
 
             try {
-                const response = await fetch(`/api/mtac/telemetry/${jobId}`);
+                const response = await fetch(`/api/mtac/telemetry/${encodeURIComponent(jobId)}`, {
+                    headers: getMonitorAuthHeaders(),
+                });
                 if (!response.ok) {
                     const errTxt = await response.text();
                     throw new Error(`Telemetry not found or error loading: ${errTxt}`);
                 }
 
                 const data = await response.json();
-                const telemetry = data.telemetry;
-
-                const lossData = [];
-                const evalData = [];
-
-                telemetry.forEach(entry => {
-                    if (entry.stage === 'eval') {
-                        evalData.push(entry);
-                    } else if (entry.loss !== undefined) {
-                        lossData.push({x: entry.step, y: entry.loss});
-                    }
-                });
-
-                // Update Eval Results
-                const evalPre = document.getElementById('mtac-eval-results');
-                if (evalData.length > 0) {
-                    evalPre.textContent = JSON.stringify(evalData, null, 2);
-                } else {
-                    evalPre.textContent = 'No evaluation data found in telemetry.';
-                }
-
-                // Update Chart
-                const ctx = document.getElementById('mtacChart').getContext('2d');
-                if (mtacChartInstance) {
-                    mtacChartInstance.destroy();
-                }
-
-                mtacChartInstance = new Chart(ctx, {
-                    type: 'line',
-                    data: {
-                        datasets: [{
-                            label: 'Training Loss',
-                            data: lossData,
-                            borderColor: '#58a6ff',
-                            backgroundColor: 'rgba(88, 166, 255, 0.1)',
-                            borderWidth: 2,
-                            fill: true,
-                            tension: 0.1
-                        }]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: {
-                            x: {
-                                type: 'linear',
-                                title: { display: true, text: 'Step', color: '#c9d1d9' },
-                                ticks: { color: '#8b949e' },
-                                grid: { color: '#30363d' }
-                            },
-                            y: {
-                                title: { display: true, text: 'Loss', color: '#c9d1d9' },
-                                ticks: { color: '#8b949e' },
-                                grid: { color: '#30363d' }
-                            }
-                        },
-                        plugins: {
-                            legend: { labels: { color: '#c9d1d9' } }
-                        }
-                    }
-                });
-
+                renderMTaCTelemetryPayload(data);
             } catch (err) {
-                alert(err.message);
+                showMTaCBanner(err.message, false);
             }
         }
 
