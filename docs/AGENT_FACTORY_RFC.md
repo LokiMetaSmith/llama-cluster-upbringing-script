@@ -2,7 +2,7 @@
 
 **Status:** Draft / Prototype Scaffolding  
 **Date:** 2026-11-29  
-**Target Infrastructure:** `llama-cluster-upbringing-script` (Ansible, Nomad, Consul, Tailscale/Headscale Mesh, Forgejo)
+**Target Infrastructure:** `llama-cluster-upbringing-script` (Ansible, Nomad, Consul, Tailscale/Headscale Mesh, Forgejo, Radicle federated mesh)
 
 ---
 
@@ -134,13 +134,22 @@ Ephemeral worktrees are destroyed after every job; durable knowledge must be pro
 
 ---
 
+### 3.5 Federated Git Mesh & Selective Update Decisions (Forgejo $\rightarrow$ Radicle)
+
+As `ansible/roles/radicle/` (`radicle-node` `:8776`, `radicle-http` `:8080`) comes online alongside local **Forgejo** (`:3002`) and external **GitHub** mirrors, **no single Git repository acts as a permanent global source of truth**. Instead, repositories operate as a federation of self-hosted peers exchanging patches and branches over the Tailscale mesh:
+
+1. **Per-Agent Selective Intake (`review_required` $\rightarrow$ `accept_candidate` / `reject`):** Each agent or cluster node pulls candidate PRs or Radicle patches into isolated non-protected review branches (`peer/*`), validates them locally against `scripts/oracle_gate.py`, its hardware/topology constraints, and security invariants (`AGENTS.md`), and independently decides whether to accept, cherry-pick, defer, or reject each change.
+2. **Bidirectional Mirror & PR Promotion (`scripts/federated_pr_sync.py`):**
+   - `peers`: lists configured git remotes and federated peers (`github`, `forgejo`, `radicle`) with their trust policies.
+   - `sync-mirror`: pulls verified upstream changes (e.g., GitHub `origin/main`) down into local Forgejo (`http://100.64.0.1:3002`).
+   - `list-prs` / `pull-pr <N> --verify`: fetches a local Forgejo PR into `peer/forgejo-pr-<N>` and gates acceptance with `oracle_gate.py`.
+   - `push-pr <ref> --target-branch <agent/...>`: re-runs `oracle_gate.py` in a detached worktree before pushing any reviewed PR branch upstream to GitHub (optionally opening a GitHub PR via `gh`) or another federated peer — never pushing directly to `main`, `master`, or `production`.
+
+---
+
 ## 4. Phased Rollout Plan
 
 1. **Phase 1 (Complete):** Author this RFC (`docs/AGENT_FACTORY_RFC.md`).
-2. **Phase 2 (Prototype Scaffolding):**
-   - `scripts/agent_worktree.sh` + `tests/unit/test_agent_worktree.py`.
-   - `ansible/roles/lightweight_auth_proxy/files/safe_outputs_schema.json` + validation unit test.
-   - Document new Ansible variables and planned Nomad job templates in `AGENTS.md`.
-3. **Phase 3 (Future PR — Sidecar & Dispatcher):**
-   - Extend `ansible/roles/lightweight_auth_proxy/files/src/main.rs` with an HTTP intent endpoint validating against `safe_outputs_schema.json`.
-   - Add `ansible/roles/forgejo_dispatcher/` Nomad job to listen for `status/ready` + `stage/*` webhooks and dispatch parameterized `agent-runner` jobs.
+2. **Phase 2 (Complete):** `scripts/agent_worktree.sh`, `safe_outputs_schema.json`, `scripts/self_configure.py`, `scripts/self_improve_loop.py`, and `scripts/safe_outputs_executor.py` deployed with unit tests.
+3. **Phase 3 (Complete):** Live Forgejo (`:3002`), `memory_service` (`:8000`), Prometheus/Grafana observability, and `scripts/federated_pr_sync.py` bidirectional PR bridge.
+4. **Phase 4 (Planned — Federated Radicle Mesh):** Wire `rad://` peer discovery and cryptographic patch verification into `scripts/federated_pr_sync.py` so cluster nodes selectively accept or reject patches from peer Radicle nodes without relying on a central Git server.

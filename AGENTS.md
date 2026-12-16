@@ -232,7 +232,12 @@ Refer to [docs/AGENT_FACTORY_RFC.md](docs/AGENT_FACTORY_RFC.md) for the full des
 
 ### Key Scaffolding Files
 - `scripts/agent_worktree.sh` — Standalone CLI wrapper (`session-id`, `create`, `status`, `cleanup`) managing bare mirror clones, deterministic session IDs (`.agent_session.json`), and isolated per-issue worktrees.
+- `scripts/federated_pr_sync.py` — Bidirectional PR/mirror CLI (`peers`, `list-prs`, `sync-mirror`, `pull-pr`, `push-pr`) bridging local Forgejo, upstream GitHub, and future Radicle peers with `oracle_gate.py` checks and branch protection.
 - `ansible/roles/lightweight_auth_proxy/files/safe_outputs_schema.json` — JSON Schema (Draft 2020-12) validating untrusted agent intent manifests (`create_issue`, `comment_issue`, `open_pull_request`, `add_label`, `promote_memory`) with hard caps (`max_issues <= 3`, `max_prs <= 1`) and branch protection (`agent/*` -> `main`).
+
+### Federated Git Mesh & Selective Updates (Radicle Direction)
+- With **Radicle** (`ansible/roles/radicle/`, `radicle-node` `:8776`, `radicle-http` `:8080`) being integrated alongside Forgejo (`:3002`) and GitHub, the cluster is moving away from a single global source-of-truth Git repo toward a **federated mesh of self-hosted repositories**.
+- Every agent and cluster node treats external/peer PRs and Radicle patches as **selective update candidates**: pull into isolated review refs (`peer/*`), verify locally with `scripts/oracle_gate.py` against node/hardware constraints (`scripts/federated_pr_sync.py pull-pr <N> --verify`), and independently decide whether to accept or reject before promoting upstream (`push-pr`).
 
 ### Planned Ansible Variables
 | Variable | Default / Example | Purpose |

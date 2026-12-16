@@ -47,3 +47,4 @@ The `analysis/` directory contains strategic technical reviews, system compariso
 *   **[Heretic Evaluation](analysis/heretic_evaluation.md)**: Implemented (Heretic tool exists)
 *   **[Review Report](analysis/review_report.md)**: Completed (Review completed and path corrections applied)
 *   **[Pirateface Swarm Seeding](pirateface_seeding.md)**: Implemented (Opt-in BitTorrent seeding layer, additive to the IPFS/HF path)
+*   **[Agent Factory & Federated Git RFC](AGENT_FACTORY_RFC.md)**: Design & rollout for Safe-Outputs isolation, Forgejo PR automation, and federated Radicle selective updates (`scripts/federated_pr_sync.py`)
