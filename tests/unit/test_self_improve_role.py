@@ -273,9 +273,9 @@ def test_monitoring_stack_mtls_consul_alertmanager_node_exporter_and_dashboard()
     nomad_job = next(j for j in prom_cfg["scrape_configs"] if j["job_name"] == "nomad")
     assert nomad_job["scheme"] == "https"
     assert nomad_job["tls_config"] == {
-        "ca_file": "/secrets/nomad-ca.pem",
-        "cert_file": "/secrets/nomad-cli.cert.pem",
-        "key_file": "/secrets/nomad-cli.key.pem",
+        "ca_file": "/etc/prometheus/nomad-tls/ca.pem",
+        "cert_file": "/etc/prometheus/nomad-tls/cli.cert.pem",
+        "key_file": "/etc/prometheus/nomad-tls/cli.key.pem",
     }
     assert "insecure_skip_verify" not in nomad_job["tls_config"]
 
@@ -288,8 +288,9 @@ def test_monitoring_stack_mtls_consul_alertmanager_node_exporter_and_dashboard()
         "r",
         encoding="utf-8",
     ).read()
-    assert "cli.cert.pem" in prom_nomad_tpl
-    assert "cli.key.pem" in prom_nomad_tpl
+    assert "/etc/prometheus/nomad-tls" in prom_nomad_tpl
+    assert 'options = ["rbind", "ro"]' in prom_nomad_tpl
+    assert 'file "' not in prom_nomad_tpl
     assert "/cert.pem" not in prom_nomad_tpl
     assert "/key.pem" not in prom_nomad_tpl
 
@@ -328,4 +329,7 @@ def test_monitoring_stack_mtls_consul_alertmanager_node_exporter_and_dashboard()
         encoding="utf-8",
     ).read()
     assert "self_improve_dashboard.json" in mon_tasks_text
+    assert "prometheus/tls" in mon_tasks_text
+    assert "cli.cert.pem" in mon_tasks_text
+    assert "cli.key.pem" in mon_tasks_text
     assert mon_tasks_text.count('environment: "{{ nomad_cli_env }}"') >= 4

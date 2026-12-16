@@ -20,9 +20,9 @@ scrape_configs:
 {% if nomad_protocol | default('https') == 'https' %}
     scheme: https
     tls_config:
-      ca_file: /secrets/nomad-ca.pem
-      cert_file: /secrets/nomad-cli.cert.pem
-      key_file: /secrets/nomad-cli.key.pem
+      ca_file: /etc/prometheus/nomad-tls/ca.pem
+      cert_file: /etc/prometheus/nomad-tls/cli.cert.pem
+      key_file: /etc/prometheus/nomad-tls/cli.key.pem
 {% endif %}
     consul_sd_configs:
       - server: '{{ cluster_ip }}:{{ consul_http_port }}'

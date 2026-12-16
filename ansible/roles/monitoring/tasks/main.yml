@@ -316,6 +316,31 @@
   ansible.builtin.set_fact:
     consul_sd_token: "{{ (consul_mgmt_token_slurp.content | b64decode | trim) if (consul_mgmt_token_slurp is defined and consul_mgmt_token_slurp.content is defined) else (consul_bootstrap_token | default('')) }}"
 
+- name: Prepare Prometheus Nomad CLI TLS directory
+  ansible.builtin.file:
+    path: "{{ nomad_volumes_dir }}/prometheus/tls"
+    state: directory
+    owner: "65534"
+    group: "65534"
+    mode: "0700"
+  become: yes
+  when: nomad_cli_cert_stat.stat.exists and not ansible_check_mode
+
+- name: Copy Nomad CLI TLS certs for Prometheus scrape mTLS
+  ansible.builtin.copy:
+    src: "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/{{ item.name }}"
+    dest: "{{ nomad_volumes_dir }}/prometheus/tls/{{ item.name }}"
+    remote_src: true
+    owner: "65534"
+    group: "65534"
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: "ca.pem", mode: "0444" }
+    - { name: "cli.cert.pem", mode: "0444" }
+    - { name: "cli.key.pem", mode: "0400" }
+  become: yes
+  when: nomad_cli_cert_stat.stat.exists and not ansible_check_mode
+
 - name: Deploy Prometheus
   block:
     - name: Template prometheus job
