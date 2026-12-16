@@ -26,11 +26,13 @@ job "alertmanager" {
       driver = "containerd-driver"
 
       config {
-        image = "prom/alertmanager:v{{ alertmanager_version }}"
+        image        = "prom/alertmanager:v{{ alertmanager_version }}"
+        host_network = true
         args = [
           "--config.file=/local/alertmanager.yml",
           "--storage.path=/alertmanager",
           "--web.external-url=http://{{ cluster_ip }}:{{ alertmanager_port }}/alertmanager",
+          "--web.listen-address={{ cluster_ip }}:{{ alertmanager_port }}",
           "--web.route-prefix=/alertmanager",
           "--cluster.listen-address="
         ]

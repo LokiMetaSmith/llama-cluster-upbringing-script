@@ -55,6 +55,13 @@
     mode: '0644'
   become: yes
 
+- name: Copy Self-Improve & Cluster Topology Dashboard
+  ansible.builtin.copy:
+    src: self_improve_dashboard.json
+    dest: "{{ nomad_volumes_dir }}/grafana/dashboards/self_improve_dashboard.json"
+    mode: '0644'
+  become: yes
+
 - name: Allow Monitoring ports in UFW
   ansible.builtin.command: ufw allow {{ item }}/tcp
   become: yes
@@ -77,11 +84,7 @@
     - name: Run node-exporter job
       ansible.builtin.command:
         cmd: /usr/local/bin/nomad job run -detach {{ nomad_jobs_dir }}/node-exporter.nomad
-      environment:
-        NOMAD_ADDR: "{{ nomad_protocol | default('https') }}://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/ca.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_CERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.cert.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_KEY: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.key.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
+      environment: "{{ nomad_cli_env }}"
       changed_when: true
 
 - name: Deploy Beszel
@@ -298,11 +301,7 @@
     - name: Run alertmanager job
       ansible.builtin.command:
         cmd: /usr/local/bin/nomad job run -detach {{ nomad_jobs_dir }}/alertmanager.nomad
-      environment:
-        NOMAD_ADDR: "{{ nomad_protocol | default('https') }}://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/ca.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_CERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.cert.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_KEY: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.key.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
+      environment: "{{ nomad_cli_env }}"
       changed_when: true
 
 - name: Read Consul management token for Prometheus service discovery
@@ -343,9 +342,5 @@
     - name: Run grafana job
       ansible.builtin.command:
         cmd: /usr/local/bin/nomad job run -detach {{ nomad_jobs_dir }}/grafana.nomad
-      environment:
-        NOMAD_ADDR: "{{ nomad_protocol | default('https') }}://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/ca.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_CERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.cert.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_KEY: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.key.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
+      environment: "{{ nomad_cli_env }}"
       changed_when: true

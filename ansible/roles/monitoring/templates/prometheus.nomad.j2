@@ -58,6 +58,29 @@ EOF
         change_mode = "restart"
       }
 
+{% if nomad_protocol | default('https') == 'https' %}
+      template {
+        data        = "{{ '{{' }} file \"{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/ca.pem\" {{ '}}' }}"
+        destination = "secrets/nomad-ca.pem"
+        perms       = "0644"
+        change_mode = "restart"
+      }
+
+      template {
+        data        = "{{ '{{' }} file \"{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.cert.pem\" {{ '}}' }}"
+        destination = "secrets/nomad-cli.cert.pem"
+        perms       = "0644"
+        change_mode = "restart"
+      }
+
+      template {
+        data        = "{{ '{{' }} file \"{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/cli.key.pem\" {{ '}}' }}"
+        destination = "secrets/nomad-cli.key.pem"
+        perms       = "0644"
+        change_mode = "restart"
+      }
+{% endif %}
+
       resources {
         cpu    = 200
         memory = 256

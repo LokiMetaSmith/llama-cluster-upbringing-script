@@ -8,5 +8,5 @@ route:
 receivers:
   - name: 'pipecat-webhook'
     webhook_configs:
-      - url: 'http://pipecatapp.service.consul:{{ pipecat_port }}/webhook'
+      - url: 'http://{{ cluster_ip }}:{{ pipecat_port }}/webhook'
         send_resolved: true

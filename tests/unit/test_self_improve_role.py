@@ -244,3 +244,88 @@ def test_self_improve_forgejo_token_file_and_apply_enabled():
     assert group_vars["self_improve_open_pr"] is True
     assert group_vars["self_improve_apply_intents"] is True
     assert group_vars["agent_factory_forgejo_token_file"] == "/var/lib/agent-factory/forgejo_token"
+
+
+def test_monitoring_stack_mtls_consul_alertmanager_node_exporter_and_dashboard():
+    server_hcl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "nomad", "templates", "server.hcl.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "prometheus_metrics" in server_hcl
+    assert "prometheus_metrics         = true" in server_hcl or "prometheus_metrics = true" in server_hcl
+
+    env = jinja2.Environment()
+    prom_src = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "templates", "prometheus.yml.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    rendered_yml = env.from_string(prom_src).render(
+        cluster_ip="100.64.0.1",
+        consul_http_port=8500,
+        pipecat_port=8007,
+        nomad_protocol="https",
+        consul_sd_token="tok-abc",
+    )
+    assert "${1}" not in rendered_yml
+    prom_cfg = yaml.safe_load(rendered_yml)
+    nomad_job = next(j for j in prom_cfg["scrape_configs"] if j["job_name"] == "nomad")
+    assert nomad_job["scheme"] == "https"
+    assert nomad_job["tls_config"] == {
+        "ca_file": "/secrets/nomad-ca.pem",
+        "cert_file": "/secrets/nomad-cli.cert.pem",
+        "key_file": "/secrets/nomad-cli.key.pem",
+    }
+    assert "insecure_skip_verify" not in nomad_job["tls_config"]
+
+    consul_job = next(j for j in prom_cfg["scrape_configs"] if j["job_name"] == "consul")
+    assert consul_job["relabel_configs"][0]["replacement"] == "$1:8500"
+    assert consul_job["authorization"] == {"type": "Bearer", "credentials": "tok-abc"}
+
+    prom_nomad_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "templates", "prometheus.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "cli.cert.pem" in prom_nomad_tpl
+    assert "cli.key.pem" in prom_nomad_tpl
+    assert "/cert.pem" not in prom_nomad_tpl
+    assert "/key.pem" not in prom_nomad_tpl
+
+    am_nomad_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "templates", "alertmanager.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "host_network = true" in am_nomad_tpl
+    assert "--web.listen-address=" in am_nomad_tpl
+
+    ne_nomad_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "templates", "node-exporter.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "host_network = true" in ne_nomad_tpl
+    assert 'options = ["rbind", "ro"]' in ne_nomad_tpl
+    assert "network_mode" not in ne_nomad_tpl
+    assert "readonly = true" not in ne_nomad_tpl
+
+    dash = json.loads(
+        open(
+            os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "files", "self_improve_dashboard.json"),
+            "r",
+            encoding="utf-8",
+        ).read()
+    )
+    assert dash["uid"] == "self-improve-cluster"
+    exprs = {t["expr"] for p in dash["panels"] for t in p.get("targets", [])}
+    assert {"cluster_services_by_state", "self_improve_circuit_breaker_active", "self_improve_runs_24h", "up"}.issubset(exprs)
+
+    mon_tasks_text = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "tasks", "main.yml"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "self_improve_dashboard.json" in mon_tasks_text
+    assert mon_tasks_text.count('environment: "{{ nomad_cli_env }}"') >= 4
