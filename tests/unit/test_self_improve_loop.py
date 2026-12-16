@@ -390,3 +390,108 @@ def test_run_pi_in_worktree_returns_124_on_timeout(tmp_path):
     ):
         rc = self_improve_loop.run_pi_in_worktree(str(tmp_path), "hello", timeout=5)
     assert rc == 124
+
+
+def test_push_branch_to_forgejo_uses_env_header_and_guards_branch(tmp_path):
+    from unittest.mock import MagicMock, patch
+
+    assert (
+        self_improve_loop.push_branch_to_forgejo(
+            str(tmp_path), "http://100.64.0.1:3002", "secret-tok", "owner/repo", "main"
+        )
+        is False
+    )
+
+    with patch.object(
+        self_improve_loop.subprocess,
+        "run",
+        return_value=MagicMock(returncode=0, stdout="", stderr=""),
+    ) as mock_run:
+        ok = self_improve_loop.push_branch_to_forgejo(
+            str(tmp_path),
+            "http://100.64.0.1:3002/",
+            "secret-tok",
+            "LokiMetaSmith/llama-cluster-upbringing-script",
+            "agent/repo-issue-5-implement",
+        )
+    assert ok is True
+    cmd = mock_run.call_args.args[0]
+    assert cmd == [
+        "git",
+        "push",
+        "http://100.64.0.1:3002/LokiMetaSmith/llama-cluster-upbringing-script.git",
+        "HEAD:refs/heads/agent/repo-issue-5-implement",
+    ]
+    assert "secret-tok" not in " ".join(cmd)
+    env = mock_run.call_args.kwargs["env"]
+    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert env["GIT_CONFIG_KEY_1"] == "http.extraHeader"
+    assert env["GIT_CONFIG_VALUE_1"].startswith("Authorization: Basic ")
+
+
+def test_main_open_pr_pushes_and_omits_duplicate_pr_intent(tmp_path):
+    from unittest.mock import patch
+
+    wt_dir = tmp_path / "wt"
+    wt_dir.mkdir()
+    af_dir = tmp_path / "af"
+    history = tmp_path / "history.jsonl"
+    tok_file = tmp_path / "forgejo_token"
+    tok_file.write_text("tok-from-file\n", encoding="utf-8")
+    session = {
+        "session_id": "aaaa1111bbbb2222",
+        "repo": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 5,
+        "stage": "implement",
+        "branch": "agent/repo-issue-5-implement",
+        "worktree_path": str(wt_dir),
+    }
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "FORGEJO_URL": "http://100.64.0.1:3002",
+                "FORGEJO_TOKEN_FILE": str(tok_file),
+            },
+            clear=False,
+        ),
+        patch("self_improve_loop.create_worktree", return_value=session),
+        patch("self_improve_loop.run_pi_in_worktree", return_value=0),
+        patch("self_improve_loop.get_worktree_changed_files", return_value=["README.md"]),
+        patch("self_improve_loop.verify_worktree", return_value={"passed": True}),
+        patch("self_improve_loop._commit_worktree_changes", return_value=True),
+        patch("self_improve_loop.push_branch_to_forgejo", return_value=True) as mock_push,
+        patch(
+            "self_improve_loop.open_forgejo_pr",
+            return_value="http://100.64.0.1:3002/LokiMetaSmith/llama-cluster-upbringing-script/pulls/7",
+        ) as mock_pr,
+        patch("self_improve_loop.cleanup_worktree"),
+    ):
+        rc = self_improve_loop.main(
+            [
+                "--task",
+                "Fix doc",
+                "--issue",
+                "5",
+                "--worktree-base-dir",
+                str(af_dir),
+                "--history-file",
+                str(history),
+                "--open-pr",
+            ]
+        )
+
+    assert rc == 0
+    assert mock_push.call_count == 1
+    assert mock_pr.call_count == 1
+    assert mock_push.call_args.args[2] == "tok-from-file"
+
+    manifest = json.loads((af_dir / "intents" / "aaaa1111bbbb2222.json").read_text(encoding="utf-8"))
+    actions = [item["action"] for item in manifest["intents"]]
+    assert actions == ["promote_memory"]
+    assert "pulls/7" in manifest["intents"][0]["content"]
+
+    traj = json.loads(history.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert traj["status"] == "pr_opened"
+    assert traj["pr_url"].endswith("/pulls/7")

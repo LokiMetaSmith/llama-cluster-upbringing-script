@@ -305,3 +305,85 @@ def test_run_self_configure_probes_strong_model_and_falls_back_when_unresponsive
     assert cfg_ok["capabilities"]["strong_model_responsive"] is True
     assert cfg_ok["selected_model"] == "strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL"
     assert cfg_ok["selection_reason"] == "preferred_strong_model"
+
+
+def test_probe_model_slot_busy_and_multimodel_fallback(tmp_path):
+    endpoints = "strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1"
+
+    def fake_get(url, headers=None, timeout=3):
+        if "8080/v1/models" in url:
+            return 200, {
+                "data": [
+                    {"id": "Qwen4-35B-A3B-UD-Q4_K_XL", "status": {"value": "loaded"}},
+                    {"id": "unsloth/Qwen3.6-27B-MTP-GGUF:BF16", "status": {"value": "unloaded"}},
+                    {"id": "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M", "status": {"value": "unloaded"}},
+                    {"id": "unsloth/Qwen3.5-4B-GGUF:Q4_K_XL", "status": {"value": "unloaded"}},
+                ]
+            }
+        if "8091/v1/models" in url:
+            return 200, {"models": ["LFM2.5-1.2B"]}
+        if "/slots?model=Qwen4-35B-A3B-UD-Q4_K_XL" in url:
+            return 200, [{"id": 0, "is_processing": True}]
+        if "/slots?model=mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M" in url:
+            return 200, [{"id": 0, "is_processing": False}]
+        return None, None
+
+    with patch.object(self_configure, "_http_get_json", side_effect=fake_get):
+        assert self_configure.probe_model_slot_busy("http://192.168.1.229:8080/v1", "Qwen4-35B-A3B-UD-Q4_K_XL") is True
+        assert (
+            self_configure.probe_model_slot_busy(
+                "http://192.168.1.229:8080/v1",
+                "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M",
+            )
+            is False
+        )
+        assert self_configure.probe_model_slot_busy("http://192.168.1.229:8080/v1", "unknown-model") is None
+
+    probed_completions = []
+
+    def fake_probe_completion(base_url, model_id, api_key="dummy", timeout=8):
+        probed_completions.append(model_id)
+        return model_id == "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M"
+
+    with (
+        patch.object(self_configure, "_http_get_json", side_effect=fake_get),
+        patch.object(self_configure, "_http_check_ok", return_value=True),
+        patch.object(self_configure, "probe_chat_completion", side_effect=fake_probe_completion),
+    ):
+        cfg = self_configure.run_self_configure(
+            worktree_base_dir=str(tmp_path / "af_multi"),
+            pi_models_path=str(tmp_path / "models_multi.json"),
+            endpoints_spec=endpoints,
+            prefer_strong=True,
+        )
+
+    assert cfg["capabilities"]["strong_model_responsive"] is True
+    assert cfg["selected_model"] == "strix-halo/mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M"
+    assert cfg["selection_reason"] == "fallback_secondary_strong_model"
+    assert probed_completions == ["mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M"]
+    assert cfg["probed_strong_models"] == [
+        {"model": "strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL", "status": "busy"},
+        {"model": "strix-halo/mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M", "status": "ok"},
+    ]
+
+
+def test_resolve_forgejo_token_priority_and_file(tmp_path):
+    tok_file = tmp_path / "forgejo_token"
+    tok_file.write_text("file-tok-999\n", encoding="utf-8")
+
+    with patch.dict(os.environ, {"FORGEJO_TOKEN_FILE": str(tok_file)}, clear=True):
+        assert self_configure._resolve_forgejo_token() == "file-tok-999"
+
+    with patch.dict(
+        os.environ,
+        {"FORGEJO_API_TOKEN": "api-tok-222", "FORGEJO_TOKEN_FILE": str(tok_file)},
+        clear=True,
+    ):
+        assert self_configure._resolve_forgejo_token() == "api-tok-222"
+
+    with patch.dict(
+        os.environ,
+        {"FORGEJO_TOKEN": "tok-111", "FORGEJO_API_TOKEN": "api-tok-222"},
+        clear=True,
+    ):
+        assert self_configure._resolve_forgejo_token() == "tok-111"

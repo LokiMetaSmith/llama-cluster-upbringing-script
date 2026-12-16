@@ -333,13 +333,14 @@ semantic_router_port: 8082
 
 # -- Agent Factory & Self-Improvement Loop Configuration --
 agent_factory_worktree_base_dir: "/var/lib/agent-factory"
+agent_factory_forgejo_token_file: "/var/lib/agent-factory/forgejo_token"
 agent_factory_max_daily_runs: 10
 agent_factory_max_issues_per_run: 3
 agent_factory_max_prs_per_run: 1
 self_improve_cron: "0 3 * * *"
 meta_reflect_cron: "0 4 * * 0"
-self_improve_open_pr: false
-self_improve_apply_intents: false
+self_improve_open_pr: true
+self_improve_apply_intents: true
 self_improve_pi_model: "auto"
 self_improve_llm_endpoints: "strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1"
 self_improve_strix_halo_base_url: ""

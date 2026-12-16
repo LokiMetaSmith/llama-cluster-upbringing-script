@@ -173,6 +173,68 @@ def _collect_manifest_scan_violations(manifest: Dict[str, Any], patch_text: str)
     return violations
 
 
+def _resolve_forgejo_token() -> str:
+    """Resolve Forgejo API token from env vars or FORGEJO_TOKEN_FILE."""
+    for var_name in ("FORGEJO_TOKEN", "FORGEJO_API_TOKEN"):
+        val = os.environ.get(var_name, "").strip()
+        if val:
+            return val
+    token_file = os.environ.get("FORGEJO_TOKEN_FILE", "").strip()
+    if token_file and os.path.isfile(token_file):
+        try:
+            with open(token_file, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    cleaned = line.strip()
+                    if cleaned:
+                        return cleaned
+        except OSError:
+            return ""
+    return ""
+
+
+def _resolve_forgejo_label_ids(
+    base_forgejo: str,
+    repo_slug: str,
+    headers: Dict[str, str],
+    labels: List[Any],
+    timeout: int,
+) -> List[int]:
+    """Resolve string or integer Forgejo label references to repository label IDs."""
+    if not labels:
+        return []
+    if all(isinstance(lbl, int) and not isinstance(lbl, bool) for lbl in labels):
+        return [int(lbl) for lbl in labels]
+
+    name_to_id: Dict[str, int] = {}
+    if base_forgejo and repo_slug:
+        try:
+            resp = requests.get(
+                f"{base_forgejo}/api/v1/repos/{repo_slug}/labels",
+                headers=headers,
+                timeout=timeout,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    for item in data:
+                        if isinstance(item, dict) and isinstance(item.get("id"), int):
+                            name = str(item.get("name") or "").strip().lower()
+                            if name:
+                                name_to_id[name] = int(item["id"])
+        except (requests.RequestException, ValueError):
+            name_to_id = {}
+
+    resolved: List[int] = []
+    for raw in labels:
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            resolved.append(raw)
+        elif isinstance(raw, str):
+            lid = name_to_id.get(raw.strip().lower())
+            if lid is not None:
+                resolved.append(lid)
+    return resolved
+
+
 def _dispatch_intent(
     intent: Dict[str, Any],
     manifest: Dict[str, Any],
@@ -181,6 +243,7 @@ def _dispatch_intent(
     memory_service_url: str,
     timeout: int,
     memory_service_healthy: Optional[bool] = None,
+    forgejo_healthy: Optional[bool] = None,
 ) -> Dict[str, Any]:
     action = str(intent["action"])
     repo_slug = str(manifest["repo_slug"])
@@ -191,6 +254,8 @@ def _dispatch_intent(
     }
 
     if action in {"open_pull_request", "create_issue", "comment_issue", "add_label"}:
+        if forgejo_healthy is False:
+            return {"action": action, "status": "deferred_service_unhealthy"}
         if not base_forgejo or not forgejo_token:
             raise RuntimeError(f"FORGEJO_URL and FORGEJO_TOKEN are required for action '{action}'.")
 
@@ -203,6 +268,8 @@ def _dispatch_intent(
             "base": intent["target_branch"],
         }
         resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        if resp.status_code == 409:
+            return {"action": action, "status": "already_exists"}
         resp.raise_for_status()
         data = resp.json() if resp.content else {}
         return {"action": action, "status": "ok", "html_url": data.get("html_url")}
@@ -211,7 +278,11 @@ def _dispatch_intent(
         url = f"{base_forgejo}/api/v1/repos/{repo_slug}/issues"
         payload = {"title": intent["title"], "body": intent["body"]}
         if intent.get("labels"):
-            payload["labels"] = intent["labels"]
+            label_ids = _resolve_forgejo_label_ids(
+                base_forgejo, repo_slug, headers, list(intent["labels"]), timeout
+            )
+            if label_ids:
+                payload["labels"] = label_ids
         resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
         resp.raise_for_status()
         data = resp.json() if resp.content else {}
@@ -226,8 +297,13 @@ def _dispatch_intent(
 
     if action == "add_label":
         issue_num = intent["issue_number"]
+        label_ids = _resolve_forgejo_label_ids(
+            base_forgejo, repo_slug, headers, list(intent["labels"]), timeout
+        )
+        if not label_ids:
+            return {"action": action, "status": "no_matching_labels", "issue_number": issue_num}
         url = f"{base_forgejo}/api/v1/repos/{repo_slug}/issues/{issue_num}/labels"
-        resp = requests.post(url, headers=headers, json={"labels": intent["labels"]}, timeout=timeout)
+        resp = requests.post(url, headers=headers, json={"labels": label_ids}, timeout=timeout)
         resp.raise_for_status()
         return {"action": action, "status": "ok", "issue_number": issue_num}
 
@@ -269,6 +345,7 @@ def execute_manifest(
     timeout: int = 30,
     schema_path: str = SCHEMA_PATH,
     memory_service_healthy: Optional[bool] = None,
+    forgejo_healthy: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Validate, security-scan, and optionally execute an intent manifest."""
     violations = validate_manifest(manifest, schema_path=schema_path)
@@ -302,6 +379,7 @@ def execute_manifest(
                 memory_service_url=memory_service_url,
                 timeout=timeout,
                 memory_service_healthy=memory_service_healthy,
+                forgejo_healthy=forgejo_healthy,
             )
             executed.append(result)
         except (requests.RequestException, RuntimeError, ValueError) as exc:
@@ -371,6 +449,7 @@ def sweep_intents_dir(
     rejected_count = 0
 
     memory_service_healthy: Optional[bool] = None
+    forgejo_healthy: Optional[bool] = None
     runtime_cfg_path = os.path.join(
         os.path.dirname(os.path.abspath(intents_dir.rstrip(os.sep))),
         "runtime_config.json",
@@ -380,10 +459,11 @@ def sweep_intents_dir(
             with open(runtime_cfg_path, "r", encoding="utf-8") as handle:
                 cfg = json.load(handle)
             caps = cfg.get("capabilities") if isinstance(cfg, dict) else None
-            if isinstance(caps, dict) and "memory_service_healthy" in caps:
-                val = caps["memory_service_healthy"]
-                if isinstance(val, bool):
-                    memory_service_healthy = val
+            if isinstance(caps, dict):
+                if isinstance(caps.get("memory_service_healthy"), bool):
+                    memory_service_healthy = caps["memory_service_healthy"]
+                if isinstance(caps.get("forgejo_healthy"), bool):
+                    forgejo_healthy = caps["forgejo_healthy"]
         except (OSError, json.JSONDecodeError, ValueError):
             pass
 
@@ -402,6 +482,7 @@ def sweep_intents_dir(
                 patch_text=patch_text,
                 schema_path=schema_path,
                 memory_service_healthy=memory_service_healthy,
+                forgejo_healthy=forgejo_healthy,
             )
         except (OSError, json.JSONDecodeError) as exc:
             outcome = {
@@ -455,7 +536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print JSON result to stdout.")
 
     args = parser.parse_args(argv)
-    forgejo_token = os.environ.get("FORGEJO_TOKEN", "").strip()
+    forgejo_token = _resolve_forgejo_token()
 
     if args.sweep_dir:
         sweep_result = sweep_intents_dir(

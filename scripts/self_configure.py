@@ -20,10 +20,12 @@ import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HARD_MAX_DAILY_RUNS = 10
 HARD_MIN_DAILY_RUNS = 1
+HARD_MAX_STRONG_PROBES = 6
 
 DEFAULT_ENDPOINTS_SPEC = (
     "strix-halo=http://192.168.1.229:8080/v1,"
@@ -66,6 +68,55 @@ def _http_check_ok(
             return 200 <= status < 300
     except (urllib.error.URLError, OSError, ValueError):
         return False
+
+
+def _resolve_forgejo_token() -> str:
+    """Resolve Forgejo API token from env vars or FORGEJO_TOKEN_FILE."""
+    for var_name in ("FORGEJO_TOKEN", "FORGEJO_API_TOKEN"):
+        val = os.environ.get(var_name, "").strip()
+        if val:
+            return val
+    token_file = os.environ.get("FORGEJO_TOKEN_FILE", "").strip()
+    if token_file and os.path.isfile(token_file):
+        try:
+            with open(token_file, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    cleaned = line.strip()
+                    if cleaned:
+                        return cleaned
+        except OSError:
+            return ""
+    return ""
+
+
+def _llama_server_origin(base_url: str) -> str:
+    clean = base_url.strip().rstrip("/")
+    if clean.endswith("/v1"):
+        return clean[:-3]
+    return clean
+
+
+def probe_model_slot_busy(
+    base_url: str,
+    model_id: str,
+    timeout: int = 2,
+) -> Optional[bool]:
+    """Return True if all llama.cpp slots for ``model_id`` are busy, False if idle, None if unknown."""
+    if not base_url or not model_id:
+        return None
+    origin = _llama_server_origin(base_url)
+    query = urllib.parse.quote(model_id, safe="")
+    status, payload = _http_get_json(f"{origin}/slots?model={query}", timeout=timeout)
+    if status != 200 or not isinstance(payload, list) or not payload:
+        return None
+    slot_dicts = [entry for entry in payload if isinstance(entry, dict)]
+    if not slot_dicts:
+        return None
+    if any(entry.get("is_processing") is False for entry in slot_dicts):
+        return False
+    if all(entry.get("is_processing") is True for entry in slot_dicts):
+        return True
+    return None
 
 
 def probe_chat_completion(
@@ -378,6 +429,79 @@ def compute_adaptive_policy(
     }
 
 
+def _coding_model_rank(model_id: str) -> Tuple[int, int, str]:
+    """Rank candidate coding models by family suitability and quantization speed."""
+    lower = model_id.lower()
+    if any(tok in lower for tok in ("devstral", "coder", "codestral")):
+        family_rank = 0
+    elif any(tok in lower for tok in ("qwen4", "qwen3.6", "qwen3.5", "qwen3", "deepseek")):
+        family_rank = 1
+    elif any(tok in lower for tok in ("gemma-4", "gemma4")):
+        family_rank = 2
+    else:
+        family_rank = 3
+
+    if any(tok in lower for tok in ("q4_k", "iq4")):
+        quant_rank = 0
+    elif any(tok in lower for tok in ("q6", "q5")):
+        quant_rank = 1
+    elif "q8" in lower:
+        quant_rank = 2
+    elif any(tok in lower for tok in ("bf16", "f16")):
+        quant_rank = 3
+    else:
+        quant_rank = 1
+
+    return family_rank, quant_rank, lower
+
+
+def _rank_strong_candidates(
+    providers: Dict[str, Dict[str, Any]],
+    primary_strong: Optional[str],
+    max_candidates: int = 4,
+) -> List[str]:
+    """Return ordered list of strong candidate ``provider/model`` names capped by ``max_candidates``."""
+    try:
+        cap = max(1, min(HARD_MAX_STRONG_PROBES, int(max_candidates)))
+    except (TypeError, ValueError):
+        cap = 4
+
+    ordered: List[str] = []
+    seen = set()
+    if primary_strong and "/" in primary_strong:
+        ordered.append(primary_strong)
+        seen.add(primary_strong)
+
+    if "strix-halo" in providers and providers["strix-halo"].get("models"):
+        provider_items = [("strix-halo", providers["strix-halo"])]
+    else:
+        provider_items = [
+            (pname, pcfg)
+            for pname, pcfg in providers.items()
+            if pname != "cluster-local"
+        ]
+
+    secondary: List[Tuple[Tuple[int, int, str], int, str]] = []
+    idx_counter = 0
+    for pname, pcfg in provider_items:
+        for entry in pcfg.get("models", []):
+            mid = str(entry.get("id") or "").strip()
+            if not mid:
+                continue
+            qname = f"{pname}/{mid}"
+            if qname in seen:
+                continue
+            seen.add(qname)
+            secondary.append((_coding_model_rank(mid), idx_counter, qname))
+            idx_counter += 1
+
+    secondary.sort(key=lambda item: (item[0], item[1]))
+    for _, _, qname in secondary:
+        ordered.append(qname)
+
+    return ordered[:cap]
+
+
 def _pick_models(
     providers: Dict[str, Dict[str, Any]],
 ) -> Tuple[Optional[str], Optional[str]]:
@@ -433,6 +557,7 @@ def run_self_configure(
     timeout: int = 3,
     history_file: Optional[str] = None,
     prefer_strong: bool = False,
+    max_strong_probes: int = 4,
 ) -> Dict[str, Any]:
     """Run live discovery, compute bounded policy, and persist runtime configs."""
     history_path = history_file or os.path.join(
@@ -458,6 +583,7 @@ def run_self_configure(
         prefer_strong=prefer_strong,
     )
 
+    probed_strong_models: List[Dict[str, str]] = []
     selected_model = policy["selected_model"]
     if (
         selected_model == strong_model
@@ -466,19 +592,46 @@ def run_self_configure(
         and strong_model != small_model
         and "/" in strong_model
     ):
-        provider_name, model_id = strong_model.split("/", 1)
-        base_url = str(providers.get(provider_name, {}).get("baseUrl") or "")
-        if base_url:
-            strong_ok = probe_chat_completion(
+        candidates = _rank_strong_candidates(
+            providers,
+            strong_model,
+            max_candidates=max_strong_probes,
+        )
+        matched_strong: Optional[str] = None
+        for cand in candidates:
+            provider_name, model_id = cand.split("/", 1)
+            base_url = str(providers.get(provider_name, {}).get("baseUrl") or "")
+            if not base_url:
+                continue
+            slot_busy = probe_model_slot_busy(
+                base_url,
+                model_id,
+                timeout=min(timeout, 2),
+            )
+            if slot_busy is True:
+                probed_strong_models.append({"model": cand, "status": "busy"})
+                continue
+            ok = probe_chat_completion(
                 base_url,
                 model_id,
                 api_key=api_key,
                 timeout=max(timeout, 8),
             )
-            capabilities["strong_model_responsive"] = strong_ok
-            if not strong_ok:
-                policy["selected_model"] = small_model
-                policy["selection_reason"] = "fallback_small_strong_unresponsive"
+            if ok:
+                probed_strong_models.append({"model": cand, "status": "ok"})
+                matched_strong = cand
+                break
+            probed_strong_models.append({"model": cand, "status": "unresponsive"})
+
+        if matched_strong is not None:
+            capabilities["strong_model_responsive"] = True
+            policy["selected_model"] = matched_strong
+            if matched_strong != strong_model:
+                policy["selection_reason"] = "fallback_secondary_strong_model"
+        elif probed_strong_models:
+            capabilities["strong_model_responsive"] = False
+            policy["selected_model"] = small_model
+            policy["selection_reason"] = "fallback_small_strong_unresponsive"
 
     pi_models_updated = False
     if providers:
@@ -493,6 +646,7 @@ def run_self_configure(
         "strong_model": strong_model,
         "selected_model": policy["selected_model"],
         "selection_reason": policy["selection_reason"],
+        "probed_strong_models": probed_strong_models,
         "effective_max_daily_runs": policy["effective_max_daily_runs"],
         "circuit_breaker_active": policy["circuit_breaker_active"],
         "consecutive_failures": policy["consecutive_failures"],
@@ -552,6 +706,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         in ("1", "true", "yes"),
         help="Prefer the discovered strong coding model when healthy.",
     )
+    parser.add_argument(
+        "--max-strong-probes",
+        type=int,
+        default=int(os.environ.get("SELF_CONFIGURE_MAX_STRONG_PROBES", "4")),
+        help="Maximum candidate strong models to probe before falling back.",
+    )
     parser.add_argument("--json", action="store_true", help="Print runtime_config JSON.")
 
     args = parser.parse_args(argv)
@@ -562,12 +722,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             endpoints_spec=args.endpoints,
             memory_service_url=args.memory_service_url,
             forgejo_url=args.forgejo_url,
-            forgejo_token=os.environ.get("FORGEJO_API_TOKEN", "").strip(),
+            forgejo_token=_resolve_forgejo_token(),
             base_max_daily_runs=args.max_daily_runs,
             api_key=os.environ.get("AGENT_API_KEY", "").strip() or "dummy",
             timeout=args.timeout,
             history_file=args.history_file.strip() or None,
             prefer_strong=args.prefer_strong,
+            max_strong_probes=args.max_strong_probes,
         )
         if args.json:
             print(json.dumps(config, indent=2))

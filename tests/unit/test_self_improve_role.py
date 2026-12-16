@@ -231,3 +231,16 @@ def test_forgejo_and_prometheus_templates_and_alerts():
     }
     assert "SelfImproveCircuitBreakerActive" in alert_names
     assert "ClusterServicesFailedHigh" in alert_names
+
+
+def test_self_improve_forgejo_token_file_and_apply_enabled():
+    for tpl_name in ("self-improve-loop.nomad.j2", "meta-reflect.nomad.j2"):
+        content = open(os.path.join(REPO_ROOT, "ansible", "jobs", tpl_name), "r", encoding="utf-8").read()
+        assert "FORGEJO_TOKEN_FILE" in content
+
+    group_vars = yaml.safe_load(
+        open(os.path.join(REPO_ROOT, "group_vars", "all.yaml"), "r", encoding="utf-8")
+    )
+    assert group_vars["self_improve_open_pr"] is True
+    assert group_vars["self_improve_apply_intents"] is True
+    assert group_vars["agent_factory_forgejo_token_file"] == "/var/lib/agent-factory/forgejo_token"

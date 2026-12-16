@@ -46,6 +46,7 @@ job "meta-reflect" {
         AGENT_FACTORY_MAX_DAILY_RUNS = "{{ agent_factory_max_daily_runs | default(10) }}"
         SELF_CONFIGURE_ENDPOINTS     = "{{ self_improve_llm_endpoints | default('strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1') }}"
         FORGEJO_URL                  = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        FORGEJO_TOKEN_FILE           = "{{ agent_factory_forgejo_token_file | default('/var/lib/agent-factory/forgejo_token') }}"
         MEMORY_SERVICE_URL           = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
         SELF_IMPROVE_PREFER_STRONG   = "{{ self_improve_prefer_strong | default('true') }}"
       }
@@ -115,6 +116,7 @@ job "meta-reflect" {
       env {
         HOME               = "/home/{{ target_user | default('pipecatapp') }}"
         FORGEJO_URL        = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ forgejo_http_port | default(3002) }}"
+        FORGEJO_TOKEN_FILE = "{{ agent_factory_forgejo_token_file | default('/var/lib/agent-factory/forgejo_token') }}"
         MEMORY_SERVICE_URL = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
       }
 

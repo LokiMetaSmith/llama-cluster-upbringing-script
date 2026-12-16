@@ -13,6 +13,7 @@ Pipeline:
 """
 
 import argparse
+import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -613,6 +614,8 @@ def build_safe_outputs_manifest(
     candidate: Dict[str, Any],
     oracle_report: Dict[str, Any],
     files_changed: List[str],
+    include_pr_intent: bool = True,
+    pr_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a Safe-Outputs intent manifest conforming to safe_outputs_schema.json."""
     title = str(candidate.get("title", "Automated self-improvement fix"))[:256]
@@ -622,10 +625,30 @@ def build_safe_outputs_manifest(
         f"- Changed files ({len(files_changed)}): {', '.join(files_changed[:20])}\n"
         f"- Oracle passed: `{oracle_report.get('passed', False)}`"
     )[:65536]
+    pr_suffix = f" PR: {pr_url}" if pr_url else ""
     memory_note = (
         f"Pi loop verified fix for {candidate.get('kind', 'issue')} "
-        f"({candidate.get('target', 'unknown')}) on branch {session['branch']}."
+        f"({candidate.get('target', 'unknown')}) on branch {session['branch']}.{pr_suffix}"
     )[:16384]
+
+    intents: List[Dict[str, Any]] = []
+    if include_pr_intent:
+        intents.append(
+            {
+                "action": "open_pull_request",
+                "title": title,
+                "body": summary,
+                "source_branch": str(session["branch"]),
+                "target_branch": "main",
+            }
+        )
+    intents.append(
+        {
+            "action": "promote_memory",
+            "target": "memory_service",
+            "content": memory_note,
+        }
+    )
 
     return {
         "schema_version": "1.0",
@@ -637,20 +660,7 @@ def build_safe_outputs_manifest(
             "max_issues": 3,
             "max_prs": 1,
         },
-        "intents": [
-            {
-                "action": "open_pull_request",
-                "title": title,
-                "body": summary,
-                "source_branch": str(session["branch"]),
-                "target_branch": "main",
-            },
-            {
-                "action": "promote_memory",
-                "target": "memory_service",
-                "content": memory_note,
-            },
-        ],
+        "intents": intents,
     }
 
 
@@ -681,6 +691,71 @@ def _export_artifacts(
         handle.write(patch_res.stdout or "")
 
     return {"intent_path": intent_path, "patch_path": patch_path}
+
+
+def _resolve_forgejo_token() -> str:
+    """Resolve Forgejo API token from env vars or FORGEJO_TOKEN_FILE."""
+    for var_name in ("FORGEJO_TOKEN", "FORGEJO_API_TOKEN"):
+        val = os.environ.get(var_name, "").strip()
+        if val:
+            return val
+    token_file = os.environ.get("FORGEJO_TOKEN_FILE", "").strip()
+    if token_file and os.path.isfile(token_file):
+        try:
+            with open(token_file, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    cleaned = line.strip()
+                    if cleaned:
+                        return cleaned
+        except OSError:
+            return ""
+    return ""
+
+
+def push_branch_to_forgejo(
+    worktree_path: str,
+    forgejo_url: str,
+    token: str,
+    repo_slug: str,
+    branch: str,
+    timeout: int = 60,
+) -> bool:
+    """Push an ``agent/*`` worktree branch to Forgejo over HTTP without exposing tokens in URLs or logs."""
+    clean_url = forgejo_url.strip().rstrip("/")
+    clean_slug = repo_slug.strip().strip("/")
+    clean_token = token.strip()
+    if (
+        not branch.startswith("agent/")
+        or not (clean_url.startswith("http://") or clean_url.startswith("https://"))
+        or not clean_token
+        or not clean_slug
+    ):
+        return False
+
+    target_url = f"{clean_url}/{clean_slug}.git"
+    basic_b64 = base64.b64encode(f"x-access-token:{clean_token}".encode("utf-8")).decode("ascii")
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": "http.extraHeader",
+        "GIT_CONFIG_VALUE_1": f"Authorization: Basic {basic_b64}",
+    }
+    try:
+        res = subprocess.run(
+            ["git", "push", target_url, f"HEAD:refs/heads/{branch}"],
+            cwd=worktree_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return res.returncode == 0
+    except (subprocess.SubprocessError, OSError):
+        return False
 
 
 def open_forgejo_pr(
@@ -886,31 +961,44 @@ def main(argv: Optional[List[str]] = None) -> int:
                     }
                 else:
                     _commit_worktree_changes(wt_path, f"fix(self-improve): {candidate['title'][:72]}")
-                    manifest = build_safe_outputs_manifest(session, candidate, oracle_report, changed_files)
-                    artifacts = _export_artifacts(args.worktree_base_dir, wt_path, manifest)
 
                     pr_url: Optional[str] = None
                     forgejo_url = os.environ.get("FORGEJO_URL", "").strip()
-                    forgejo_token = os.environ.get("FORGEJO_TOKEN", "").strip()
+                    forgejo_token = _resolve_forgejo_token()
                     if args.open_pr and forgejo_url and forgejo_token:
-                        push_res = subprocess.run(
-                            ["git", "push", "origin", f"HEAD:refs/heads/{session['branch']}"],
-                            cwd=wt_path,
-                            capture_output=True,
-                            text=True,
-                            check=False,
+                        pushed = push_branch_to_forgejo(
+                            wt_path,
+                            forgejo_url,
+                            forgejo_token,
+                            args.repo_slug,
+                            str(session["branch"]),
                         )
-                        if push_res.returncode == 0:
-                            pr_intent = manifest["intents"][0]
+                        if pushed:
+                            summary_body = (
+                                f"Automated Pi self-improvement candidate: {str(candidate.get('title', 'Automated self-improvement fix'))[:256]}\n\n"
+                                f"- Session ID: `{session['session_id']}`\n"
+                                f"- Changed files ({len(changed_files)}): {', '.join(changed_files[:20])}\n"
+                                f"- Oracle passed: `{oracle_report.get('passed', False)}`"
+                            )[:65536]
                             pr_url = open_forgejo_pr(
                                 forgejo_url,
                                 forgejo_token,
                                 args.repo_slug,
-                                pr_intent["title"],
-                                pr_intent["body"],
-                                pr_intent["source_branch"],
-                                pr_intent["target_branch"],
+                                str(candidate.get("title", "Automated self-improvement fix"))[:256],
+                                summary_body,
+                                str(session["branch"]),
+                                "main",
                             )
+
+                    manifest = build_safe_outputs_manifest(
+                        session,
+                        candidate,
+                        oracle_report,
+                        changed_files,
+                        include_pr_intent=(pr_url is None),
+                        pr_url=pr_url,
+                    )
+                    artifacts = _export_artifacts(args.worktree_base_dir, wt_path, manifest)
 
                     record = {
                         "timestamp": timestamp,

@@ -141,3 +141,93 @@ def test_sweep_intents_dir_moves_and_audits(tmp_path):
     assert len(audit_lines) == 2
     assert json.loads(audit_lines[0])["passed"] is True
     assert json.loads(audit_lines[1])["passed"] is False
+
+
+def test_apply_token_file_and_409_pr_idempotent(tmp_path):
+    tok_file = tmp_path / "forgejo_token"
+    tok_file.write_text("file-token-xyz\n", encoding="utf-8")
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(json.dumps(_valid_manifest()), encoding="utf-8")
+
+    conflict_resp = MagicMock()
+    conflict_resp.status_code = 409
+    mem_resp = MagicMock()
+    mem_resp.status_code = 200
+    mem_resp.content = b'{"status": "success"}'
+
+    with (
+        patch.dict(os.environ, {"FORGEJO_TOKEN_FILE": str(tok_file)}, clear=False),
+        patch("safe_outputs_executor.requests.post", side_effect=[conflict_resp, mem_resp]) as mock_post,
+    ):
+        os.environ.pop("FORGEJO_TOKEN", None)
+        os.environ.pop("FORGEJO_API_TOKEN", None)
+        rc = safe_outputs_executor.main([
+            str(manifest_file),
+            "--apply",
+            "--forgejo-url", "http://100.64.0.1:3002",
+            "--memory-service-url", "http://100.64.0.1:8000",
+        ])
+    assert rc == 0
+    assert mock_post.call_args_list[0].kwargs["headers"]["Authorization"] == "token file-token-xyz"
+
+
+def test_create_issue_resolves_string_labels_and_defers_when_forgejo_unhealthy(tmp_path):
+    manifest = {
+        "schema_version": "1.0",
+        "session_id": "0123456789abcdef",
+        "repo_slug": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 1,
+        "stage": "research",
+        "limits": {"max_issues": 3, "max_prs": 1},
+        "intents": [
+            {
+                "action": "create_issue",
+                "title": "Meta reflection finding",
+                "body": "Summary body",
+                "labels": ["meta-reflection", "status/review", "nonexistent"],
+            }
+        ],
+    }
+
+    labels_resp = MagicMock()
+    labels_resp.status_code = 200
+    labels_resp.json.return_value = [
+        {"id": 11, "name": "meta-reflection"},
+        {"id": 22, "name": "status/review"},
+    ]
+    issue_resp = MagicMock()
+    issue_resp.status_code = 201
+    issue_resp.content = b'{"html_url": "http://100.64.0.1:3002/o/r/issues/9"}'
+    issue_resp.json.return_value = {"html_url": "http://100.64.0.1:3002/o/r/issues/9"}
+
+    with (
+        patch("safe_outputs_executor.requests.get", return_value=labels_resp),
+        patch("safe_outputs_executor.requests.post", return_value=issue_resp) as mock_post,
+    ):
+        res = safe_outputs_executor.execute_manifest(
+            manifest,
+            apply=True,
+            forgejo_url="http://100.64.0.1:3002",
+            forgejo_token="tok-123",
+            forgejo_healthy=True,
+        )
+    assert res["passed"] is True
+    assert mock_post.call_args.kwargs["json"]["labels"] == [11, 22]
+
+    intents_dir = tmp_path / "intents"
+    intents_dir.mkdir()
+    (tmp_path / "runtime_config.json").write_text(
+        json.dumps({"capabilities": {"forgejo_healthy": False, "memory_service_healthy": True}}),
+        encoding="utf-8",
+    )
+    (intents_dir / "issue.json").write_text(json.dumps(manifest), encoding="utf-8")
+    sweep_res = safe_outputs_executor.sweep_intents_dir(
+        str(intents_dir),
+        apply=True,
+        forgejo_url="http://100.64.0.1:3002",
+        forgejo_token="tok-123",
+    )
+    assert sweep_res["passed"] is True
+    assert sweep_res["results"][0]["executed"] == [
+        {"action": "create_issue", "status": "deferred_service_unhealthy"}
+    ]
