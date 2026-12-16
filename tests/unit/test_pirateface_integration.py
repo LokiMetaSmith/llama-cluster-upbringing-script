@@ -169,9 +169,16 @@ def test_seed_job_renders_as_credential_free_batch_job():
     # Runs as the unprivileged job user (ipfs role precedent), never root.
     assert re.search(r'user\s*=\s*"pipecatapp"', result)
 
-    # Pinned to the controller node where the models live.
-    assert 'attribute = "${attr.unique.hostname}"' in result
-    assert 'value     = "test-controller"' in result
+    # Worker-scheduled via distinct_hosts + static port + disk gate (never pinned to controller).
+    assert "attr.unique.hostname" not in result
+    assert 'port "bt"' in result
+    assert re.search(r"static\s*=\s*6881", result)
+    assert 'operator = "distinct_hosts"' in result
+    assert 'value    = "true"' in result
+
+    with open(os.path.join(ROLE_DIR, "templates", "pirateface-seed.nomad.j2"), "r", encoding="utf-8") as handle:
+        raw_tpl = handle.read()
+    assert "6881" not in raw_tpl
 
     # Runs under the pirateface env python (bundles libtorrent), invoking the
     # credential-free seeder against model-dir state files (never the repo).
@@ -188,9 +195,10 @@ def test_seed_job_renders_as_credential_free_batch_job():
     assert re.search(r'PF_FETCH_MISSING\s*=\s*"1"', result)
     assert re.search(r'PF_API\s*=\s*"https://pirateface\.co"', result)
 
-    # Bounded resources (Level 2: must not OOM the node).
+    # Bounded resources (Level 2: must not OOM or exhaust disk on the node).
     assert re.search(r'cpu\s*=\s*1000', result)
     assert re.search(r'memory\s*=\s*2048', result)
+    assert re.search(r'disk\s*=\s*5120', result)
 
 
 def test_seed_job_template_contains_no_secrets():
@@ -227,7 +235,7 @@ def test_seed_job_web_seed_env_has_safe_fallbacks():
     back to libtorrent's default port, the node-local daemon, and no public
     gateway (so no url-list injection)."""
     minimal = dict(JOB_CONTEXT)
-    for key in ("pirateface_listen_port", "pirateface_ipfs_api",
+    for key in ("pirateface_ipfs_api",
                 "pirateface_gateway_base", "pirateface_public_gateway_url",
                 "pirateface_pin_tracking_file"):
         minimal.pop(key, None)
@@ -622,6 +630,8 @@ def test_role_defaults_are_safe_and_pinned():
     assert defaults["pirateface_collect_results"] is False
     assert defaults["pirateface_job_name"] == "pirateface-seed"
     assert defaults["pirateface_consul_prefix"] == "models/pirateface"
+    assert defaults["pirateface_seeder_group"] == "worker_nodes"
+    assert defaults["pirateface_seeder_disk_mb"] == 5120
 
     # libtorrent seeder configuration
     assert defaults["pirateface_api"] == "https://pirateface.co"
@@ -717,6 +727,7 @@ def test_standalone_playbook_has_no_play_level_become():
 
     role_names = [role["role"] if isinstance(role, dict) else role for role in play["roles"]]
     assert "pirateface_seeder" in role_names
+    assert play["hosts"] == "{{ pirateface_seeder_group | default('worker_nodes') }}"
     # Least privilege: the role uses per-task become; no play-level become.
     assert "become" not in play
 

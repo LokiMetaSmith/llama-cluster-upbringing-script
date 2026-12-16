@@ -11,8 +11,10 @@
 # It stages complete listings from the model store and seeds them to the
 # public swarm while IPFS keeps serving the internal network.
 #
-# It is pinned to the controller node where the model files live
-# ({{ nomad_models_dir }}), mirroring the grafana hostname-constraint pattern.
+# It is scheduled by Nomad onto a disk-capable worker (distinct_hosts + a
+# disk resource) rather than pinned to the controller: the model store is a
+# distributed unified_fs backend, so seeding scales across the cluster instead
+# of concentrating storage and I/O on a single node.
 
 job "{{ pirateface_job_name | default('pirateface-seed') }}" {
   datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
@@ -22,10 +24,19 @@ job "{{ pirateface_job_name | default('pirateface-seed') }}" {
   group "seed-group" {
     count = 1
 
-    # Seeding must run where the models live (controller node).
+    # Static BitTorrent listen port: only one seeder allocation can bind the
+    # port per host (pirateface_listen_port is defined cluster-wide).
+    network {
+      port "bt" {
+        static = {{ pirateface_listen_port }}
+      }
+    }
+
+    # One seeder per host. distinct_hosts stops two allocations landing on the
+    # same node, where they would collide on the static listen port.
     constraint {
-      attribute = "${attr.unique.hostname}"
-      value     = "{{ lookup('pipe', 'hostname') }}"
+      operator = "distinct_hosts"
+      value    = "true"
     }
 
     task "seed-task" {
@@ -51,7 +62,7 @@ job "{{ pirateface_job_name | default('pirateface-seed') }}" {
         PF_FETCH_MISSING = "{{ '1' if pirateface_fetch_missing | default(true) else '0' }}"
         # PF-standard IPFS web-seed bridge (BEP 19) + static listen port.
         # All best-effort: an absent IPFS daemon or gateway never blocks seeding.
-        PF_LISTEN_PORT        = "{{ pirateface_listen_port | default(6881) }}"
+        PF_LISTEN_PORT        = "{{ pirateface_listen_port }}"
         PF_IPFS_API           = "{{ pirateface_ipfs_api | default('/ip4/127.0.0.1/tcp/' ~ (ipfs_api_port | default(5001))) }}"
         PF_GATEWAY_BASE       = "{{ pirateface_gateway_base | default('') }}"
         PF_PUBLIC_GATEWAY_URL = "{{ pirateface_public_gateway_url | default('') }}"
@@ -63,6 +74,7 @@ job "{{ pirateface_job_name | default('pirateface-seed') }}" {
       resources {
         cpu    = {{ pirateface_seed_cpu | default(1000) }}
         memory = {{ pirateface_seed_memory_mb | default(2048) }}
+        disk   = {{ pirateface_seeder_disk_mb | default(5120) }}
       }
 
       logs {

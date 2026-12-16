@@ -1,5 +1,8 @@
-import sys
+import base64
+import json
 import os
+import stat
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -66,6 +69,51 @@ class TestUnifiedFSAgent(unittest.TestCase):
             # Verify reloading or importing succeeds with fusepy
             import unified_fs_agent as ufs_mod
             self.assertTrue(hasattr(ufs_mod, 'FUSE'))
+
+    @patch('requests.get')
+    def test_unified_model_record_readable_via_consul_kv_fuse(self, mock_get):
+        record = {
+            "model_id": "llama3-8b-q4",
+            "cid": "QmTestCid",
+            "web_seeds": ["http://10.0.0.5:8092/ipfs/QmTestCid"],
+        }
+        payload_bytes = json.dumps(record).encode("utf-8")
+        b64_payload = base64.b64encode(payload_bytes).decode("ascii")
+
+        def fake_get(url, timeout=2):
+            resp = MagicMock()
+            if "/v1/kv/models/unified/?keys=true" in url:
+                resp.status_code = 200
+                resp.json.return_value = ["models/unified/llama3-8b-q4"]
+            elif "/v1/kv/models/unified/llama3-8b-q4/?keys=true" in url:
+                resp.status_code = 404
+                resp.json.return_value = []
+            elif url.endswith("/v1/kv/models/unified/llama3-8b-q4"):
+                resp.status_code = 200
+                resp.json.return_value = [{"Value": b64_payload}]
+            else:
+                resp.status_code = 404
+                resp.json.return_value = []
+            return resp
+
+        mock_get.side_effect = fake_get
+        ufs = unified_fs_agent.UnifiedFS(root_storage="/tmp")
+
+        entries = ufs.readdir('/consul/kv/models/unified', None)
+        self.assertIn('llama3-8b-q4', entries)
+
+        attrs = ufs.getattr('/consul/kv/models/unified/llama3-8b-q4')
+        self.assertTrue(stat.S_ISREG(attrs['st_mode']))
+        self.assertEqual(attrs['st_size'], len(payload_bytes))
+
+        data = ufs.read('/consul/kv/models/unified/llama3-8b-q4', 4096, 0, None)
+        self.assertEqual(data, payload_bytes)
+        self.assertEqual(json.loads(data.decode("utf-8"))["cid"], "QmTestCid")
+
+        calls_after_first_read = mock_get.call_count
+        cached_data = ufs.read('/consul/kv/models/unified/llama3-8b-q4', 4096, 0, None)
+        self.assertEqual(cached_data, payload_bytes)
+        self.assertEqual(mock_get.call_count, calls_after_first_read)
 
 if __name__ == '__main__':
     unittest.main()
