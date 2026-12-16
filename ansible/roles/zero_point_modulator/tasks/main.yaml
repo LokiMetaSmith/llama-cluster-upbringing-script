@@ -1,4 +1,3 @@
----
 - name: Ensure Nomad jobs directory exists
   ansible.builtin.file:
     path: /opt/nomad/jobs
@@ -36,6 +35,11 @@
     mode: '0640'
   become: yes
 
+- name: Check whether ZPM module checkout is present
+  ansible.builtin.stat:
+    path: "{{ zpm_install_dir }}"
+  register: zpm_src
+
 - name: Create ZPM Nomad job file
   ansible.builtin.template:
     src: zpm.nomad.j2
@@ -44,4 +48,5 @@
     group: root
     mode: '0644'
   become: yes
+  when: zpm_src.stat.exists and zpm_src.stat.isdir
   notify: Run ZPM Job

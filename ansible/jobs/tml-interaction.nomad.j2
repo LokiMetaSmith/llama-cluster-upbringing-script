@@ -80,7 +80,7 @@ job "{{ job_name | default('tml-interaction') }}" {
       driver = "docker"
 
       config {
-        image = "{{ container_registry | default('ghcr.io') }}/ggerganov/llama.cpp:server"
+        image = "{{ container_registry | default('ghcr.io') }}/ggml-org/llama.cpp:server"
         ports = ["llama_http"]
 
         args = [

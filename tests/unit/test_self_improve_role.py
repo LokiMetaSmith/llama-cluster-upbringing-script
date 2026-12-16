@@ -161,3 +161,22 @@ def test_memory_graph_and_submodule_guards_and_prefer_strong():
     for tpl_name in ("self-improve-loop.nomad.j2", "meta-reflect.nomad.j2"):
         content = open(os.path.join(REPO_ROOT, "ansible", "jobs", tpl_name), "r", encoding="utf-8").read()
         assert "SELF_IMPROVE_PREFER_STRONG" in content
+
+    zpm_tasks = yaml.safe_load(
+        open(
+            os.path.join(REPO_ROOT, "ansible", "roles", "zero_point_modulator", "tasks", "main.yaml"),
+            "r",
+            encoding="utf-8",
+        )
+    )
+    assert any(isinstance(t, dict) and t.get("register") == "zpm_src" for t in zpm_tasks)
+    zpm_tpl = next(t for t in zpm_tasks if isinstance(t, dict) and t.get("name") == "Create ZPM Nomad job file")
+    assert zpm_tpl.get("when") == "zpm_src.stat.exists and zpm_src.stat.isdir"
+
+    tml_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "jobs", "tml-interaction.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "ggml-org/llama.cpp:server" in tml_tpl
+    assert "ggerganov/llama.cpp" not in tml_tpl
