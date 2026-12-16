@@ -21,6 +21,7 @@ job "memory-graph" {
     }
 
     network {
+      mode = "bridge"
       port "http" { to = 8000 }
     }
 
@@ -41,6 +42,7 @@ job "memory-graph" {
       config {
         image      = "{{ memory_graph_image }}"
         force_pull = false
+        ports      = ["http"]
       }
 
       volume_mount {
@@ -59,7 +61,7 @@ job "memory-graph" {
         tags = ["mcp", "memory"]
         check {
           type     = "http"
-          path     = "/sse"
+          path     = "/health"
           interval = "10s"
           timeout  = "2s"
 

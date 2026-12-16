@@ -229,3 +229,39 @@ def test_safe_outputs_defers_promote_memory_when_service_unhealthy(tmp_path):
             "status": "deferred_service_unhealthy",
         }
     ]
+
+
+def test_compute_adaptive_policy_prefer_strong_when_healthy(tmp_path):
+    history_path = tmp_path / "self_improve_history.jsonl"
+    history_path.write_text("", encoding="utf-8")
+
+    policy_strong = self_configure.compute_adaptive_policy(
+        str(history_path),
+        small_model="cluster-local/LFM2.5-1.2B",
+        strong_model="strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL",
+        prefer_strong=True,
+    )
+    assert policy_strong["selected_model"] == "strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL"
+    assert policy_strong["selection_reason"] == "preferred_strong_model"
+
+    policy_fallback = self_configure.compute_adaptive_policy(
+        str(history_path),
+        small_model="cluster-local/LFM2.5-1.2B",
+        strong_model=None,
+        prefer_strong=True,
+    )
+    assert policy_fallback["selected_model"] == "cluster-local/LFM2.5-1.2B"
+    assert policy_fallback["selection_reason"] == "default_small_model"
+
+
+def test_discover_service_capabilities_requires_forgejo_api_version():
+    def fake_ok(url, headers=None, timeout=3):
+        return "/api/v1/version" not in url
+
+    with patch.object(self_configure, "_http_check_ok", side_effect=fake_ok):
+        caps = self_configure.discover_service_capabilities(
+            memory_service_url="http://127.0.0.1:8000",
+            forgejo_url="http://127.0.0.1:3002",
+        )
+    assert caps["memory_service_healthy"] is True
+    assert caps["forgejo_healthy"] is False

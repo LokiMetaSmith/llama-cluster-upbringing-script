@@ -4,6 +4,8 @@ from typing import Dict, Any, List, Optional
 from contextlib import asynccontextmanager
 
 from mcp.server.fastmcp import FastMCP
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 from memorygraph.server import SQLiteMemoryDatabase, SQLiteFallbackBackend
 import memorygraph.tools as tools
 
@@ -15,7 +17,7 @@ logger = logging.getLogger("memory-graph-service")
 db = None
 
 @asynccontextmanager
-async def lifespan(server: FastMCP):
+async def lifespan(_server: FastMCP):
     global db
     db_path = os.getenv("MEMORY_DB_PATH", "/data/memory_graph.db")
     logger.info(f"Initializing MemoryGraph with DB: {db_path}")
@@ -39,6 +41,12 @@ async def lifespan(server: FastMCP):
 
 # Initialize FastMCP server with lifespan
 app = FastMCP("memory-graph-service", lifespan=lifespan)
+
+
+@app.custom_route("/health", methods=["GET"])
+async def health_check(_request: Request) -> JSONResponse:
+    """Unauthenticated HTTP health check endpoint for Consul/Nomad."""
+    return JSONResponse({"status": "ok"})
 
 # Tool Wrappers
 # The handlers expect (db, arguments_dict) and return CallToolResult
@@ -88,6 +96,8 @@ async def search_memories(query: str, limit: int = 5):
     }
     result = await tools.handle_search_memories(db, args)
     return result.content[0].text
+
+asgi_app = app.sse_app()
 
 if __name__ == "__main__":
     app.run(transport="sse")

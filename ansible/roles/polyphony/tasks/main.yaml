@@ -1,3 +1,8 @@
+- name: Check whether Polyphony binary is present
+  ansible.builtin.stat:
+    path: "{{ polyphony_install_dir }}/polyphony"
+  register: polyphony_bin
+
 - name: Create Polyphony Nomad job file
   ansible.builtin.template:
     src: polyphony.nomad.j2
@@ -6,4 +11,5 @@
     group: root
     mode: '0644'
   become: yes
+  when: polyphony_bin.stat.exists
   notify: Run Polyphony Job

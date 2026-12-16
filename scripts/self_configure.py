@@ -207,10 +207,6 @@ def discover_service_capabilities(
             f"{clean_forgejo}/api/v1/version",
             headers=headers,
             timeout=timeout,
-        ) or _http_check_ok(
-            f"{clean_forgejo}/",
-            headers=headers,
-            timeout=timeout,
         )
 
     return {
@@ -241,6 +237,7 @@ def compute_adaptive_policy(
     small_model: Optional[str] = None,
     strong_model: Optional[str] = None,
     now: Optional[datetime] = None,
+    prefer_strong: bool = False,
 ) -> Dict[str, Any]:
     """Compute bounded execution policy from recent trajectory records."""
     try:
@@ -329,6 +326,9 @@ def compute_adaptive_policy(
     elif (consecutive_failures >= 2 or bool(cooldown_targets)) and strong_model:
         selected_model = strong_model
         selection_reason = "escalated_due_to_recent_failures"
+    elif prefer_strong and strong_model:
+        selected_model = strong_model
+        selection_reason = "preferred_strong_model"
 
     return {
         "effective_max_daily_runs": effective_max_daily_runs,
@@ -398,6 +398,7 @@ def run_self_configure(
     api_key: str = "dummy",
     timeout: int = 3,
     history_file: Optional[str] = None,
+    prefer_strong: bool = False,
 ) -> Dict[str, Any]:
     """Run live discovery, compute bounded policy, and persist runtime configs."""
     history_path = history_file or os.path.join(
@@ -420,6 +421,7 @@ def run_self_configure(
         base_max_daily_runs=base_max_daily_runs,
         small_model=small_model,
         strong_model=strong_model,
+        prefer_strong=prefer_strong,
     )
 
     pi_models_updated = False
@@ -487,6 +489,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=os.environ.get("SELF_IMPROVE_HISTORY_FILE", ""),
     )
     parser.add_argument("--timeout", type=int, default=3)
+    parser.add_argument(
+        "--prefer-strong",
+        action="store_true",
+        default=os.environ.get("SELF_IMPROVE_PREFER_STRONG", "").strip().lower()
+        in ("1", "true", "yes"),
+        help="Prefer the discovered strong coding model when healthy.",
+    )
     parser.add_argument("--json", action="store_true", help="Print runtime_config JSON.")
 
     args = parser.parse_args(argv)
@@ -502,6 +511,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             api_key=os.environ.get("AGENT_API_KEY", "").strip() or "dummy",
             timeout=args.timeout,
             history_file=args.history_file.strip() or None,
+            prefer_strong=args.prefer_strong,
         )
         if args.json:
             print(json.dumps(config, indent=2))

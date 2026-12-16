@@ -114,3 +114,50 @@ def test_memory_data_and_agent_factory_role_invariants():
     dockerfile_core = open(dockerfile_core_path, "r", encoding="utf-8").read()
     assert "aiohttp" in dockerfile_core
     assert "openssh-client" in dockerfile_core
+
+
+def test_memory_graph_and_submodule_guards_and_prefer_strong():
+    mg_dockerfile = open(
+        os.path.join(REPO_ROOT, "pipecatapp", "memory_graph_service", "Dockerfile"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "mcp[cli]<2" in mg_dockerfile
+    assert "server:asgi_app" in mg_dockerfile
+
+    mg_tasks = yaml.safe_load(
+        open(
+            os.path.join(REPO_ROOT, "ansible", "roles", "memory_graph", "tasks", "main.yaml"),
+            "r",
+            encoding="utf-8",
+        )
+    )
+    mg_deploy = next(t for t in mg_tasks if isinstance(t, dict) and t.get("name") == "Deploy memory-graph Nomad job")
+    assert mg_deploy.get("environment") == "{{ nomad_cli_env }}"
+    assert "become" not in mg_deploy
+
+    openjules_tasks = yaml.safe_load(
+        open(
+            os.path.join(REPO_ROOT, "ansible", "roles", "openjules", "tasks", "main.yaml"),
+            "r",
+            encoding="utf-8",
+        )
+    )
+    assert any(isinstance(t, dict) and t.get("register") == "openjules_src" for t in openjules_tasks)
+    oj_tpl = next(t for t in openjules_tasks if isinstance(t, dict) and t.get("name") == "Create OpenJules Nomad job file")
+    assert oj_tpl.get("when") == "openjules_src.stat.exists"
+
+    poly_tasks = yaml.safe_load(
+        open(
+            os.path.join(REPO_ROOT, "ansible", "roles", "polyphony", "tasks", "main.yaml"),
+            "r",
+            encoding="utf-8",
+        )
+    )
+    assert any(isinstance(t, dict) and t.get("register") == "polyphony_bin" for t in poly_tasks)
+    poly_tpl = next(t for t in poly_tasks if isinstance(t, dict) and t.get("name") == "Create Polyphony Nomad job file")
+    assert poly_tpl.get("when") == "polyphony_bin.stat.exists"
+
+    for tpl_name in ("self-improve-loop.nomad.j2", "meta-reflect.nomad.j2"):
+        content = open(os.path.join(REPO_ROOT, "ansible", "jobs", tpl_name), "r", encoding="utf-8").read()
+        assert "SELF_IMPROVE_PREFER_STRONG" in content

@@ -140,6 +140,11 @@ def extract_nomad_failure(alloc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         events = state.get("Events") or []
         if not isinstance(events, list):
             events = []
+        latest_event_type = (
+            str(events[-1].get("Type") or "")
+            if events and isinstance(events[-1], dict)
+            else ""
+        )
 
         task_exit: Optional[int] = None
         task_oom = False
@@ -176,12 +181,22 @@ def extract_nomad_failure(alloc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 if task_msg and task_ns is not None:
                     break
 
+        recovered_running = (
+            client_status == "running"
+            and task_state_str == "running"
+            and not task_failed
+            and restarts <= 5
+            and latest_event_type in ("", "Started")
+        )
         is_task_unhealthy = (
-            task_failed
-            or (task_exit is not None and task_exit != 0)
-            or task_oom
-            or (restarts > 0 and client_status != "complete")
-            or (client_status in ("failed", "lost") and task_state_str != "running")
+            not recovered_running
+            and (
+                task_failed
+                or (task_exit is not None and task_exit != 0)
+                or task_oom
+                or (restarts > 0 and client_status != "complete")
+                or (client_status in ("failed", "lost") and task_state_str != "running")
+            )
         )
         if is_task_unhealthy:
             if failed_task is None:

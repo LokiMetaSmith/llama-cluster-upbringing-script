@@ -85,6 +85,64 @@ def test_extract_nomad_failure_oom_and_healthy_cases():
     }
     assert extract_nomad_failure(healthy_complete) is None
 
+    recovered_after_restart = {
+        "ID": "8bb4fd08-1111",
+        "JobID": "pipecat-app",
+        "ClientStatus": "running",
+        "TaskStates": {
+            "pipecat-app": {
+                "State": "running",
+                "Failed": False,
+                "Restarts": 1,
+                "Events": [
+                    {"Type": "Terminated", "Time": NS_TIME, "Details": {"exit_code": "137"}},
+                    {"Type": "Started", "Time": NS_TIME + 1_000_000_000},
+                ],
+            }
+        },
+    }
+    assert extract_nomad_failure(recovered_after_restart) is None
+
+    actively_restarting = {
+        "ID": "8bb4fd08-2222",
+        "JobID": "pipecat-app",
+        "ClientStatus": "running",
+        "TaskStates": {
+            "pipecat-app": {
+                "State": "running",
+                "Failed": False,
+                "Restarts": 1,
+                "Events": [
+                    {"Type": "Terminated", "Time": NS_TIME, "Details": {"exit_code": "137"}},
+                    {"Type": "Restarting", "Time": NS_TIME + 1_000_000_000, "DisplayMessage": "Task restarting in 17s"},
+                ],
+            }
+        },
+    }
+    restarting_fail = extract_nomad_failure(actively_restarting)
+    assert restarting_fail is not None
+    assert restarting_fail["restarts"] == 1
+
+    chronic_crash_looper = {
+        "ID": "c80f0d5a-3333",
+        "JobID": "memory-graph",
+        "ClientStatus": "running",
+        "TaskStates": {
+            "server": {
+                "State": "running",
+                "Failed": False,
+                "Restarts": 10,
+                "Events": [
+                    {"Type": "Terminated", "Time": NS_TIME, "Details": {"exit_code": "1"}},
+                    {"Type": "Started", "Time": NS_TIME + 1_000_000_000},
+                ],
+            }
+        },
+    }
+    chronic_fail = extract_nomad_failure(chronic_crash_looper)
+    assert chronic_fail is not None
+    assert chronic_fail["restarts"] == 10
+
 
 def test_extract_consul_failure_reports_critical_output():
     checks = [
