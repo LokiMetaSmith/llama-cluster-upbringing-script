@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+from unittest import mock
 
 import pytest
 import yaml
@@ -56,6 +57,12 @@ JOB_CONTEXT = {
     # python that bundles libtorrent).
     "pirateface_env_python": "/opt/uv-tools/pirateface/bin/python",
     "target_user": "pipecatapp",
+    # PF-standard IPFS web-seed bridge (BEP 19) + static listen port.
+    "pirateface_listen_port": 6881,
+    "pirateface_ipfs_api": "/ip4/127.0.0.1/tcp/5001",
+    "pirateface_gateway_base": "http://10.0.0.5:8092",
+    "pirateface_public_gateway_url": "",
+    "pirateface_pin_tracking_file": "/opt/unified_fs_backend/models/pirateface/ipfs_pins.txt",
 }
 
 FORBIDDEN_TLS_BYPASS = [
@@ -195,6 +202,42 @@ def test_seed_job_template_contains_no_secrets():
     assert re.search(r"(?i)(token|secret|password|api[_-]?key)\s*=", result) is None
     for needle in ("X-Consul-Token", "NOMAD_CLIENT_", "management_token", "id_rsa", "ssh-"):
         assert needle not in result
+
+
+def test_seed_job_wires_ipfs_web_seed_env():
+    """The PF-standard IPFS web-seed bridge (BEP 19) + static listen port must
+    be passed to the seeder through task env (never shell interpolation)."""
+    result = _render("pirateface-seed.nomad.j2", JOB_CONTEXT)
+
+    # Static listen port + node-local IPFS daemon API are wired through.
+    assert re.search(r'PF_LISTEN_PORT\s*=\s*"6881"', result)
+    assert re.search(r'PF_IPFS_API\s*=\s*"/ip4/127\.0\.0\.1/tcp/5001"', result)
+    # Internal gateway base populates web_seeds; the public gateway defaults to
+    # empty so the torrent url-list is only injected on a deliberate choice.
+    assert re.search(r'PF_GATEWAY_BASE\s*=\s*"http://10\.0\.0\.5:8092"', result)
+    assert re.search(r'PF_PUBLIC_GATEWAY_URL\s*=\s*""', result)
+    # Pin-tracking file keeps scripts/ipfs_cleanup.sh from GCing active DAGs.
+    assert re.search(
+        r'PF_PIN_TRACKING_FILE\s*=\s*"/opt/unified_fs_backend/models/pirateface/ipfs_pins\.txt"',
+        result)
+
+
+def test_seed_job_web_seed_env_has_safe_fallbacks():
+    """With the bridge variables unset the template must still render, falling
+    back to libtorrent's default port, the node-local daemon, and no public
+    gateway (so no url-list injection)."""
+    minimal = dict(JOB_CONTEXT)
+    for key in ("pirateface_listen_port", "pirateface_ipfs_api",
+                "pirateface_gateway_base", "pirateface_public_gateway_url",
+                "pirateface_pin_tracking_file"):
+        minimal.pop(key, None)
+    result = _render("pirateface-seed.nomad.j2", minimal)
+
+    assert re.search(r'PF_LISTEN_PORT\s*=\s*"6881"', result)
+    assert re.search(r'PF_IPFS_API\s*=\s*"/ip4/127\.0\.0\.1/tcp/5001"', result)
+    assert re.search(r'PF_PUBLIC_GATEWAY_URL\s*=\s*""', result)
+    # Pin file defaults under the model store even when unset.
+    assert "ipfs_pins.txt" in result
 
 
 # --- Manifest template ----------------------------------------------------
@@ -423,6 +466,146 @@ def test_seeder_infohash_matches_canonical_hybrid():
     )
     assert proc.returncode == 0, proc.stderr
     assert "OK" in proc.stdout
+
+
+# --- IPFS web-seed bridge (BEP 19) ----------------------------------------
+
+
+def test_build_web_seeds_pure_function(seeder_mod):
+    assert seeder_mod.build_web_seeds(
+        "bafyroot", "http://10.0.0.5:8092") == ["http://10.0.0.5:8092/ipfs/bafyroot/"]
+    # A trailing slash on the gateway base must not produce a double slash.
+    assert seeder_mod.build_web_seeds(
+        "bafyroot", "http://10.0.0.5:8092/") == ["http://10.0.0.5:8092/ipfs/bafyroot/"]
+    # Missing inputs degrade to no web seeds (never block seeding).
+    assert seeder_mod.build_web_seeds("", "http://10.0.0.5:8092") == []
+    assert seeder_mod.build_web_seeds("bafyroot", "") == []
+    assert seeder_mod.build_web_seeds(None, None) == []
+
+
+def test_record_ipfs_pin_appends_idempotently(seeder_mod, tmp_path):
+    pin_file = tmp_path / "sub" / "pins.txt"  # parent dir does not exist yet
+    seeder_mod.record_ipfs_pin(str(pin_file), "bafyroot1")
+    seeder_mod.record_ipfs_pin(str(pin_file), "bafyroot2")
+    seeder_mod.record_ipfs_pin(str(pin_file), "bafyroot1")  # duplicate ignored
+    assert pin_file.read_text().split() == ["bafyroot1", "bafyroot2"]
+    # No-op inputs are ignored.
+    seeder_mod.record_ipfs_pin("", "bafyroot3")
+    seeder_mod.record_ipfs_pin(str(pin_file), "")
+    assert pin_file.read_text().split() == ["bafyroot1", "bafyroot2"]
+
+
+def test_build_ipfs_dag_requires_api_and_existing_dir(seeder_mod, tmp_path):
+    staged = tmp_path / "Qwen"
+    staged.mkdir()
+    # No API addr -> no bridge (the feature is opt-in).
+    assert seeder_mod.build_ipfs_dag(str(staged), "") is None
+    assert seeder_mod.build_ipfs_dag(str(staged), None) is None
+    # Missing staged tree -> no bridge.
+    assert seeder_mod.build_ipfs_dag(
+        str(tmp_path / "absent"), "/ip4/127.0.0.1/tcp/5001") is None
+
+
+def test_build_ipfs_dag_parses_root_cid(seeder_mod, tmp_path):
+    staged = tmp_path / "Qwen"
+    staged.mkdir()
+    # `ipfs add -r -Q` prints one line per object; the root directory is last.
+    fake_stdout = "bafyfile1  /s/Qwen/a.gguf\nbafyfile2  /s/Qwen/b.gguf\nbafyROOT  /s/Qwen\n"
+    fake_proc = mock.Mock(returncode=0, stdout=fake_stdout, stderr="")
+    with mock.patch("subprocess.run", return_value=fake_proc) as run_mock:
+        cid = seeder_mod.build_ipfs_dag(str(staged), "/ip4/127.0.0.1/tcp/5001")
+    assert cid == "bafyROOT"
+    argv = run_mock.call_args[0][0]
+    assert argv[:3] == ["ipfs", "--api", "/ip4/127.0.0.1/tcp/5001"]
+    assert "--nocopy" in argv  # reference staged files, don't duplicate them
+    assert "-r" in argv  # recursive: the tree becomes a directory DAG
+
+
+def test_build_ipfs_dag_returns_none_on_daemon_failure(seeder_mod, tmp_path):
+    staged = tmp_path / "Qwen"
+    staged.mkdir()
+    fake_proc = mock.Mock(returncode=1, stdout="", stderr="daemon not running")
+    with mock.patch("subprocess.run", return_value=fake_proc):
+        assert seeder_mod.build_ipfs_dag(
+            str(staged), "/ip4/127.0.0.1/tcp/5001") is None
+
+
+def test_inject_url_list_preserves_infohash():
+    """BEP 19 url-list is a top-level key, so injecting web seeds must not
+    change the v1/v2 infohash (the torrent still matches the PF listing).
+    Requires a libtorrent-capable interpreter; skipped otherwise."""
+    pf_python = _find_pf_env_python()
+    if pf_python is None:
+        pytest.skip("no libtorrent-capable interpreter (pirateface tool env) available")
+
+    snippet = (
+        "import sys, os, tempfile\n"
+        f"sys.path.insert(0, {ROLE_FILES_DIR!r})\n"
+        "import pirateface_seed as ps\n"
+        "from pirateface.seed import hybrid\n"
+        "import libtorrent as lt\n"
+        "d = tempfile.mkdtemp()\n"
+        "root = os.path.join(d, 'golden')\n"
+        "os.makedirs(root)\n"
+        "open(os.path.join(root, 'a.bin'), 'wb').write(b'x' * 16385)\n"
+        "tb, v1, v2 = hybrid.build(root, trackers=ps.DEFAULT_TRACKERS)\n"
+        "url = 'http://10.0.0.5:8092/ipfs/bafyroot/'\n"
+        "out = ps.inject_url_list(tb, [url])\n"
+        "assert ps.v1_infohash(out) == v1, (ps.v1_infohash(out), v1)\n"
+        "assert ps.v2_infohash(out) == v2\n"
+        "dec = lt.bdecode(out)\n"
+        "assert dec[b'url-list'] == [url.encode()], dec.get(b'url-list')\n"
+        # Re-injecting the same URL must dedupe, not duplicate.
+        "out2 = ps.inject_url_list(out, [url])\n"
+        "assert lt.bdecode(out2)[b'url-list'] == [url.encode()]\n"
+        # An empty URL list leaves the torrent untouched.
+        "assert ps.inject_url_list(tb, []) == tb\n"
+        "print('OK')\n"
+    )
+    proc = subprocess.run(
+        [pf_python, "-c", snippet], capture_output=True, text=True, timeout=180,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "OK" in proc.stdout
+
+
+def test_seeder_static_listen_port_applied():
+    """The PF-standard static listen port must be applied via listen_interfaces
+    in the libtorrent session constructor (the only mechanism that works in
+    libtorrent 2.x). Requires a libtorrent-capable interpreter; skipped
+    otherwise."""
+    pf_python = _find_pf_env_python()
+    if pf_python is None:
+        pytest.skip("no libtorrent-capable interpreter (pirateface tool env) available")
+
+    snippet = (
+        "import sys, os, tempfile\n"
+        f"sys.path.insert(0, {ROLE_FILES_DIR!r})\n"
+        "import pirateface_seed as ps\n"
+        "d = tempfile.mkdtemp()\n"
+        "s = ps.Seeder(d, d, enable_dht=False, listen_port=6889)\n"
+        "assert s.session.listen_port() == 6889, s.session.listen_port()\n"
+        "print('OK')\n"
+    )
+    proc = subprocess.run(
+        [pf_python, "-c", snippet], capture_output=True, text=True, timeout=180,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "OK" in proc.stdout
+
+
+def test_ipfs_cleanup_protects_pirateface_pin_file():
+    """scripts/ipfs_cleanup.sh must treat the seeder's pinned IPFS root CIDs as
+    active so live web-seed DAGs are never garbage-collected. Without this the
+    cleanup script (which only greps /opt/nomad/models, group_vars and ansible)
+    would unpin+GC the seeder's IPFS DAGs out from under the swarm."""
+    cleanup_script = os.path.join(REPO_ROOT, "scripts", "ipfs_cleanup.sh")
+    with open(cleanup_script, "r", encoding="utf-8") as handle:
+        text = handle.read()
+    # The seeder's pin-tracking file + results JSONL must be scanned for CIDs.
+    assert "PIRATEFACE_PIN_FILES" in text
+    assert "ipfs_pins.txt" in text
+    assert "seed_results.jsonl" in text
 
 
 # --- Role defaults and task structure -------------------------------------

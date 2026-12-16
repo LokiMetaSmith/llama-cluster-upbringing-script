@@ -118,3 +118,31 @@ pirateface_collect_results: false
 
 # Nomad job name (also the rendered file stem under nomad_jobs_dir).
 pirateface_job_name: "pirateface-seed"
+
+# --- PF-standard IPFS web-seed bridge (BEP 19) ----------------------------
+#
+# The static BitTorrent listen port is defined cluster-wide in
+# group_vars/all.yaml (pirateface_listen_port) so it can be coordinated with
+# the rest of the network stack; the template falls back to 6881 when unset.
+
+# Local IPFS daemon API the seeder mirrors each staged torrent tree into as a
+# directory DAG. `ipfs add --nocopy` references the staged files instead of
+# duplicating them, and the daemon is a system job on every node, so model
+# storage never concentrates on the controller. Best effort: an unreachable
+# daemon simply yields no web seed and seeding continues.
+pirateface_ipfs_api: "/ip4/127.0.0.1/tcp/{{ ipfs_api_port | default(5001) }}"
+
+# Internal gateway base used to build web_seeds URLs (recorded in the seed
+# results JSONL and later the unified manifest). Internal RFC1918/Tailscale
+# gateway URLs belong HERE — never in the torrent's top-level url-list.
+pirateface_gateway_base: "http://{{ cluster_ip | default('127.0.0.1') }}:{{ ipfs_gateway_port | default(8092) }}"
+
+# Externally-routable gateway URL. When set (non-empty), the seeder injects it
+# (as a CID-specific BEP 19 top-level url-list) so external BitTorrent clients
+# can web-seed from IPFS. Empty by default: the infohash is stable either way,
+# but publishing a public URL must be a deliberate operator choice.
+pirateface_public_gateway_url: ""
+
+# File recording the IPFS root CIDs the seeder pins, so scripts/ipfs_cleanup.sh
+# never garbage-collects active web-seed DAGs. Kept under the model store.
+pirateface_pin_tracking_file: "{{ nomad_models_dir }}/pirateface/ipfs_pins.txt"

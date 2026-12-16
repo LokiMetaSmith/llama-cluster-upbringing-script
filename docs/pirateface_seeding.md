@@ -56,6 +56,34 @@ canonical packer in its unit tests.
 
 Standalone entry point: `playbooks/services/pirateface_seeding.yaml`.
 
+## IPFS web-seed bridge (BEP 19)
+
+After staging the PF-standard tree, the seeder can also make each torrent
+fetchable over IPFS so a file streams from the swarm as seamlessly as over
+IPFS. It adds the staged tree to the **node-local IPFS daemon** with
+`ipfs add --nocopy -Q -r` (the daemon is a Nomad *system* job on every node, so
+this is purely local — nothing is uploaded) and records the root CID.
+
+That CID is used two ways:
+
+- **Consul `web_seeds`** — an internal gateway URL
+  (`http://<cluster_ip>:<ipfs_gateway_port>/ipfs/<cid>/`) lands in the result
+  record so in-cluster consumers can resolve the torrent's content through IPFS.
+- **BEP 19 `url-list`** — only when `pirateface_public_gateway_url` is set (an
+  externally-routable gateway) is the CID-specific URL injected into the
+  torrent's top-level `url-list`. It is injected **outside** the `info` dict, so
+  the infohash stays stable and the torrent still matches the pirateface
+  listing (verified in unit tests).
+
+The bridge is **strictly best-effort** (AGENTS.md Level 3): if the IPFS CLI,
+daemon, or API is unavailable the seeder logs it, skips the web seed, and keeps
+seeding. Each DAG is pinned on the node-local daemon and recorded in
+`{{ nomad_models_dir }}/pirateface/ipfs_pins.txt` so `scripts/ipfs_cleanup.sh`
+never garbage-collects a live web-seed DAG. The internal gateway URL is
+RFC1918/Tailscale-only, so it lives in Consul `web_seeds` rather than the
+torrent `url-list`; the public `url-list` is written only on explicit operator
+configuration.
+
 ## Safety invariants (enforced by tests)
 
 1. **Opt-in master switch**: `pirateface_enabled` defaults to `false`; every
@@ -111,6 +139,11 @@ pirateface_enable_dht: true                   # stay discoverable when trackers 
 pirateface_fetch_missing: true                # fetch small missing listing files from HF
 pirateface_seed_timeout: 0                    # per-target recheck cap (0 = 30 min safety cap)
 pirateface_max_runtime: 0                     # 0 = seed until stopped
+
+# IPFS web-seed bridge (BEP 19) — see "IPFS web-seed bridge" above
+pirateface_gateway_base: "http://10.0.0.5:8092"  # internal gateway -> web_seeds (defaults to cluster_ip:ipfs_gateway_port)
+pirateface_public_gateway_url: ""                 # set only if externally routable (enables torrent url-list)
+# pirateface_listen_port (static BitTorrent listen port) lives in group_vars/all.yaml
 ```
 
 Provision the account key out-of-band (never in git), mode 0600:
@@ -136,7 +169,7 @@ batch job holds and keeps seeding until stopped).
 
 | Key | Value |
 | :--- | :--- |
-| `models/pirateface/<sanitized-repo>` | JSON: `{status, infohash, v2_infohash, staged, missing, detail, ts}` |
+| `models/pirateface/<sanitized-repo>` | JSON: `{status, infohash, v2_infohash, staged, missing, detail, ts, ipfs_root_cid?, web_seeds?}` |
 
 `status` is one of `seeding` (actively seeding), `staged` (staged, awaiting
 recheck), `failed`, `not_listed` (refused — not on Pirate Face), `error`, or

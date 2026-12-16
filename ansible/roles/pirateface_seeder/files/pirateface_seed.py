@@ -33,6 +33,15 @@ PF-standard conformance:
     pirateface.seed.hybrid.build(), the canonical PACKING_SPEC implementation,
     guaranteeing a byte-identical ``info`` dict (six keys, BEP 47 padding,
     BEP 52 v2 merkle hashes).
+  - IPFS web-seed bridge (BEP 19): when PF_IPFS_API is set the staged torrent
+    tree is mirrored into the local IPFS daemon as a directory DAG
+    (``--nocopy``; the daemon is a system job on every node so TB-scale model
+    storage never lands on the controller, and BEP 47 ``.pad/`` zero files
+    dedupe to shared zero blocks). The gateway URL is advertised through a
+    top-level ``url-list`` ONLY when PF_PUBLIC_GATEWAY_URL is set; an internal
+    RFC1918/Tailscale gateway URL instead goes into the Consul manifest's
+    ``web_seeds``. Either way the ``info`` dict is untouched, so the infohash
+    the swarm attributes is unchanged.
 
 Infohash note (verified against the live API): the authoritative v1 infohash
 is SHA1(bencode(info_dict)); libtorrent's ``torrent_info.info_hash()`` returns
@@ -51,6 +60,12 @@ Configuration via environment variables (CLI flags override):
   PF_MAX_RUNTIME    global cap for the seeding loop in seconds (0 = run until stopped)
   PF_ENABLE_DHT     "1"/"0"                      (default 1)
   PF_FETCH_MISSING  "1"/"0" fetch missing small files from Hugging Face (default 1)
+  PF_LISTEN_PORT    static BitTorrent listen port (unset => libtorrent auto-selects)
+  PF_IPFS_API       local IPFS daemon API addr (unset => no IPFS web-seed bridge)
+  PF_GATEWAY_BASE   HTTP gateway base for web_seeds URLs (unset => no web_seeds)
+  PF_PUBLIC_GATEWAY_URL  externally-routable gateway URL for the BEP 19 url-list
+                   (unset => url-list not injected; infohash stays stable)
+  PF_PIN_TRACKING_FILE   file recording pinned IPFS root CIDs for GC protection
 
 Manifest format:
   {"targets": [{"repo": "owner/repo", "filename": "model.gguf"}, ...]}
@@ -58,7 +73,9 @@ Manifest format:
 Results format (JSONL, one object per target):
   {"repo":..., "filename":..., "status": "seeding|failed|not_listed|error",
    "infohash": "<v1 hex>|null", "v2_infohash": "<v2 hex>|null",
-   "staged": int, "missing": [...], "detail": str, "ts": int}
+   "staged": int, "missing": [...], "detail": str, "ts": int,
+   "ipfs_root_cid": "<cid>" (optional; when PF_IPFS_API set),
+   "web_seeds": [url] (optional)}
 """
 
 import argparse
@@ -87,6 +104,8 @@ USER_AGENT = "pirateface-seeder/1.0"
 PAD_MARKER = "/.pad/"
 # How deep to search PF_MODELS_DIR for a model file by basename.
 MAX_MODEL_SEARCH_DEPTH = 3
+# Generous cap for `ipfs add` of a large model tree (hashing is I/O-bound).
+IPFS_ADD_TIMEOUT = 7200
 
 
 # --------------------------------------------------------------------------
@@ -322,6 +341,42 @@ def inject_trackers(torrent_bytes, keyed_trackers):
     return lt.bencode(dec)
 
 
+def inject_url_list(torrent_bytes, urls):
+    """Add BEP 19 web-seed URLs to the torrent's top-level url-list.
+
+    url-list lives OUTSIDE the info dict, so this never changes the infohash
+    (locked by tests/unit/test_pirateface_integration.py). libtorrent's
+    bencoder requires bytes values, never str. Returns the original bytes
+    unchanged when no URLs are given.
+    """
+    if not urls:
+        return torrent_bytes
+    import libtorrent as lt
+
+    dec = lt.bdecode(torrent_bytes)
+    existing = dec.get(b"url-list", [])
+    if isinstance(existing, (bytes, str)):
+        existing = [existing]
+    merged = []
+    for url in list(existing) + list(urls):
+        url = url if isinstance(url, bytes) else str(url).encode("utf-8")
+        if url not in merged:
+            merged.append(url)
+    dec[b"url-list"] = merged
+    return lt.bencode(dec)
+
+
+def build_web_seeds(root_cid, gateway_base):
+    """Build the web-seed URL list for an IPFS root CID (BEP 19 consumer).
+
+    gateway_base is the gateway base without a trailing path, e.g.
+    http://10.0.0.5:8092. Returns [] when either input is missing.
+    """
+    if not root_cid or not gateway_base:
+        return []
+    return ["%s/ipfs/%s/" % (gateway_base.rstrip("/"), root_cid)]
+
+
 # --------------------------------------------------------------------------
 # Staging: assemble a complete, verified listing on disk
 # --------------------------------------------------------------------------
@@ -409,27 +464,107 @@ def build_pfspec_torrent(root, paths=None, trackers=None):
 
 
 # --------------------------------------------------------------------------
+# IPFS web-seed bridge (BEP 19): mirror the torrent tree into the local daemon
+# --------------------------------------------------------------------------
+
+def build_ipfs_dag(staged_root, ipfs_api, log=None):
+    """Add the staged torrent tree to the local IPFS daemon as a directory DAG.
+
+    The DAG mirrors the torrent path tree; BEP 47 ``.pad/`` zero files dedupe
+    to shared zero blocks. ``--nocopy`` lets the local filestore reference the
+    staged files instead of duplicating them, and the IPFS daemon is a system
+    job on every node, so this never pushes TB-scale model storage onto the
+    controller.
+
+    Best effort: returns the root CID (str) on success and None on ANY failure
+    (missing CLI/daemon, timeout), because the web-seed bridge must never block
+    seeding. ``subprocess`` is imported lazily to keep the module top level
+    stdlib-only for the Ansible collect step.
+    """
+    if not ipfs_api or not os.path.isdir(staged_root):
+        return None
+    if log is None:
+        def log(msg):
+            print("pirateface-seed: %s" % msg, file=sys.stderr)
+
+    import subprocess
+
+    cmd = ["ipfs", "--api", ipfs_api, "add", "--nocopy", "-Q", "-r", staged_root]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=IPFS_ADD_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log("ipfs add failed: %s" % exc)
+        return None
+    if proc.returncode != 0:
+        log("ipfs add rc=%s: %s" % (proc.returncode, proc.stderr.strip()[:200]))
+        return None
+    # `ipfs add -r` prints one line per object; the root directory is last.
+    root_cid = None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if line:
+            root_cid = line.split()[0]
+    return root_cid or None
+
+
+def record_ipfs_pin(pin_file, root_cid):
+    """Append an IPFS root CID to the pin-tracking file (idempotent).
+
+    scripts/ipfs_cleanup.sh consults this file so active web-seed DAGs are
+    never garbage-collected. Best effort: a write failure never blocks seeding.
+    """
+    if not pin_file or not root_cid:
+        return
+    try:
+        parent = os.path.dirname(pin_file)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        existing = set()
+        if os.path.exists(pin_file):
+            with open(pin_file, "r", encoding="utf-8") as fh:
+                existing = {line.strip() for line in fh if line.strip()}
+        if root_cid in existing:
+            return
+        with open(pin_file, "a", encoding="utf-8") as fh:
+            fh.write(root_cid + "\n")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
 # Seeding loop (libtorrent session; long-running until stopped)
 # --------------------------------------------------------------------------
 
 class Seeder:
     """Owns the libtorrent session and the seed lifecycle for all targets."""
 
-    def __init__(self, staging_dir, models_dir, enable_dht=True):
+    def __init__(self, staging_dir, models_dir, enable_dht=True, listen_port=None,
+                 ipfs_api=None, gateway_base=None, public_gateway_url=None,
+                 pin_file=None):
         import libtorrent as lt
 
         self.lt = lt
         self.staging_dir = staging_dir
         self.models_dir = models_dir
+        self.ipfs_api = ipfs_api
+        self.gateway_base = gateway_base
+        self.public_gateway_url = public_gateway_url
+        self.pin_file = pin_file
         os.makedirs(staging_dir, exist_ok=True)
-        self.session = lt.session({
+        settings = {
             "alert_mask": 0,
             "enable_dht": bool(enable_dht),
             "enable_lsd": False,
             "enable_upnp": False,
             "enable_natpmp": False,
             "anonymous_mode": False,
-        })
+        }
+        if listen_port:
+            # PF-standard static listen port so the keyed tracker + inbound
+            # peers announce a stable endpoint (verified via session.listen_port()).
+            settings["listen_interfaces"] = "0.0.0.0:%d" % int(listen_port)
+        self.session = lt.session(settings)
         self.handles = []  # [(handle, outcome_dict)]
         self._stop = False
 
@@ -477,6 +612,24 @@ class Seeder:
                                detail=f"{len(stage['missing'])} file(s) missing: "
                                       f"{', '.join(stage['missing'][:5])}")
                 return outcome, None
+
+            # PF-standard IPFS web-seed bridge: mirror the staged torrent tree
+            # into the local daemon as a directory DAG. Best effort; the
+            # infohash is unaffected because url-list is a top-level key (the
+            # outcome infohash above was computed before this and stays valid).
+            root_cid = build_ipfs_dag(
+                os.path.join(self.staging_dir, stage["name"]), self.ipfs_api)
+            if root_cid:
+                outcome["ipfs_root_cid"] = root_cid
+                outcome["web_seeds"] = build_web_seeds(root_cid, self.gateway_base)
+                record_ipfs_pin(self.pin_file, root_cid)
+                if self.public_gateway_url:
+                    # Advertise the gateway as a BEP 19 web seed using the
+                    # CID-specific URL. The infohash is unaffected because
+                    # url-list is a top-level key (see inject_url_list).
+                    public_seeds = build_web_seeds(root_cid, self.public_gateway_url)
+                    if public_seeds:
+                        injected = inject_url_list(injected, public_seeds)
 
             ti = self.lt.torrent_info(injected)
             params = self.lt.add_torrent_params()
@@ -595,7 +748,11 @@ def run_seeding(args):
         print("pirateface-seed: no account key; seeding via DHT/default "
               "trackers (unattributed)", file=sys.stderr)
 
-    seeder = Seeder(args.staging_dir, args.models_dir, enable_dht=(args.enable_dht != "0"))
+    seeder = Seeder(args.staging_dir, args.models_dir, enable_dht=(args.enable_dht != "0"),
+                    listen_port=args.listen_port, ipfs_api=args.ipfs_api,
+                    gateway_base=args.gateway_base,
+                    public_gateway_url=args.public_gateway_url,
+                    pin_file=args.pin_tracking_file)
 
     results_dir = os.path.dirname(args.results)
     if results_dir:
@@ -721,6 +878,23 @@ def main(argv=None):
                         default=int(os.environ.get("PF_MAX_RUNTIME") or 0))
     parser.add_argument("--enable-dht", default=os.environ.get("PF_ENABLE_DHT", "1"))
     parser.add_argument("--fetch-missing", default=os.environ.get("PF_FETCH_MISSING", "1"))
+    parser.add_argument("--listen-port", type=int,
+                        default=(int(os.environ["PF_LISTEN_PORT"])
+                                 if os.environ.get("PF_LISTEN_PORT") else None),
+                        help="static BitTorrent listen port (PF_LISTEN_PORT)")
+    parser.add_argument("--ipfs-api", default=os.environ.get("PF_IPFS_API"),
+                        help="local IPFS daemon API addr (PF_IPFS_API); "
+                             "unset => no IPFS web-seed bridge")
+    parser.add_argument("--gateway-base", default=os.environ.get("PF_GATEWAY_BASE"),
+                        help="HTTP gateway base for web_seeds URLs (PF_GATEWAY_BASE)")
+    parser.add_argument("--public-gateway-url",
+                        default=os.environ.get("PF_PUBLIC_GATEWAY_URL"),
+                        help="externally-routable gateway URL for the BEP 19 "
+                             "url-list (PF_PUBLIC_GATEWAY_URL); unset => no url-list")
+    parser.add_argument("--pin-tracking-file",
+                        default=os.environ.get("PF_PIN_TRACKING_FILE"),
+                        help="file recording pinned IPFS root CIDs "
+                             "(PF_PIN_TRACKING_FILE)")
     parser.add_argument("--build-dir", default=None,
                         help="build+seed a PF-standard torrent for this local folder")
     parser.add_argument("--emit-consul", metavar="RESULTS_JSONL",

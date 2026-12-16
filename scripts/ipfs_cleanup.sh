@@ -78,6 +78,26 @@ if [ -d "$PROJECT_ROOT/ansible" ]; then
     done
 fi
 
+# 3. Pirateface web-seed DAGs: the seeder records its pinned IPFS root CIDs in
+#    a pin-tracking file + the results JSONL under the model store. Those CIDs
+#    are referenced nowhere else, so without this scan they would be unpinned
+#    and garbage-collected even though the swarm is still seeding them.
+PIRATEFACE_PIN_FILES=(
+    "/opt/unified_fs_backend/models/pirateface/ipfs_pins.txt"
+    "/opt/unified_fs_backend/models/pirateface/seed_results.jsonl"
+    "/opt/nomad/models/pirateface/ipfs_pins.txt"
+    "/opt/nomad/models/pirateface/seed_results.jsonl"
+)
+for pin_file in "${PIRATEFACE_PIN_FILES[@]}"; do
+    if [ -f "$pin_file" ]; then
+        echo "Scanning $pin_file for active CIDs..."
+        FOUND_CIDS=$(grep -ohE 'Qm[1-9A-HJ-NP-Za-km-z]{44}|baf[a-z2-7]{56}' "$pin_file" 2>/dev/null || true)
+        for cid in $FOUND_CIDS; do
+            ACTIVE_CIDS+=("$cid")
+        done
+    fi
+done
+
 # Remove duplicates from active CIDs
 UNIQUE_ACTIVE_CIDS=($(echo "${ACTIVE_CIDS[@]}" | tr ' ' '\n' | sort -u))
 echo "Found ${#UNIQUE_ACTIVE_CIDS[@]} referenced CIDs."

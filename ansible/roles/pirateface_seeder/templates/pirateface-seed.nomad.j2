@@ -49,6 +49,13 @@ job "{{ pirateface_job_name | default('pirateface-seed') }}" {
         PF_MAX_RUNTIME = "{{ pirateface_max_runtime | default(0) }}"
         PF_ENABLE_DHT  = "{{ '1' if pirateface_enable_dht | default(true) else '0' }}"
         PF_FETCH_MISSING = "{{ '1' if pirateface_fetch_missing | default(true) else '0' }}"
+        # PF-standard IPFS web-seed bridge (BEP 19) + static listen port.
+        # All best-effort: an absent IPFS daemon or gateway never blocks seeding.
+        PF_LISTEN_PORT        = "{{ pirateface_listen_port | default(6881) }}"
+        PF_IPFS_API           = "{{ pirateface_ipfs_api | default('/ip4/127.0.0.1/tcp/' ~ (ipfs_api_port | default(5001))) }}"
+        PF_GATEWAY_BASE       = "{{ pirateface_gateway_base | default('') }}"
+        PF_PUBLIC_GATEWAY_URL = "{{ pirateface_public_gateway_url | default('') }}"
+        PF_PIN_TRACKING_FILE  = "{{ pirateface_pin_tracking_file | default(nomad_models_dir ~ '/pirateface/ipfs_pins.txt') }}"
         # Key referenced by path only; absent file => unattributed seeding.
         PF_KEY_FILE    = "{{ pirateface_key_file | default('/etc/pirateface/api_key') }}"
       }
