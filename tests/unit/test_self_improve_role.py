@@ -180,3 +180,54 @@ def test_memory_graph_and_submodule_guards_and_prefer_strong():
     ).read()
     assert "ggml-org/llama.cpp:server" in tml_tpl
     assert "ggerganov/llama.cpp" not in tml_tpl
+
+
+def test_forgejo_and_prometheus_templates_and_alerts():
+    forgejo_tpl = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "forgejo", "templates", "forgejo.nomad.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "FORGEJO__server__SSH_LISTEN_PORT" in forgejo_tpl
+    assert "FORGEJO__security__INSTALL_LOCK" in forgejo_tpl
+    assert "/api/v1/version" in forgejo_tpl
+
+    env = jinja2.Environment()
+    prom_src = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "templates", "prometheus.yml.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    prom_no_tok = yaml.safe_load(
+        env.from_string(prom_src).render(cluster_ip="100.64.0.1", consul_http_port=8500, pipecat_port=8007)
+    )
+    job_names = [j["job_name"] for j in prom_no_tok["scrape_configs"]]
+    assert "pipecat-app" in job_names
+    pipecat_job = next(j for j in prom_no_tok["scrape_configs"] if j["job_name"] == "pipecat-app")
+    assert pipecat_job["metrics_path"] == "/metrics/"
+    assert "token" not in prom_no_tok["scrape_configs"][0]["consul_sd_configs"][0]
+
+    prom_with_tok = yaml.safe_load(
+        env.from_string(prom_src).render(
+            cluster_ip="100.64.0.1",
+            consul_http_port=8500,
+            pipecat_port=8007,
+            consul_sd_token="test-token-123",
+        )
+    )
+    assert prom_with_tok["scrape_configs"][0]["consul_sd_configs"][0]["token"] == "test-token-123"
+    assert prom_with_tok["alerting"]["alertmanagers"][0]["consul_sd_configs"][0]["token"] == "test-token-123"
+
+    alerts_src = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "monitoring", "templates", "alerting_rules.yml.j2"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    alerts_parsed = yaml.safe_load(env.from_string(alerts_src).render())
+    alert_names = {
+        rule["alert"]
+        for grp in alerts_parsed["groups"]
+        for rule in grp.get("rules", [])
+    }
+    assert "SelfImproveCircuitBreakerActive" in alert_names
+    assert "ClusterServicesFailedHigh" in alert_names

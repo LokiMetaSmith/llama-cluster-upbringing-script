@@ -39,10 +39,14 @@ job "forgejo" {
       }
 
       env {
-        FORGEJO__server__HTTP_PORT = "${NOMAD_PORT_http}"
-        FORGEJO__server__SSH_PORT  = "${NOMAD_PORT_ssh}"
+        FORGEJO__server__HTTP_PORT        = "${NOMAD_PORT_http}"
+        FORGEJO__server__SSH_PORT         = "${NOMAD_PORT_ssh}"
+        FORGEJO__server__SSH_LISTEN_PORT  = "${NOMAD_PORT_ssh}"
         FORGEJO__server__START_SSH_SERVER = "true"
-        FORGEJO__server__ROOT_URL  = "http://${attr.unique.network.ip-address}:${NOMAD_PORT_http}/"
+        FORGEJO__server__ROOT_URL         = "http://${attr.unique.network.ip-address}:${NOMAD_PORT_http}/"
+        FORGEJO__database__DB_TYPE        = "sqlite3"
+        FORGEJO__database__PATH           = "/var/lib/gitea/data/gitea.db"
+        FORGEJO__security__INSTALL_LOCK   = "true"
       }
 
       resources {
@@ -57,7 +61,7 @@ job "forgejo" {
 
         check {
           type     = "http"
-          path     = "/"
+          path     = "/api/v1/version"
           interval = "10s"
           timeout  = "2s"
         }

@@ -305,22 +305,31 @@
         NOMAD_CLIENT_KEY: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.key.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
       changed_when: true
 
+- name: Read Consul management token for Prometheus service discovery
+  ansible.builtin.slurp:
+    src: /etc/consul.d/management_token
+  register: consul_mgmt_token_slurp
+  become: yes
+  ignore_errors: yes
+  when: not ansible_check_mode
+
+- name: Set consul_sd_token fact
+  ansible.builtin.set_fact:
+    consul_sd_token: "{{ (consul_mgmt_token_slurp.content | b64decode | trim) if (consul_mgmt_token_slurp is defined and consul_mgmt_token_slurp.content is defined) else (consul_bootstrap_token | default('')) }}"
+
 - name: Deploy Prometheus
   block:
     - name: Template prometheus job
       ansible.builtin.template:
         src: prometheus.nomad.j2
         dest: "{{ nomad_jobs_dir }}/prometheus.nomad"
+        mode: '0640'
       become: yes
 
     - name: Run prometheus job
       ansible.builtin.command:
         cmd: /usr/local/bin/nomad job run -detach {{ nomad_jobs_dir }}/prometheus.nomad
-      environment:
-        NOMAD_ADDR: "{{ nomad_protocol | default('https') }}://{{ cluster_ip | default('127.0.0.1') }}:{{ nomad_http_port | default(4646) }}"
-        NOMAD_CACERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/ca.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_CERT: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.cert.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
-        NOMAD_CLIENT_KEY: "{{ (nomad_tls_dir | default('/etc/nomad.d/tls') ~ '/cli.key.pem') if nomad_cli_cert_stat.stat.exists else omit }}"
+      environment: "{{ nomad_cli_env }}"
       changed_when: true
 
 - name: Deploy Grafana

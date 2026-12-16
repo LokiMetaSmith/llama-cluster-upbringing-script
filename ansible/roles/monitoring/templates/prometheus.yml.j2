@@ -7,6 +7,9 @@ alerting:
     - consul_sd_configs:
         - server: '{{ cluster_ip }}:{{ consul_http_port }}'
           services: ['alertmanager']
+{% if consul_sd_token | default('') | length > 0 %}
+          token: '{{ consul_sd_token }}'
+{% endif %}
       path_prefix: /alertmanager
 
 rule_files:
@@ -17,6 +20,9 @@ scrape_configs:
     consul_sd_configs:
       - server: '{{ cluster_ip }}:{{ consul_http_port }}'
         services: ['nomad-client', 'nomad']
+{% if consul_sd_token | default('') | length > 0 %}
+        token: '{{ consul_sd_token }}'
+{% endif %}
     relabel_configs:
       - source_labels: ['__meta_consul_tags']
         regex: '(.*)http(.*)'
@@ -29,6 +35,9 @@ scrape_configs:
     consul_sd_configs:
       - server: '{{ cluster_ip }}:{{ consul_http_port }}'
         services: ['consul']
+{% if consul_sd_token | default('') | length > 0 %}
+        token: '{{ consul_sd_token }}'
+{% endif %}
     metrics_path: /v1/agent/metrics
     params:
       format: ['prometheus']
@@ -37,16 +46,30 @@ scrape_configs:
     consul_sd_configs:
       - server: '{{ cluster_ip }}:{{ consul_http_port }}'
         services: ['node-exporter']
+{% if consul_sd_token | default('') | length > 0 %}
+        token: '{{ consul_sd_token }}'
+{% endif %}
 
   - job_name: 'mqtt-exporter'
     consul_sd_configs:
       - server: '{{ cluster_ip }}:{{ consul_http_port }}'
         services: ['mqtt-exporter']
+{% if consul_sd_token | default('') | length > 0 %}
+        token: '{{ consul_sd_token }}'
+{% endif %}
 
   - job_name: 'llama-server'
     consul_sd_configs:
       - server: '{{ cluster_ip }}:{{ consul_http_port }}'
         services: ['router-api']
+{% if consul_sd_token | default('') | length > 0 %}
+        token: '{{ consul_sd_token }}'
+{% endif %}
     metrics_path: /metrics
     params:
       format: ['prometheus']
+
+  - job_name: 'pipecat-app'
+    metrics_path: /metrics/
+    static_configs:
+      - targets: ['{{ cluster_ip }}:{{ pipecat_port | default(8007) }}']

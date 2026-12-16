@@ -9,3 +9,23 @@ groups:
         annotations:
           summary: "Watchdog Alert"
           description: "This is a test alert that is always firing to ensure the alerting pipeline is functional."
+
+  - name: self_improve_and_cluster
+    rules:
+      - alert: SelfImproveCircuitBreakerActive
+        expr: self_improve_circuit_breaker_active == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Self-improve loop circuit breaker is active"
+          description: "Repeated self-improve failures triggered daily run throttling."
+
+      - alert: ClusterServicesFailedHigh
+        expr: cluster_services_by_state{state="failed"} > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High number of failed cluster services"
+          description: "Cluster topology reports more than 10 failed services."
