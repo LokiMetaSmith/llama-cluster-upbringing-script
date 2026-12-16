@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Workflow Monitor</title>
     <link rel="stylesheet" href="/static/css/styles.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.28.1/dist/cytoscape.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
@@ -210,6 +210,7 @@
             document.getElementById('tab-ternlight').style.display = tab === 'ternlight' ? 'block' : 'none';
             if (tab === 'graph' && typeof window.cy !== 'undefined') {
                 window.cy.resize();
+                window.cy.fit(undefined, 40);
             } else if (tab === 'self-improve') {
                 refreshSelfImproveAndFailures();
             }
@@ -379,7 +380,14 @@
             }
         }
 
+        let hasRenderedSelfImprove = false;
+        let hasRenderedTopology = false;
+        let hasRenderedIntents = false;
+        let siRefreshInFlight = false;
+
         async function refreshSelfImproveAndFailures() {
+            if (siRefreshInFlight) return;
+            siRefreshInFlight = true;
             const headers = getMonitorAuthHeaders();
             try {
                 const [siRes, topoRes, intentsRes] = await Promise.all([
@@ -388,35 +396,56 @@
                     fetch('/api/self-improve/intents', { headers }),
                 ]);
                 if (siRes.ok) {
+                    hasRenderedSelfImprove = true;
                     renderSelfImproveStatus(await siRes.json());
-                } else {
+                } else if (!hasRenderedSelfImprove) {
                     document.getElementById('si-config-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/self-improve/status (HTTP ${siRes.status})</div>`;
+                } else {
+                    console.warn(`Transient error refreshing /api/self-improve/status (HTTP ${siRes.status}); keeping last rendered state.`);
                 }
                 if (topoRes.ok) {
+                    hasRenderedTopology = true;
                     renderFailuresTable(await topoRes.json());
-                } else {
+                } else if (!hasRenderedTopology) {
                     document.getElementById('si-failures-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/cluster/topology (HTTP ${topoRes.status})</div>`;
+                } else {
+                    console.warn(`Transient error refreshing /api/cluster/topology (HTTP ${topoRes.status}); keeping last rendered state.`);
                 }
                 if (intentsRes.ok) {
+                    hasRenderedIntents = true;
                     renderPendingIntents(await intentsRes.json());
-                } else {
+                } else if (!hasRenderedIntents) {
                     document.getElementById('si-pending-intents-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/self-improve/intents (HTTP ${intentsRes.status})</div>`;
+                } else {
+                    console.warn(`Transient error refreshing /api/self-improve/intents (HTTP ${intentsRes.status}); keeping last rendered state.`);
                 }
             } catch (err) {
                 console.warn('Failed to refresh self-improve/topology:', err);
+            } finally {
+                siRefreshInFlight = false;
             }
         }
 
         // Update failure count badge on load and keep active tab live
         fetch('/api/cluster/topology', { headers: getMonitorAuthHeaders() })
             .then(r => r.ok ? r.json() : null)
-            .then(t => { if (t) renderFailuresTable(t); })
+            .then(t => {
+                if (t) {
+                    hasRenderedTopology = true;
+                    renderFailuresTable(t);
+                }
+            })
             .catch(() => {});
         setInterval(() => {
-            if (currentMonitorTab === 'self-improve') {
+            if (!document.hidden && currentMonitorTab === 'self-improve') {
                 refreshSelfImproveAndFailures();
             }
         }, 10000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && currentMonitorTab === 'self-improve') {
+                refreshSelfImproveAndFailures();
+            }
+        });
 
         async function fetchMTaCTelemetry() {
             const jobId = document.getElementById('mtac-job-id').value.trim();

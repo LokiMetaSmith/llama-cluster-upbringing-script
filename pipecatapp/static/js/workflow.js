@@ -1,25 +1,40 @@
 document.addEventListener('DOMContentLoaded', async function () {
+    const cyContainer = document.getElementById('cy');
+    if (typeof cytoscape === 'undefined') {
+        if (cyContainer) {
+            cyContainer.innerHTML = '<div style="padding: 24px; color: #ff7b72; font-family: monospace;">Execution graph renderer failed to load (Cytoscape unavailable). Check CSP or network connectivity.</div>';
+        }
+        return;
+    }
+
     const cy = cytoscape({
-        container: document.getElementById('cy'),
+        container: cyContainer,
         style: [
             {
                 selector: 'node',
                 style: {
-                    'background-color': '#666',
-                    'label': 'data(id)',
+                    'shape': 'round-rectangle',
+                    'width': 'label',
+                    'height': 'label',
+                    'padding': '12px',
+                    'background-color': '#21262d',
+                    'border-color': '#58a6ff',
+                    'border-width': 2,
+                    'label': 'data(label)',
+                    'text-wrap': 'wrap',
                     'text-valign': 'center',
                     'text-halign': 'center',
-                    'color': '#fff',
-                    'text-outline-width': 2,
-                    'text-outline-color': '#666'
+                    'font-size': '13px',
+                    'color': '#f0f6fc',
+                    'text-outline-width': 0
                 }
             },
             {
                 selector: 'edge',
                 style: {
-                    'width': 3,
-                    'line-color': '#ccc',
-                    'target-arrow-color': '#ccc',
+                    'width': 2.5,
+                    'line-color': '#8b949e',
+                    'target-arrow-color': '#8b949e',
                     'target-arrow-shape': 'triangle',
                     'curve-style': 'bezier'
                 }
@@ -27,51 +42,38 @@ document.addEventListener('DOMContentLoaded', async function () {
             {
                 selector: '.executed',
                 style: {
-                    'background-color': '#28a745', // Green for executed nodes
-                    'line-color': '#28a745',
-                    'target-arrow-color': '#28a745',
-                    'text-outline-color': '#28a745'
+                    'background-color': '#1f6f3c',
+                    'border-color': '#3fb950',
+                    'line-color': '#3fb950',
+                    'target-arrow-color': '#3fb950'
                 }
             },
             {
                 selector: '.gated',
                 style: {
-                    'background-color': '#ffc107', // Yellow for gated nodes
+                    'background-color': '#6e5000',
                     'border-color': '#ffc107',
                     'border-width': 2,
-                    'border-style': 'solid',
-                    'text-outline-color': '#ffc107'
+                    'border-style': 'solid'
                 }
             },
             {
                 selector: '.failed',
                 style: {
-                    'background-color': '#dc3545', // Red for failed nodes (if we can detect them)
-                    'line-color': '#dc3545',
-                    'target-arrow-color': '#dc3545',
-                    'text-outline-color': '#dc3545'
+                    'background-color': '#7a1f28',
+                    'border-color': '#f85149',
+                    'line-color': '#f85149',
+                    'target-arrow-color': '#f85149'
                 }
             }
         ],
         layout: {
-            name: 'cose',
-            idealEdgeLength: 100,
-            nodeOverlap: 20,
-            refresh: 20,
+            name: 'preset',
             fit: true,
-            padding: 30,
-            randomize: false,
-            componentSpacing: 100,
-            nodeRepulsion: 400000,
-            edgeElasticity: 100,
-            nestingFactor: 5,
-            gravity: 80,
-            numIter: 1000,
-            initialTemp: 200,
-            coolingFactor: 0.95,
-            minTemp: 1.0
+            padding: 50
         }
     });
+    window.cy = cy;
 
     const approvalContainer = document.getElementById('approval-container');
     const historyList = document.getElementById('history-list');
@@ -123,10 +125,18 @@ document.addEventListener('DOMContentLoaded', async function () {
         // Add executable nodes (skip visual-only scope/group containers)
         const validNodes = (workflow.nodes || []).filter(n => n.type !== 'scope' && n.type !== 'group');
         validNodes.forEach(node => {
-            cy.add({
+            const nodeDef = {
                 group: 'nodes',
-                data: { id: node.id }
-            });
+                data: {
+                    id: node.id,
+                    label: node.type ? `${node.id}\n(${node.type})` : node.id,
+                    nodeType: node.type || ''
+                }
+            };
+            if (node.position && typeof node.position.x === 'number' && typeof node.position.y === 'number') {
+                nodeDef.position = { x: node.position.x, y: node.position.y };
+            }
+            cy.add(nodeDef);
         });
 
         // Add edges (deduplicated by unique source/target/slot id)
@@ -175,7 +185,14 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
         });
 
-        cy.layout({ name: 'cose' }).run();
+        const hasPresetPositions = validNodes.length > 0 && validNodes.every(
+            n => n.position && typeof n.position.x === 'number' && typeof n.position.y === 'number'
+        );
+        cy.layout(
+            hasPresetPositions
+                ? { name: 'preset', fit: true, padding: 50 }
+                : { name: 'cose', fit: true, padding: 40 }
+        ).run();
     }
 
     function updateGraphState(nodeOutputs) {
@@ -220,10 +237,28 @@ document.addEventListener('DOMContentLoaded', async function () {
         const node = evt.target;
         const nodeId = node.id();
         const output = currentNodeOutputs[nodeId];
+        const modalTitleEl = document.getElementById('modal-title');
 
         if (output !== undefined) {
-             nodeOutputContent.textContent = JSON.stringify(output, null, 2);
-             openModal();
+            if (modalTitleEl) modalTitleEl.textContent = `Node Output: ${nodeId}`;
+            nodeOutputContent.textContent = JSON.stringify(output, null, 2);
+            openModal();
+            return;
+        }
+
+        const nodeDef = currentWorkflowDefinition && Array.isArray(currentWorkflowDefinition.nodes)
+            ? currentWorkflowDefinition.nodes.find(n => n.id === nodeId)
+            : null;
+        if (nodeDef) {
+            if (modalTitleEl) modalTitleEl.textContent = `Node Config: ${nodeId} (Idle)`;
+            nodeOutputContent.textContent = JSON.stringify({
+                id: nodeDef.id,
+                type: nodeDef.type,
+                model_tier: nodeDef.model_tier,
+                inputs: nodeDef.inputs,
+                config: nodeDef.config,
+            }, null, 2);
+            openModal();
         }
     });
 
@@ -405,11 +440,18 @@ document.addEventListener('DOMContentLoaded', async function () {
     // --- Live Mode Logic ---
 
     async function pollActiveWorkflows() {
+        const graphTab = document.getElementById('tab-graph');
+        if (document.hidden || (graphTab && graphTab.style.display === 'none')) {
+            return;
+        }
         try {
             const headers = {};
             const apiKey = localStorage.getItem('api_key');
             if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
             const activeResponse = await fetch('/api/workflows/active', { headers });
+            if (!activeResponse.ok) {
+                return;
+            }
             const activeWorkflows = await activeResponse.json();
             const workflowIds = Object.keys(activeWorkflows);
 

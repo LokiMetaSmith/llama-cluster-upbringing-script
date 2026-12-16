@@ -21,9 +21,11 @@ import pipecatapp.web_server as web_server
 def _reset_rate_limiters():
     web_server.strict_limiter.requests.clear()
     web_server.standard_limiter.requests.clear()
+    web_server.monitor_poll_limiter.requests.clear()
     yield
     web_server.strict_limiter.requests.clear()
     web_server.standard_limiter.requests.clear()
+    web_server.monitor_poll_limiter.requests.clear()
 
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -492,6 +494,14 @@ def test_monitoring_pages_and_nomad_template_wiring():
     assert "/api/self-improve/intents" in monitor_html
     assert "/api/cluster/topology" in monitor_html
     assert "Fallback sample docs" not in monitor_html
+    assert "cdnjs.cloudflare.com" not in monitor_html
+    assert "https://cdn.jsdelivr.net/npm/cytoscape@3.28.1/dist/cytoscape.min.js" in monitor_html
+    assert "hasRenderedSelfImprove" in monitor_html
+
+    workflow_js = open(os.path.join(REPO_ROOT, "pipecatapp", "static", "js", "workflow.js"), encoding="utf-8").read()
+    assert "window.cy = cy" in workflow_js
+    assert "if (!activeResponse.ok)" in workflow_js
+    assert "name: 'preset'" in workflow_js
 
     cluster_html = open(os.path.join(REPO_ROOT, "pipecatapp", "static", "cluster.html"), encoding="utf-8").read()
     assert "class ClusterNodeFactory" in cluster_html
@@ -542,3 +552,10 @@ def test_monitoring_pages_and_nomad_template_wiring():
 
     mem_df = open(os.path.join(REPO_ROOT, "docker", "memory_service", "Dockerfile"), encoding="utf-8").read()
     assert "httpx" in mem_df
+
+
+def test_alertmanager_webhook_logs_without_name_error():
+    client = TestClient(web_server.app)
+    res = client.post("/webhook", json={"status": "firing", "alerts": []})
+    assert res.status_code == 200
+    assert res.json() == {"status": "success", "message": "Alert received"}

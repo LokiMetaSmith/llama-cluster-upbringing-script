@@ -326,7 +326,7 @@
             });
 
             // Start Polling
-            setInterval(updateGraph, 2000);
+            setInterval(updateGraph, 5000);
             updateGraph(); // Initial
 
         } catch (e) {
@@ -335,6 +335,7 @@
 
         // --- Datalog State Polling ---
         async function updateDatalogPanel() {
+            if (document.hidden) return;
             const datalogText = document.getElementById('datalog-panel-text');
             if (!datalogText) return;
             try {
@@ -356,11 +357,12 @@
                 console.warn("Datalog polling failed:", e);
             }
         }
-        setInterval(updateDatalogPanel, 3000);
+        setInterval(updateDatalogPanel, 5000);
         updateDatalogPanel();
 
         // --- 3. Data Fetching & Graph Building ---
         async function updateGraph() {
+            if (document.hidden) return;
             if (!simulation) return;
             try {
                 const headers = {};

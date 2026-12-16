@@ -219,6 +219,8 @@ def is_origin_allowed(origin: str, current_allowed_origins: list) -> bool:
 strict_limiter = RateLimiter(limit=10, window=60)
 # Standard limiter for regular API calls (100 requests per minute)
 standard_limiter = RateLimiter(limit=100, window=60)
+# Generous limiter for read-only, cache-backed UI monitoring polls across multiple open tabs
+monitor_poll_limiter = RateLimiter(limit=300, window=60)
 
 # Create queues to communicate between the web server and the TwinService
 approval_queue = asyncio.Queue()
@@ -1134,7 +1136,7 @@ async def get_cluster_metrics(
 )
 async def get_cluster_topology(
     api_key: Optional[str] = Security(get_optional_api_key),
-    rate_limit: None = Depends(standard_limiter),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
     """Returns full ClusterNodeFactory topology, failure timeline, and legacy role bindings."""
     cached_topology = await topology_cache.get()
@@ -1157,7 +1159,7 @@ async def get_cluster_topology(
 )
 async def get_self_improve_status(
     api_key: Optional[str] = Security(get_optional_api_key),
-    rate_limit: None = Depends(standard_limiter),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
     """Returns real disk and Nomad status for self-improve-loop and meta-reflect."""
     cached = await self_improve_cache.get()
@@ -1225,7 +1227,7 @@ async def trigger_self_improve_job(
 )
 async def list_pending_self_improve_intents(
     api_key: Optional[str] = Security(get_optional_api_key),
-    rate_limit: None = Depends(standard_limiter),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
     """Return pending Safe-Outputs intent manifests and sibling git patch diffs."""
     base_dir = _get_worktree_base_dir()
@@ -1674,7 +1676,7 @@ async def get_workflow_nodes_metadata(
 
 @app.get("/api/workflows/active", response_class=JSONResponse)
 async def get_active_workflows(
-    api_key: Optional[str] = Security(get_optional_api_key), rate_limit: None = Depends(standard_limiter)
+    api_key: Optional[str] = Security(get_optional_api_key), rate_limit: None = Depends(monitor_poll_limiter)
 ):
     """Returns a snapshot of the state of all active workflows."""
     active_workflows = ActiveWorkflows()
@@ -1693,7 +1695,7 @@ async def get_active_workflows(
 async def get_workflow_history(
     limit: int = 50,
     api_key: Optional[str] = Security(get_optional_api_key),
-    rate_limit: None = Depends(standard_limiter),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
     """Retrieves a list of past workflow runs."""
     history = WorkflowHistory()
@@ -1762,7 +1764,7 @@ async def approve_gate(
 async def get_workflow_definition(
     workflow_name: str,
     api_key: Optional[str] = Security(get_optional_api_key),
-    rate_limit: None = Depends(standard_limiter),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
     """Loads a workflow definition from a YAML file and returns it as JSON."""
     # Basic security to prevent directory traversal
@@ -3141,7 +3143,7 @@ async def upgrade_community_app(
 async def get_datalog_state(
     predicate: Optional[str] = None,
     api_key: str = Security(get_api_key),
-    rate_limit: None = Depends(standard_limiter),
+    rate_limit: None = Depends(monitor_poll_limiter),
 ):
     """Queries current active facts maintained in Datalog state."""
     datalog_mem = getattr(app.state, "datalog_memory", None)
@@ -3562,13 +3564,13 @@ async def alertmanager_webhook(request: Request):
     """
     try:
         payload = await request.json()
-        logger.info(f"Received webhook alert payload: {json.dumps(payload)}")
+        logging.info(f"Received webhook alert payload: {json.dumps(payload)}")
         # In the future, this can be parsed and routed to agent logic or LLMs
         return JSONResponse(
             content={"status": "success", "message": "Alert received"}, status_code=200
         )
     except Exception as e:
-        logger.error(f"Failed to process webhook alert: {e}")
+        logging.error(f"Failed to process webhook alert: {e}")
         raise HTTPException(status_code=500, detail="Failed to process alert webhook")
 
 

@@ -446,6 +446,7 @@
 
         // Fetch Live Topology, Self-Improve Status, and Active Workflows
         async function fetchMetrics() {
+            if (document.hidden) return;
             try {
                 const apiKey = localStorage.getItem('api_key') || '';
                 const authHeaders = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
@@ -979,7 +980,7 @@
             calculateFinalPositions();
 
             // 3. Start Polling
-            setInterval(fetchMetrics, 2000);
+            setInterval(fetchMetrics, 5000);
             fetchMetrics();
         }
 
