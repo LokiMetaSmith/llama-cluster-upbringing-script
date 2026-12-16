@@ -119,6 +119,21 @@ pirateface_collect_results: false
 # Nomad job name (also the rendered file stem under nomad_jobs_dir).
 pirateface_job_name: "pirateface-seed"
 
+# --- Worker scheduling (stage 3c) -----------------------------------------
+#
+# The seeder is no longer pinned to the controller. These knobs place it on
+# disk-capable workers instead; the Nomad job is scheduler-placed via the
+# distinct_hosts constraint + disk resource in pirateface-seed.nomad.j2.
+
+# Ansible inventory group the seeding play targets + provisions. Defaults to
+# worker_nodes; override (e.g. storage_nodes) to seed from bulk-storage nodes.
+pirateface_seeder_group: "worker_nodes"
+
+# Disk headroom (MB) the Nomad allocation requires — a scheduling gate so the
+# seeder lands on a node that is not already full. The seeder hardlinks model
+# files (no bulk copy), so this is headroom, not a data reservation.
+pirateface_seeder_disk_mb: 5120
+
 # --- PF-standard IPFS web-seed bridge (BEP 19) ----------------------------
 #
 # The static BitTorrent listen port is defined cluster-wide in

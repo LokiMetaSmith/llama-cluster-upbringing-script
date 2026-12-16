@@ -1,5 +1,5 @@
 - name: Pirateface Swarm Seeding
-  hosts: controller_nodes[0]
+  hosts: "{{ pirateface_seeder_group | default('worker_nodes') }}"
   connection: local
   gather_facts: yes
   remote_user: "{{ target_user }}"
@@ -7,6 +7,12 @@
   # No play-level become: the role uses per-task become for system paths and
   # submits the Nomad job as target_user (nomad group) with the cli cert
   # pair, per the repo TLS invariant.
+  #
+  # Stage 3c: the Nomad job is scheduler-placed (distinct_hosts + disk), not
+  # pinned to the controller. connection: local provisions the control node
+  # (also a worker in the default inventory); if pirateface_seeder_group is
+  # overridden to nodes other than the control node, switch to connection: ssh
+  # so the seeder script is provisioned on the targets, not the controller.
 
   tags:
     - pirateface
