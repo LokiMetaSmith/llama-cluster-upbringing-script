@@ -64,11 +64,11 @@ entryPoints:
     address: "{{ traefik_bind_address | default('0.0.0.0') }}:{{ traefik_http_port | default(80) }}"
   websecure:
     address: "{{ traefik_bind_address | default('0.0.0.0') }}:{{ traefik_https_port | default(443) }}"
-    {% if traefik_acme_enabled | bool %}
+{% if traefik_acme_enabled | bool %}
     http:
       tls:
         certResolver: dnsresolver
-    {% endif %}
+{% endif %}
   traefik:
     address: "{{ traefik_bind_address | default('0.0.0.0') }}:{{ traefik_api_port | default(8080) }}"
 

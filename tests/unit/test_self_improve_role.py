@@ -378,3 +378,16 @@ def test_traefik_influxdb_mcp_server_templates_and_tls_invariants():
         assert 'environment: "{{ nomad_cli_env }}"' in txt
         assert "/etc/nomad.d/tls/cert.pem" not in txt
         assert "/etc/nomad.d/tls/key.pem" not in txt
+
+    yml_block = traefik_tpl.split("data = <<-EOF", 1)[1].split("EOF", 1)[0]
+    jenv = jinja2.Environment()
+    jenv.filters["bool"] = bool
+    rendered_yml = jenv.from_string(yml_block).render(
+        traefik_acme_enabled=False,
+        traefik_bind_address="100.64.0.1",
+        cluster_ip="100.64.0.1",
+        consul_http_port=8500,
+        nomad_datacenters=["dc1"],
+    )
+    parsed_traefik = yaml.safe_load(rendered_yml)
+    assert set(parsed_traefik["entryPoints"].keys()) == {"web", "websecure", "traefik"}

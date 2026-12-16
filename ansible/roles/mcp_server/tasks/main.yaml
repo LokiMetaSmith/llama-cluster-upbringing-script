@@ -47,5 +47,10 @@
     src: mcp_server.nomad.j2
     dest: "{{ nomad_jobs_dir }}/mcp_server.nomad"
   become: yes
-  notify:
-    - Run mcp server job
+
+- name: Submit mcp-server Nomad job
+  ansible.builtin.command:
+    cmd: /usr/local/bin/nomad job run -detach {{ nomad_jobs_dir }}/mcp_server.nomad
+  environment: "{{ nomad_cli_env }}"
+  changed_when: true
+  when: not ansible_check_mode

@@ -113,6 +113,14 @@
             name: telegraf
       when: enable_telegraf | default(true)
 
+    - name: Deploy MCP Server
+      tags:
+        - mcp_server
+      block:
+        - name: Run mcp_server role
+          ansible.builtin.include_role:
+            name: mcp_server
+
     - name: Run application roles
       ansible.builtin.include_role:
         name: "{{ role_name }}"
@@ -125,7 +133,6 @@
         - tool_server
         - llxprt_code
         - moe_gateway
-        - mcp_server
         - llmfit
         - forgejo
         - radicle
