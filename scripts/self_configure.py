@@ -68,6 +68,40 @@ def _http_check_ok(
         return False
 
 
+def probe_chat_completion(
+    base_url: str,
+    model_id: str,
+    api_key: str = "dummy",
+    timeout: int = 8,
+) -> bool:
+    """Probe ``<base_url>/chat/completions`` with a 1-token request using strict TLS."""
+    if not base_url or not model_id:
+        return False
+    url = f"{base_url.strip().rstrip('/')}/chat/completions"
+    body = json.dumps(
+        {
+            "model": model_id,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key or 'dummy'}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            return status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
 def parse_endpoints_spec(spec: str) -> List[Tuple[str, str]]:
     """Parse ``name=base_url,...`` specification into ``(name, normalized_url)`` pairs."""
     pairs: List[Tuple[str, str]] = []
@@ -423,6 +457,28 @@ def run_self_configure(
         strong_model=strong_model,
         prefer_strong=prefer_strong,
     )
+
+    selected_model = policy["selected_model"]
+    if (
+        selected_model == strong_model
+        and strong_model
+        and small_model
+        and strong_model != small_model
+        and "/" in strong_model
+    ):
+        provider_name, model_id = strong_model.split("/", 1)
+        base_url = str(providers.get(provider_name, {}).get("baseUrl") or "")
+        if base_url:
+            strong_ok = probe_chat_completion(
+                base_url,
+                model_id,
+                api_key=api_key,
+                timeout=max(timeout, 8),
+            )
+            capabilities["strong_model_responsive"] = strong_ok
+            if not strong_ok:
+                policy["selected_model"] = small_model
+                policy["selection_reason"] = "fallback_small_strong_unresponsive"
 
     pi_models_updated = False
     if providers:

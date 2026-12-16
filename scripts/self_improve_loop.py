@@ -526,7 +526,11 @@ def run_pi_in_worktree(
         except (KeyError, ImportError):
             pass
 
-    res = subprocess.run(cmd, cwd=worktree_path, env=env, timeout=timeout, check=False)
+    try:
+        res = subprocess.run(cmd, cwd=worktree_path, env=env, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        print(f"Pi execution timed out after {timeout}s", file=sys.stderr)
+        return 124
     return res.returncode
 
 

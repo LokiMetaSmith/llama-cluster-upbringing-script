@@ -375,3 +375,18 @@ def test_fetch_nomad_task_logs_skips_unknown_task_alloc():
     ):
         logs = self_improve_loop.fetch_nomad_task_logs("tool-server", task_name="tool-server-core-task")
     assert "No module named 'aiohttp'" in logs
+
+
+def test_run_pi_in_worktree_returns_124_on_timeout(tmp_path):
+    from unittest.mock import patch
+
+    with (
+        patch.object(self_improve_loop, "_find_pi", return_value="/usr/bin/pi"),
+        patch.object(
+            self_improve_loop.subprocess,
+            "run",
+            side_effect=self_improve_loop.subprocess.TimeoutExpired(cmd="pi", timeout=5),
+        ),
+    ):
+        rc = self_improve_loop.run_pi_in_worktree(str(tmp_path), "hello", timeout=5)
+    assert rc == 124

@@ -265,3 +265,43 @@ def test_discover_service_capabilities_requires_forgejo_api_version():
         )
     assert caps["memory_service_healthy"] is True
     assert caps["forgejo_healthy"] is False
+
+
+def test_run_self_configure_probes_strong_model_and_falls_back_when_unresponsive(tmp_path):
+    def fake_get(url, headers=None, timeout=3):
+        if "8080/v1/models" in url:
+            return 200, {"data": [{"id": "Qwen4-35B-A3B-UD-Q4_K_XL", "status": {"value": "loaded"}}]}
+        if "8091/v1/models" in url:
+            return 200, {"models": ["LFM2.5-1.2B"]}
+        return None, None
+
+    endpoints = "strix-halo=http://192.168.1.229:8080/v1,cluster-local=http://100.64.0.1:8091/v1"
+    with (
+        patch.object(self_configure, "_http_get_json", side_effect=fake_get),
+        patch.object(self_configure, "_http_check_ok", return_value=True),
+        patch.object(self_configure, "probe_chat_completion", return_value=False),
+    ):
+        cfg_fallback = self_configure.run_self_configure(
+            worktree_base_dir=str(tmp_path / "af1"),
+            pi_models_path=str(tmp_path / "m1.json"),
+            endpoints_spec=endpoints,
+            prefer_strong=True,
+        )
+    assert cfg_fallback["capabilities"]["strong_model_responsive"] is False
+    assert cfg_fallback["selected_model"] == "cluster-local/LFM2.5-1.2B"
+    assert cfg_fallback["selection_reason"] == "fallback_small_strong_unresponsive"
+
+    with (
+        patch.object(self_configure, "_http_get_json", side_effect=fake_get),
+        patch.object(self_configure, "_http_check_ok", return_value=True),
+        patch.object(self_configure, "probe_chat_completion", return_value=True),
+    ):
+        cfg_ok = self_configure.run_self_configure(
+            worktree_base_dir=str(tmp_path / "af2"),
+            pi_models_path=str(tmp_path / "m2.json"),
+            endpoints_spec=endpoints,
+            prefer_strong=True,
+        )
+    assert cfg_ok["capabilities"]["strong_model_responsive"] is True
+    assert cfg_ok["selected_model"] == "strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL"
+    assert cfg_ok["selection_reason"] == "preferred_strong_model"
