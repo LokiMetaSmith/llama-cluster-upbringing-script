@@ -27,6 +27,10 @@ HARD_MAX_DAILY_RUNS = 10
 HARD_MIN_DAILY_RUNS = 1
 HARD_MAX_STRONG_PROBES = 6
 
+SUCCESS_STATUSES = frozenset({"completed", "verified", "pr_opened", "healthy_noop"})
+NEUTRAL_STATUSES = frozenset({"rate_limited", "dry_run", "no_changes"})
+ORACLE_UNCHECKED_STATUSES = frozenset({"no_changes", "pi_failed", "rate_limited", "healthy_noop"})
+
 DEFAULT_ENDPOINTS_SPEC = (
     "strix-halo=http://192.168.1.229:8080/v1,"
     "cluster-local=http://100.64.0.1:8091/v1"
@@ -351,13 +355,19 @@ def compute_adaptive_policy(
     recent = records[-20:]
     consecutive_failures = 0
     for rec in reversed(recent):
-        if rec.get("status") == "completed":
+        status = str(rec.get("status") or "").strip().lower()
+        if status in SUCCESS_STATUSES:
             break
+        if status in NEUTRAL_STATUSES:
+            continue
         consecutive_failures += 1
 
     oracle_checked = 0
     oracle_passed = 0
     for rec in recent:
+        status = str(rec.get("status") or "").strip().lower()
+        if status in ORACLE_UNCHECKED_STATUSES:
+            continue
         if "oracle_passed" in rec and rec["oracle_passed"] is not None:
             oracle_checked += 1
             if rec["oracle_passed"] is True:
@@ -371,7 +381,8 @@ def compute_adaptive_policy(
     cutoff_24h = reference_now - timedelta(hours=24)
     target_failures: Dict[str, int] = {}
     for rec in records:
-        if rec.get("status") == "completed":
+        status = str(rec.get("status") or "").strip().lower()
+        if status in SUCCESS_STATUSES or status in {"rate_limited", "dry_run"}:
             continue
         ts = _parse_iso_timestamp(rec.get("timestamp"))
         if ts is None or ts < cutoff_24h:

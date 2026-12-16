@@ -387,3 +387,63 @@ def test_resolve_forgejo_token_priority_and_file(tmp_path):
         clear=True,
     ):
         assert self_configure._resolve_forgejo_token() == "tok-111"
+
+
+def test_compute_adaptive_policy_ignores_no_changes_and_rate_limited_for_breaker(tmp_path):
+    history_path = tmp_path / "self_improve_history.jsonl"
+    now = datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)
+    records = [
+        {
+            "timestamp": (now - timedelta(hours=5)).isoformat(),
+            "status": "oracle_failed",
+            "candidate": {"target": "old-fail"},
+            "oracle_passed": False,
+        },
+        {
+            "timestamp": (now - timedelta(hours=4)).isoformat(),
+            "status": "verified",
+            "candidate": {"target": "old-fail"},
+            "oracle_passed": True,
+        },
+        {
+            "timestamp": (now - timedelta(hours=3)).isoformat(),
+            "status": "no_changes",
+            "candidate": {"target": "grafana"},
+            "oracle_passed": False,
+        },
+        {
+            "timestamp": (now - timedelta(hours=2)).isoformat(),
+            "status": "no_changes",
+            "candidate": {"target": "grafana"},
+            "oracle_passed": False,
+        },
+        {
+            "timestamp": (now - timedelta(hours=1)).isoformat(),
+            "status": "no_changes",
+            "candidate": {"target": "moe-gateway"},
+            "oracle_passed": None,
+        },
+        {
+            "timestamp": (now - timedelta(minutes=30)).isoformat(),
+            "status": "rate_limited",
+        },
+        {
+            "timestamp": (now - timedelta(minutes=15)).isoformat(),
+            "status": "rate_limited",
+        },
+    ]
+    history_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    policy = self_configure.compute_adaptive_policy(
+        str(history_path),
+        base_max_daily_runs=10,
+        small_model="cluster-local/LFM2.5-1.2B",
+        strong_model="strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL",
+        now=now,
+    )
+    assert policy["circuit_breaker_active"] is False
+    assert policy["consecutive_failures"] == 0
+    assert policy["oracle_checked"] == 2
+    assert policy["oracle_pass_rate"] == 0.5
+    assert policy["effective_max_daily_runs"] == 10
+    assert policy["cooldown_targets"] == ["grafana"]

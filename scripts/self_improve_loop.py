@@ -934,7 +934,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "candidate": candidate,
                     "pi_returncode": pi_rc,
                     "files_changed": [],
-                    "oracle_passed": False,
+                    "oracle_passed": None,
                     "duration_s": round(time.monotonic() - start, 3),
                 }
             else:

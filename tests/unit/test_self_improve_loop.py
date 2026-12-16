@@ -495,3 +495,44 @@ def test_main_open_pr_pushes_and_omits_duplicate_pr_intent(tmp_path):
     traj = json.loads(history.read_text(encoding="utf-8").strip().splitlines()[-1])
     assert traj["status"] == "pr_opened"
     assert traj["pr_url"].endswith("/pulls/7")
+
+
+def test_main_no_changes_records_oracle_passed_none(tmp_path):
+    from unittest.mock import patch
+
+    wt_dir = tmp_path / "wt"
+    wt_dir.mkdir()
+    af_dir = tmp_path / "af"
+    history = tmp_path / "history.jsonl"
+    session = {
+        "session_id": "bbbb2222cccc3333",
+        "repo": "LokiMetaSmith/llama-cluster-upbringing-script",
+        "issue_number": 6,
+        "stage": "implement",
+        "branch": "agent/repo-issue-6-implement",
+        "worktree_path": str(wt_dir),
+    }
+
+    with (
+        patch("self_improve_loop.create_worktree", return_value=session),
+        patch("self_improve_loop.run_pi_in_worktree", return_value=0),
+        patch("self_improve_loop.get_worktree_changed_files", return_value=[]),
+        patch("self_improve_loop.cleanup_worktree"),
+    ):
+        rc = self_improve_loop.main(
+            [
+                "--task",
+                "Inspect grafana",
+                "--issue",
+                "6",
+                "--worktree-base-dir",
+                str(af_dir),
+                "--history-file",
+                str(history),
+            ]
+        )
+
+    assert rc == 0
+    traj = json.loads(history.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert traj["status"] == "no_changes"
+    assert traj["oracle_passed"] is None
