@@ -108,3 +108,9 @@ def test_memory_data_and_agent_factory_role_invariants():
     load_tpl = open(load_tpl_path, "r", encoding="utf-8").read()
     assert "ctr -n nomad.slice" in load_tpl
     assert "docker images -q" in load_tpl
+    assert "${TAR_" not in load_tpl
+
+    dockerfile_core_path = os.path.join(REPO_ROOT, "ansible", "roles", "tool_server", "files", "Dockerfile.core")
+    dockerfile_core = open(dockerfile_core_path, "r", encoding="utf-8").read()
+    assert "aiohttp" in dockerfile_core
+    assert "openssh-client" in dockerfile_core

@@ -13,15 +13,17 @@
           set -e
           TAR_PATH="/opt/{{ image_tar_name }}.tar"
 
-          # Check if already present in both containerd and Docker daemon
+          # Fast path: already present in Docker daemon
           TAR_DASH="{{ image_tar_name | replace('_', '-') }}:local"
           TAR_RAW="{{ image_tar_name }}:local"
-          if ctr -n nomad.slice images list -q | grep -qE "(^|/)(${TAR_DASH}|${TAR_RAW})$" 2>/dev/null; then
-            if [ -n "$(docker images -q "$TAR_RAW" 2>/dev/null || true)" ] || [ -n "$(docker images -q "$TAR_DASH" 2>/dev/null || true)" ]; then
-              echo "Image already present in containerd and Docker."
-              exit 0
-            fi
-            CTR_REF=$(ctr -n nomad.slice images list -q | grep -E "(^|/)(${TAR_DASH}|${TAR_RAW})$" | head -n1 || true)
+          if [ -n "$(docker images -q "$TAR_RAW" 2>/dev/null || true)" ] || [ -n "$(docker images -q "$TAR_DASH" 2>/dev/null || true)" ]; then
+            echo "Image already present in Docker daemon."
+            exit 0
+          fi
+
+          # Hydrate Docker daemon from containerd if present there
+          if ctr -n nomad.slice images list -q | grep -qE "(^|/)($TAR_DASH|$TAR_RAW)$" 2>/dev/null; then
+            CTR_REF=$(ctr -n nomad.slice images list -q | grep -E "(^|/)($TAR_DASH|$TAR_RAW)$" | head -n1 || true)
             if [ -n "$CTR_REF" ]; then
               echo "Hydrating Docker image from containerd ($CTR_REF)..."
               ctr -n nomad.slice images export - "$CTR_REF" | docker load || true

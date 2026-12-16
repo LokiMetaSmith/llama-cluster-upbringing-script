@@ -33,6 +33,10 @@ RUN pip install --no-cache-dir \
     ansible \
     pydantic
 
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends openssh-client
+
 COPY app.py .
 COPY pmm_memory.py .
 COPY secret_manager.py .
