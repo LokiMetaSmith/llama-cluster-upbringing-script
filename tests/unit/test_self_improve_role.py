@@ -391,3 +391,13 @@ def test_traefik_influxdb_mcp_server_templates_and_tls_invariants():
     )
     parsed_traefik = yaml.safe_load(rendered_yml)
     assert set(parsed_traefik["entryPoints"].keys()) == {"web", "websecure", "traefik"}
+
+
+def test_pipecatapp_sync_excludes_mtac_data_and_creates_redeploy_dir():
+    tasks_txt = open(
+        os.path.join(REPO_ROOT, "ansible", "roles", "pipecatapp", "tasks", "main.yaml"),
+        "r",
+        encoding="utf-8",
+    ).read()
+    assert "--exclude=mtac_data" in tasks_txt
+    assert "/redeploy" in tasks_txt

@@ -647,6 +647,20 @@ def run_pi_in_worktree(
     cmd.extend(["--", prompt])
 
     env = os.environ.copy()
+    # Privilege separation: keep write tokens/Nomad CLI certs in the orchestrator & safe-outputs sidecar,
+    # never inside the untrusted LLM subprocess environment.
+    secret_prefixes = (
+        "FORGEJO_TOKEN",
+        "FORGEJO_API_TOKEN",
+        "NOMAD_CLIENT_",
+        "NOMAD_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+    )
+    for var_name in list(env.keys()):
+        if any(var_name.startswith(prefix) for prefix in secret_prefixes):
+            env.pop(var_name, None)
+
     if os.getuid() != 0 and (not env.get("HOME") or env.get("HOME") == "/root"):
         try:
             import pwd

@@ -174,6 +174,7 @@
     - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents"
     - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/processed"
     - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/rejected"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/redeploy"
   become: yes
 
 - name: Synchronize pipecatapp source directory tree
@@ -188,6 +189,7 @@
       - "--exclude=chromadb"
       - "--exclude=holographic_memory"
       - "--exclude=visualizations"
+      - "--exclude=mtac_data"
       - "--exclude=pipecat.env"
       - "--exclude=pw-browsers"
       - "--exclude=venv"

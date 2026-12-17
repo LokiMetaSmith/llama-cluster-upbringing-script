@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 import jinja2
+from jinja2.sandbox import SandboxedEnvironment
 import yaml
 
 _SESSION_ID_RE = re.compile(r"^[a-f0-9]{16}$")
@@ -342,7 +343,7 @@ def render_nomad_template(
     with open(abs_template, "r", encoding="utf-8") as handle:
         src = handle.read()
 
-    env = jinja2.Environment(autoescape=False, undefined=jinja2.ChainableUndefined)
+    env = SandboxedEnvironment(autoescape=False, undefined=jinja2.ChainableUndefined)
     env.filters["to_json"] = lambda val: json.dumps(val)
     return env.from_string(src).render(**context)
 

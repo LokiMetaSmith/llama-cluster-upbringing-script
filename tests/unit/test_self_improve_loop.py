@@ -561,7 +561,18 @@ def test_run_pi_in_worktree_passes_offline_no_context_flags_and_captures_output(
     from unittest.mock import patch
 
     sink = []
+    secret_env = {
+        "FORGEJO_TOKEN": "secret-tok",
+        "FORGEJO_TOKEN_FILE": "/var/lib/agent-factory/forgejo_token",
+        "FORGEJO_API_TOKEN": "secret-api",
+        "NOMAD_CLIENT_CERT": "/etc/nomad.d/tls/cli.cert.pem",
+        "NOMAD_CLIENT_KEY": "/etc/nomad.d/tls/cli.key.pem",
+        "NOMAD_TOKEN": "nomad-tok",
+        "GITHUB_TOKEN": "gh-tok",
+        "GH_TOKEN": "gh-tok2",
+    }
     with (
+        patch.dict(os.environ, secret_env),
         patch.object(self_improve_loop, "_find_pi", return_value="/usr/bin/pi"),
         patch.object(
             self_improve_loop.subprocess,
@@ -575,6 +586,9 @@ def test_run_pi_in_worktree_passes_offline_no_context_flags_and_captures_output(
     assert "--no-context-files" in cmd
     assert "--offline" in cmd
     assert sink == ["Inspected opengist.nomad.j2"]
+    passed_env = mock_run.call_args.kwargs["env"]
+    for key in secret_env:
+        assert key not in passed_env
 
 
 def test_main_pauses_at_open_pr_wip_limit(tmp_path, capsys):

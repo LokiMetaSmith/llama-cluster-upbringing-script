@@ -233,7 +233,13 @@ Refer to [docs/AGENT_FACTORY_RFC.md](docs/AGENT_FACTORY_RFC.md) for the full des
 ### Key Scaffolding Files
 - `scripts/agent_worktree.sh` — Standalone CLI wrapper (`session-id`, `create`, `status`, `cleanup`) managing bare mirror clones, deterministic session IDs (`.agent_session.json`), and isolated per-issue worktrees.
 - `scripts/federated_pr_sync.py` — Bidirectional PR/mirror CLI (`peers`, `list-prs`, `sync-mirror`, `pull-pr`, `push-pr`) bridging local Forgejo, upstream GitHub, and future Radicle peers with `oracle_gate.py` checks and branch protection.
+- `pipecatapp/service_redeploy.py` — Guarded Level 2/3 Nomad service redeploy engine enforcing the Hull Protection denylist, the Coherence Gate (`<= 2` files, `<= 30` diff lines, no dep/port changes, `oracle_gate.py` passed), `SandboxedEnvironment` `.nomad.j2` rendering, Nomad job snapshotting, and Consul-health auto-rollback (wired into `POST /api/self-improve/redeploy/{session_id}`).
 - `ansible/roles/lightweight_auth_proxy/files/safe_outputs_schema.json` — JSON Schema (Draft 2020-12) validating untrusted agent intent manifests (`create_issue`, `comment_issue`, `open_pull_request`, `add_label`, `promote_memory`) with hard caps (`max_issues <= 3`, `max_prs <= 1`) and branch protection (`agent/*` -> `main`).
+
+### Guarded Level 2/3 Service Repairs & WIP Limits
+- **Protect the Hull:** Automated repairs (`self_improve_loop.py`) and 1-click redeploys (`/api/self-improve/redeploy/{session_id}`) NEVER modify or redeploy Level 0/1 substrate (`consul`, `nomad`, `tls`, `tailscale`, `headscale`, `ipfs`, `traefik`, `pipecat-app`, `self-improve-loop`, `meta-reflect`, `forgejo`, `memory-service`, `lightweight-auth-proxy`) or protected paths (`group_vars/`, `scripts/oracle_gate.py`, `.githooks/`, core roles).
+- **Coherence Gate & Reversibility:** Only small, single-service `.nomad.j2` template fixes (`<= 2` files, `<= 30` diff lines, passing `oracle_gate.py`) qualify for reversible redeploy behind `self_improve_auto_redeploy: false` (with `/monitor` 1-click **Apply & Redeploy**). Every redeploy snapshots the prior Nomad job spec and auto-rolls back if Consul health checks fail to pass.
+- **Anti-Flood WIP Cap & Privilege Separation:** Open `agent/*` PRs in Forgejo are capped at `self_improve_max_open_prs` (`3`), repeated failures cool down targets, sub-services coalesce to their parent Nomad job, and `run_pi_in_worktree()` strips `FORGEJO_TOKEN*` / `NOMAD_CLIENT_*` / `NOMAD_TOKEN` env vars from the child `pi` subprocess.
 
 ### Federated Git Mesh & Selective Updates (Radicle Direction)
 - With **Radicle** (`ansible/roles/radicle/`, `radicle-node` `:8776`, `radicle-http` `:8080`) being integrated alongside Forgejo (`:3002`) and GitHub, the cluster is moving away from a single global source-of-truth Git repo toward a **federated mesh of self-hosted repositories**.
@@ -250,6 +256,8 @@ Refer to [docs/AGENT_FACTORY_RFC.md](docs/AGENT_FACTORY_RFC.md) for the full des
 | `safe_outputs_auth_port` | `9080` | HMAC-SHA256 challenge-response auth port for `lightweight_auth_proxy` |
 | `forgejo_http_port` | `3002` | Self-hosted Forgejo HTTP port (Consul service `forgejo-http`) |
 | `forgejo_webhook_secret_sops_path` | `secrets/forgejo_webhook.sops.yaml` | SOPS-encrypted Forgejo webhook HMAC secret path |
+| `self_improve_auto_redeploy` | `false` | Gate automatic Nomad submission of Level 2/3 fixes (`false` keeps 1-click `/api/self-improve/redeploy` operator control) |
+| `self_improve_max_open_prs` | `3` | Concurrent open `agent/*` PR WIP cap before pausing new proposals |
 
 ### Planned Nomad Job Templates
 - `forgejo_dispatcher.nomad.j2` — Webhook listener & `stage/*` state machine dispatcher that verifies Forgejo HMAC signatures, enforces `agent_factory_max_daily_runs`, and dispatches parameterized agent runs.

@@ -213,3 +213,21 @@ def test_redeploy_api_endpoints_rbac_hull_and_apply(tmp_path):
             )
         assert ok_res.status_code == 200
         assert ok_res.json()["status"] == "redeployed_healthy"
+
+
+def test_render_nomad_template_uses_sandboxed_environment(tmp_path):
+    from jinja2.exceptions import SecurityError
+
+    tpl_dir = tmp_path / "ansible" / "roles" / "demo" / "templates"
+    tpl_dir.mkdir(parents=True)
+    evil_tpl = tpl_dir / "demo.nomad.j2"
+    evil_tpl.write_text(
+        'job "demo" { x = {{ \'\'.__class__.__mro__[1].__subclasses__() }} }\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SecurityError):
+        service_redeploy.render_nomad_template(
+            "ansible/roles/demo/templates/demo.nomad.j2",
+            str(tmp_path),
+        )

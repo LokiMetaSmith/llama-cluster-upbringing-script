@@ -147,6 +147,17 @@ As `ansible/roles/radicle/` (`radicle-node` `:8776`, `radicle-http` `:8080`) com
 
 ---
 
+### 3.6 Guarded Level 2/3 Service Redeploy, Coherence Gate & WIP Limits
+
+To repair broken cluster services safely without risking Level 0/1 substrate regressions or unattended PR floods (`pipecatapp/service_redeploy.py`, `scripts/self_improve_loop.py`, `pipecatapp/web_server.py`):
+
+1. **Hull Protection (Explicit Denylist):** Automated candidate selection and redeploy execution block Level 0/1 core infrastructure (`consul`, `nomad`, `tls`, `tailscale`, `headscale`, `ipfs`, `traefik`, `pipecat-app`, `self-improve-loop`, `meta-reflect`, `forgejo`, `memory-service`, `lightweight-auth-proxy`) and protected core files (`group_vars/`, `scripts/oracle_gate.py`, `.githooks/`, core roles).
+2. **Coherence Gate:** Even on allowlisted Level 2/3 `.nomad.j2` templates, auto-redeploy/1-click qualification requires `oracle_gate.py` pass, `<= 2` changed files, `<= 30` changed diff lines, zero dependency manifest edits, zero port-table changes, and zero TLS bypass or Nomad daemon-cert patterns. Larger or structural fixes remain PR-only for human review.
+3. **Reversible Redeploy & 1-Click UI:** Gated behind `self_improve_auto_redeploy: false` by default, validated job plans (rendered via `jinja2.sandbox.SandboxedEnvironment` and verified with Nomad `/v1/jobs/parse`) are staged under `/var/lib/agent-factory/redeploy/<session_id>.json` and exposed in `/monitor` via `GET/POST /api/self-improve/redeploy`. Submitting a redeploy snapshots the prior Nomad job spec, polls Consul health up to a bounded timeout, and auto-rolls back if checks stay failing.
+4. **Anti-Flood WIP Cap & Child Privilege Hygiene:** Open `agent/*` PRs are capped by `self_improve_max_open_prs` (default `3`), Consul sub-services are coalesced to their parent Nomad job, and `run_pi_in_worktree()` strips `FORGEJO_TOKEN*`, `NOMAD_CLIENT_*`, `NOMAD_TOKEN`, and `GITHUB_TOKEN`/`GH_TOKEN` from the child `pi` process environment.
+
+---
+
 ## 4. Phased Rollout Plan
 
 1. **Phase 1 (Complete):** Author this RFC (`docs/AGENT_FACTORY_RFC.md`).
