@@ -665,6 +665,7 @@ def test_containerd_nomad_templates_enable_host_network():
     assert "mounts = [" in vector_content
     assert "\n        mount {" not in vector_content
     assert "timberio/vector:0.38.0-alpine" in vector_content
+    assert "/opt/nomad/data/alloc" not in vector_content
 
     minio_content = open(os.path.join(REPO_ROOT, "ansible/roles/celld/templates/minio.nomad.j2"), encoding="utf-8").read()
     assert "MC_HOST_myminio" in minio_content

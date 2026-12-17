@@ -44,8 +44,8 @@ job "vector" {
           },
           {
             type    = "bind"
-            source  = "/opt/nomad/data/alloc"
-            target  = "/opt/nomad/data/alloc"
+            source  = "{{ nomad_data_dir | default('/opt/nomad') }}/alloc"
+            target  = "{{ nomad_data_dir | default('/opt/nomad') }}/alloc"
             options = ["rbind", "ro"]
           },
           {
@@ -73,7 +73,7 @@ sources:
   nomad_alloc_logs:
     type: "file"
     include:
-      - "/opt/nomad/data/alloc/*/alloc/logs/*"
+      - "{{ nomad_data_dir | default('/opt/nomad') }}/alloc/*/alloc/logs/*"
 
 transforms:
   # Parse standard syslog formats into structured JSON
