@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -40,6 +41,7 @@ def _parse_iso(ts: Any) -> Optional[datetime]:
     text = ts.strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
+    text = re.sub(r"\.(\d{6})\d+", r".\1", text)
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
@@ -191,7 +193,7 @@ def extract_nomad_failure(alloc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         started_at_dt = _parse_iso(state.get("StartedAt"))
         running_stably = (
             started_at_dt is not None
-            and (datetime.now(timezone.utc) - started_at_dt).total_seconds() >= 600
+            and (datetime.now(timezone.utc) - started_at_dt).total_seconds() >= 60
         )
         recovered_running = (
             client_status == "running"

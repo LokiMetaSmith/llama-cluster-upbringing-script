@@ -162,7 +162,7 @@ def test_extract_nomad_failure_oom_and_healthy_cases():
                 "State": "running",
                 "Failed": False,
                 "Restarts": 38,
-                "StartedAt": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+                "StartedAt": (datetime.now(timezone.utc) - timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%S.690736547Z"),
                 "Events": [
                     {"Type": "Started", "Time": NS_TIME},
                 ],
@@ -659,3 +659,6 @@ def test_containerd_nomad_templates_enable_host_network():
         content = open(os.path.join(REPO_ROOT, rel_path), encoding="utf-8").read()
         assert "host_network = true" in content, f"Missing host_network = true in {rel_path}"
         assert 'mode = "host"' in content, f"Missing mode = \"host\" in {rel_path}"
+    vector_content = open(os.path.join(REPO_ROOT, "ansible/roles/vector/templates/vector.nomad.j2"), encoding="utf-8").read()
+    assert 'range service \\"security-agent\\"' not in vector_content
+    assert "range service `security-agent`" in vector_content
