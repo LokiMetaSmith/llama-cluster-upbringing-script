@@ -30,7 +30,7 @@ job "vector" {
       driver = "containerd-driver"
 
       config {
-        image        = "vectordotdev/vector:0.38.0-alpine"
+        image        = "timberio/vector:0.38.0-alpine"
         host_network = true
         args         = ["--config", "local/vector.yaml"]
 

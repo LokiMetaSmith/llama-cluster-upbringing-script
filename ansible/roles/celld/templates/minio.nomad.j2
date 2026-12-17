@@ -101,14 +101,14 @@ job "minio" {
       config {
         image        = "cgr.dev/chainguard/minio-client:latest"
         host_network = true
-        command      = "/bin/sh"
-        args         = ["-c", "sleep 10 && mc alias set myminio http://${NOMAD_ADDR_api} ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} && mc mb --ignore-existing myminio/${CELLD_BUCKET}"]
+        args         = ["mb", "--ignore-existing", "myminio/{{ celld_bucket | default('celld-cells') }}"]
       }
 
       env {
         MINIO_ROOT_USER     = "{{ minio_root_user | default('minioadmin') }}"
         MINIO_ROOT_PASSWORD = "{{ minio_root_password | default('minioadmin') }}"
         CELLD_BUCKET        = "{{ celld_bucket | default('celld-cells') }}"
+        MC_HOST_myminio     = "http://{{ minio_root_user | default('minioadmin') }}:{{ minio_root_password | default('minioadmin') }}@127.0.0.1:{{ minio_api_port | default(9002) }}"
       }
 
       resources {
