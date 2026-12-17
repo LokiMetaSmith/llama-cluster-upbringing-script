@@ -182,6 +182,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://aframe.io https://supereggbert.github.io https://cdn.jsdelivr.net; "
             "connect-src 'self' ws: wss: https://cdn.aframe.io;"
         )
+        if request.url.path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "no-cache")
 
         # Attach Agent Provenance Lineage metadata headers
         agent_id = os.getenv("AGENT_ID", "pipecat_master")

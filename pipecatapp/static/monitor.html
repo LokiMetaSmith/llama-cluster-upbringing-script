@@ -215,8 +215,8 @@
         </div>
     </div>
 
-    <script src="/static/js/workflow.js"></script>
-    <script src="/static/js/ternlight_client.js"></script>
+    <script src="/static/js/workflow.js?v=20261217"></script>
+    <script src="/static/js/ternlight_client.js?v=20261217"></script>
     <script>
         let mtacChartInstance = null;
         let currentMonitorTab = 'graph';
@@ -837,8 +837,20 @@
         }
 
         async function refreshTernlightStatus() {
-            const ok = await ternlight.init(getMonitorAuthHeaders());
-            formatTernlightStatusBadge(ok ? ternlight.status : null);
+            const headers = getMonitorAuthHeaders();
+            const ok = await ternlight.init(headers);
+            let statusData = ok ? ternlight.status : null;
+            if (!statusData) {
+                try {
+                    const resp = await fetch('/api/docs/status', { headers });
+                    if (resp.ok) {
+                        statusData = await resp.json();
+                    }
+                } catch (e) {
+                    statusData = null;
+                }
+            }
+            formatTernlightStatusBadge(statusData);
         }
 
         function quickTernlightSearch(queryText) {
@@ -859,9 +871,21 @@
             resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">Searching real cluster docs...</div>';
 
             try {
-                const payload = await ternlight.search(query, null, 8, getMonitorAuthHeaders());
-                formatTernlightStatusBadge(payload, payload.took_ms);
-                const results = Array.isArray(payload) ? payload : (payload.results || []);
+                const authHeaders = getMonitorAuthHeaders();
+                let payload = await ternlight.search(query, null, 8, authHeaders);
+                if (!payload || typeof payload !== 'object' || !Array.isArray(payload.results)) {
+                    const resp = await fetch('/api/docs/search', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', ...authHeaders },
+                        body: JSON.stringify({ query, top_k: 8 })
+                    });
+                    if (!resp.ok) {
+                        throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+                    }
+                    payload = await resp.json();
+                }
+                formatTernlightStatusBadge(payload, payload && payload.took_ms);
+                const results = Array.isArray(payload) ? payload : ((payload && payload.results) || []);
 
                 resultsContainer.innerHTML = '';
                 if (results.length > 0) {

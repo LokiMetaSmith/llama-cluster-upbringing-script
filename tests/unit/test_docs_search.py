@@ -155,5 +155,12 @@ def test_frontend_ternlight_wiring():
     assert "/api/docs/search" in client_js
     assert "/similar" not in client_js
     assert "refreshTernlightStatus" in monitor_html
+    assert "ternlight_client.js?v=" in monitor_html
+    assert "payload && payload.took_ms" in monitor_html
     assert "onkeydown=\"if (event.key === 'Enter') runTernlightSearch()\"" in monitor_html
     assert "/api/docs/samples" not in monitor_html
+
+    client = TestClient(web_server.app)
+    static_resp = client.get("/static/js/ternlight_client.js")
+    assert static_resp.status_code == 200
+    assert static_resp.headers.get("cache-control") == "no-cache"
