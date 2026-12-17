@@ -231,3 +231,12 @@ def test_render_nomad_template_uses_sandboxed_environment(tmp_path):
             "ansible/roles/demo/templates/demo.nomad.j2",
             str(tmp_path),
         )
+
+    rendered_loop = service_redeploy.render_nomad_template(
+        "ansible/jobs/self-improve-loop.nomad.j2", REPO_ROOT
+    )
+    assert "SELF_IMPROVE_AUTO_REDEPLOY" in rendered_loop
+    rendered_opengist = service_redeploy.render_nomad_template(
+        "ansible/roles/opengist/templates/opengist.nomad.j2", REPO_ROOT
+    )
+    assert 'job "opengist"' in rendered_opengist

@@ -345,6 +345,11 @@ def render_nomad_template(
 
     env = SandboxedEnvironment(autoescape=False, undefined=jinja2.ChainableUndefined)
     env.filters["to_json"] = lambda val: json.dumps(val)
+    env.filters["bool"] = (
+        lambda val: val
+        if isinstance(val, bool)
+        else (val.strip().lower() in ("yes", "true", "on", "1") if isinstance(val, str) else bool(val))
+    )
     return env.from_string(src).render(**context)
 
 
