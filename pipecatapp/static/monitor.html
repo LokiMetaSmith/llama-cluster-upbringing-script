@@ -169,17 +169,28 @@
                 </div>
             </div>
 
-            <div id="tab-ternlight" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto;">
-                <h2>Instant Documentation Search</h2>
-                <p style="color: #8b949e; margin-bottom: 20px;">Powered by <strong>Ternlight</strong> (7MB Ternary Embedding Model)</p>
+            <div id="tab-ternlight" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box;">
+                <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 8px;">
+                    <h2 style="margin: 0;">Instant Documentation Search</h2>
+                    <div id="ternlight-status" style="font-size: 0.85em; font-family: monospace; color: #8b949e; padding: 4px 10px; background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 4px;">Checking cluster documentation index...</div>
+                </div>
+                <p style="color: #8b949e; margin: 0 0 16px 0;">Powered by <strong>Ternlight</strong> (7MB Ternary Embedding Model) with local BM25 fallback over live cluster Markdown docs</p>
 
-                <div style="margin-bottom: 20px; display: flex; gap: 10px;">
-                    <input type="text" id="ternlight-query" placeholder="Ask a question about the cluster docs..." style="padding: 10px; flex: 1; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                <div style="margin-bottom: 12px; display: flex; gap: 10px;">
+                    <input type="text" id="ternlight-query" placeholder="Ask a question about the cluster docs..." onkeydown="if (event.key === 'Enter') runTernlightSearch()" style="padding: 10px; flex: 1; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
                     <button onclick="runTernlightSearch()" class="refresh-btn" style="padding: 10px 20px;">Ask Ternlight</button>
                 </div>
 
+                <div style="margin-bottom: 20px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                    <span style="color: #8b949e; font-size: 0.85em;">Try:</span>
+                    <button type="button" onclick="quickTernlightSearch('Nomad TLS')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">Nomad TLS</button>
+                    <button type="button" onclick="quickTernlightSearch('Consul ports')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">Consul ports</button>
+                    <button type="button" onclick="quickTernlightSearch('Self-Improve Loop')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">Self-Improve Loop</button>
+                    <button type="button" onclick="quickTernlightSearch('MTaC')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">MTaC</button>
+                </div>
+
                 <div id="ternlight-results" style="display: flex; flex-direction: column; gap: 15px;">
-                    <div style="color: #8b949e; text-align: center; padding: 40px;">Results will appear here...</div>
+                    <div style="color: #8b949e; text-align: center; padding: 40px;">Enter a query or pick a topic above to search real cluster documentation.</div>
                 </div>
             </div>
         </div>
@@ -237,6 +248,8 @@
                 refreshSelfImproveAndFailures();
             } else if (tab === 'mtac') {
                 refreshMTaCJobs(true);
+            } else if (tab === 'ternlight') {
+                refreshTernlightStatus();
             }
         }
 
@@ -804,44 +817,94 @@
         }
 
         const ternlight = new TernlightClient();
-        ternlight.init();
+
+        function formatTernlightStatusBadge(status, tookMs = null) {
+            const el = document.getElementById('ternlight-status');
+            if (!el) return;
+            if (!status) {
+                el.style.color = '#f85149';
+                el.textContent = 'Docs search index unavailable';
+                return;
+            }
+            const files = status.indexed_files ?? 0;
+            const sections = status.indexed_sections ?? 0;
+            const engineLabel = status.ternlight_service_online || status.engine === 'ternlight'
+                ? 'Ternlight 7MB Ternary Embeddings (online)'
+                : 'Local BM25 over real cluster docs (ternlight-service offline)';
+            const latency = tookMs !== null && tookMs !== undefined ? ` | ${tookMs} ms` : '';
+            el.style.color = status.ternlight_service_online ? '#7ee787' : '#58a6ff';
+            el.textContent = `Indexed ${sections} sections from ${files} real docs | Engine: ${engineLabel}${latency}`;
+        }
+
+        async function refreshTernlightStatus() {
+            const ok = await ternlight.init(getMonitorAuthHeaders());
+            formatTernlightStatusBadge(ok ? ternlight.status : null);
+        }
+
+        function quickTernlightSearch(queryText) {
+            const input = document.getElementById('ternlight-query');
+            if (input) {
+                input.value = queryText;
+            }
+            runTernlightSearch();
+        }
+
+        refreshTernlightStatus();
 
         async function runTernlightSearch() {
             const query = document.getElementById('ternlight-query').value.trim();
             if (!query) return;
 
             const resultsContainer = document.getElementById('ternlight-results');
-            resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">Searching...</div>';
+            resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">Searching real cluster docs...</div>';
 
             try {
-                const docsResp = await fetch('/api/docs/samples');
-                if (!docsResp.ok) {
-                    resultsContainer.innerHTML = `<div style="color: #f85149; text-align: center; padding: 40px;">Documentation samples API returned HTTP ${docsResp.status} (no fake demo results shown).</div>`;
-                    return;
-                }
-                const docs = await docsResp.json();
-
-                const results = await ternlight.search(query, docs);
+                const payload = await ternlight.search(query, null, 8, getMonitorAuthHeaders());
+                formatTernlightStatusBadge(payload, payload.took_ms);
+                const results = Array.isArray(payload) ? payload : (payload.results || []);
 
                 resultsContainer.innerHTML = '';
-                if (results && results.length > 0) {
+                if (results.length > 0) {
                     results.forEach(res => {
                         const div = document.createElement('div');
                         div.className = 'history-item';
                         div.style.padding = '15px';
                         div.style.background = 'var(--panel-bg)';
                         div.style.border = '1px solid var(--border-color)';
-                        div.style.borderRadius = '4px';
+                        div.style.borderRadius = '6px';
 
-                        const content = typeof res === 'string' ? res : (res.content || JSON.stringify(res));
-                        div.textContent = content;
+                        if (typeof res === 'string') {
+                            div.textContent = res;
+                        } else {
+                            const source = escapeHtmlMonitor(res.source || 'cluster-doc');
+                            const heading = escapeHtmlMonitor(res.heading || 'Section');
+                            const lineStart = res.line_start ? `L${escapeHtmlMonitor(res.line_start)}` : '';
+                            const score = typeof res.score === 'number' ? res.score.toFixed(3) : escapeHtmlMonitor(res.score ?? 'n/a');
+                            const snippet = escapeHtmlMonitor(res.snippet || res.content || '');
+                            const fullContent = escapeHtmlMonitor(res.content || '');
+
+                            div.innerHTML = `
+                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;">
+                                    <div>
+                                        <strong style="color: #58a6ff;">${heading}</strong>
+                                        <span style="color: #8b949e; font-family: monospace; font-size: 0.85em; margin-left: 8px;">${source}${lineStart ? ' :' + lineStart : ''}</span>
+                                    </div>
+                                    <span style="font-family: monospace; font-size: 0.8em; padding: 2px 8px; border-radius: 10px; background: #1f242c; border: 1px solid #30363d; color: #7ee787;">score: ${score}</span>
+                                </div>
+                                <div style="color: #c9d1d9; line-height: 1.5; margin-bottom: 8px;">${snippet}</div>
+                                <details style="font-size: 0.85em; color: #8b949e;">
+                                    <summary style="cursor: pointer;">Show full section</summary>
+                                    <pre style="white-space: pre-wrap; margin: 8px 0 0 0; padding: 10px; background: var(--bg-color); border: 1px solid var(--border-color); border-radius: 4px; color: #c9d1d9; font-family: monospace;">${fullContent}</pre>
+                                </details>
+                            `;
+                        }
                         resultsContainer.appendChild(div);
                     });
                 } else {
-                    resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">No results found.</div>';
+                    resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">No matching cluster documentation sections found.</div>';
                 }
             } catch (err) {
-                resultsContainer.innerHTML = `<div style="color: #f85149; text-align: center; padding: 40px;">Error: ${err.message}</div>`;
+                resultsContainer.innerHTML = `<div style="color: #f85149; text-align: center; padding: 40px;">Error searching docs: ${escapeHtmlMonitor(err.message)}</div>`;
             }
         }
     </script>

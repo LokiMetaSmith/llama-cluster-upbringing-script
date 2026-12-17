@@ -190,6 +190,7 @@
       - "--exclude=holographic_memory"
       - "--exclude=visualizations"
       - "--exclude=mtac_data"
+      - "--exclude=docs"
       - "--exclude=pipecat.env"
       - "--exclude=pw-browsers"
       - "--exclude=venv"
@@ -204,6 +205,29 @@
   ansible.posix.synchronize:
     src: "{{ project_root }}/npc_team/"
     dest: "{{ pipecat_app_dir }}/npc_team/"
+  become: yes
+  tags:
+    - deploy_app
+
+- name: Synchronize cluster documentation for Instant Docs search
+  ansible.posix.synchronize:
+    src: "{{ project_root }}/docs/"
+    dest: "{{ pipecat_app_dir }}/docs/"
+  become: yes
+  tags:
+    - deploy_app
+
+- name: Copy top-level documentation files for Instant Docs search
+  ansible.builtin.copy:
+    src: "{{ project_root }}/{{ item }}"
+    dest: "{{ pipecat_app_dir }}/docs/{{ item }}"
+    remote_src: yes
+    owner: "{{ target_user | default('pipecatapp') }}"
+    group: "{{ target_user | default('pipecatapp') }}"
+    mode: "0644"
+  loop:
+    - AGENTS.md
+    - README.md
   become: yes
   tags:
     - deploy_app

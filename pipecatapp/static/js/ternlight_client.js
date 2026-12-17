@@ -1,51 +1,77 @@
 /**
- * Ternlight Client-side Embedding and Search
- * Adapted for use in the Pipecat App Mission Control
+ * Ternlight Client for Pipecat App Mission Control
+ * Connects to Mission Control's /api/docs/* endpoints backed by real cluster docs
+ * (and Ternlight 7MB microservice when online).
  */
 
 class TernlightClient {
     constructor(serviceUrl = null) {
-        this.serviceUrl = serviceUrl || window.location.origin;
+        this.serviceUrl = (serviceUrl || window.location.origin).replace(/\/+$/, '');
         this.isLoaded = false;
+        this.status = null;
+        this.engine = 'unknown';
+        this.ternlightOnline = false;
     }
 
-    async init() {
-        // In a real browser environment, we might load the 7MB model here via WASM or a script tag.
-        // For this integration, we'll proxy to our Ternlight microservice if available,
-        // or simulate the "Instant Search" if the microservice is not reachable.
+    async init(headers = {}) {
         try {
-            const resp = await fetch(`${this.serviceUrl}/health`);
-            this.isLoaded = resp.ok;
-        } catch (e) {
-            console.warn("Ternlight microservice not reachable, falling back to mock mode.");
-            this.isLoaded = false;
-        }
-        return this.isLoaded;
-    }
-
-    async search(query, documents, topK = 5) {
-        if (!this.isLoaded) {
-            // Mock search for demo purposes if service is down
-            console.log("Mocking Ternlight search...");
-            return documents
-                .filter(doc => {
-                    const content = typeof doc === 'string' ? doc : doc.content;
-                    return content.toLowerCase().includes(query.toLowerCase());
-                })
-                .slice(0, topK);
-        }
-
-        try {
-            const response = await fetch(`${this.serviceUrl}/similar`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query, documents, topK })
+            const resp = await fetch(`${this.serviceUrl}/api/docs/status`, {
+                headers: { ...headers }
             });
-            const data = await response.json();
-            return data.results;
+            if (!resp.ok) {
+                this.isLoaded = false;
+                return false;
+            }
+            const data = await resp.json();
+            this.status = data;
+            this.engine = data.engine || 'bm25-local';
+            this.ternlightOnline = Boolean(data.ternlight_service_online);
+            this.isLoaded = true;
+            return true;
         } catch (e) {
-            console.error("Ternlight search failed:", e);
-            return [];
+            console.warn('Docs search status endpoint unreachable:', e);
+            this.isLoaded = false;
+            return false;
+        }
+    }
+
+    async search(query, documents = null, topK = 8, headers = {}) {
+        try {
+            const response = await fetch(`${this.serviceUrl}/api/docs/search`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...headers
+                },
+                body: JSON.stringify({ query, top_k: topK })
+            });
+            if (!response.ok) {
+                const errText = await response.text();
+                throw new Error(`HTTP ${response.status}: ${errText}`);
+            }
+            const data = await response.json();
+            this.engine = data.engine || this.engine;
+            this.ternlightOnline = Boolean(data.ternlight_service_online);
+            this.isLoaded = true;
+            return data;
+        } catch (e) {
+            if (Array.isArray(documents)) {
+                const q = String(query || '').toLowerCase();
+                const matched = documents
+                    .filter(doc => {
+                        const content = typeof doc === 'string' ? doc : (doc.content || '');
+                        return content.toLowerCase().includes(q);
+                    })
+                    .slice(0, topK)
+                    .map(doc => (typeof doc === 'string' ? { content: doc } : doc));
+                return {
+                    query,
+                    engine: 'client-fallback',
+                    ternlight_service_online: false,
+                    results: matched
+                };
+            }
+            throw e;
         }
     }
 }

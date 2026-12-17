@@ -1875,6 +1875,61 @@ async def approve_gate(
         )
 
 
+def _load_docs_search_module():
+    try:
+        from pipecatapp import docs_search
+
+        return docs_search
+    except ImportError:
+        import docs_search  # type: ignore[no-redef]
+
+        return docs_search
+
+
+@app.get("/api/docs/status", response_class=JSONResponse, tags=["Documentation"])
+async def api_docs_status(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Returns real cluster documentation index status and active search engine."""
+    ds = _load_docs_search_module()
+    return JSONResponse(content=await ds.get_docs_status())
+
+
+@app.get("/api/docs/samples", response_class=JSONResponse, tags=["Documentation"])
+async def api_docs_samples(
+    limit: int = 50,
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Returns indexed Markdown sections from real cluster documentation."""
+    ds = _load_docs_search_module()
+    safe_limit = max(1, min(int(limit), 200))
+    return JSONResponse(content=ds.get_doc_samples(limit=safe_limit))
+
+
+@app.post("/api/docs/search", response_class=JSONResponse, tags=["Documentation"])
+async def api_docs_search(
+    payload: Dict[str, Any] = Body(...),
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Searches real cluster documentation via Ternlight when online or local BM25."""
+    raw_query = payload.get("query")
+    if not isinstance(raw_query, str) or not raw_query.strip():
+        raise HTTPException(status_code=400, detail="A non-empty 'query' string is required.")
+
+    raw_top_k = payload.get("top_k", payload.get("topK", 5))
+    try:
+        top_k = max(1, min(int(raw_top_k), 20))
+    except (TypeError, ValueError):
+        top_k = 5
+
+    ds = _load_docs_search_module()
+    result = await ds.search_docs(raw_query.strip(), top_k=top_k)
+    return JSONResponse(content=result)
+
+
 @app.get("/api/workflows/definition/{workflow_name}", response_class=JSONResponse)
 async def get_workflow_definition(
     workflow_name: str,
