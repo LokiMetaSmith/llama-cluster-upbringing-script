@@ -11,6 +11,7 @@ job "celld" {
 
   group "celld" {
     network {
+      mode = "host"
       port "http" {
         static = {{ celld_port | default(8080) }}
       }
@@ -20,7 +21,8 @@ job "celld" {
       driver = "containerd-driver"
 
       config {
-        image = "ghcr.io/denoland/celld:latest"
+        image        = "ghcr.io/denoland/celld:latest"
+        host_network = true
 
         args = [
           "--bucket", "s3://{{ celld_bucket | default('celld-cells') }}",

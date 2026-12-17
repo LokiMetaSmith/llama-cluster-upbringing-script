@@ -670,3 +670,27 @@ def test_containerd_nomad_templates_enable_host_network():
     minio_content = open(os.path.join(REPO_ROOT, "ansible/roles/celld/templates/minio.nomad.j2"), encoding="utf-8").read()
     assert "MC_HOST_myminio" in minio_content
     assert 'command      = "/bin/sh"' not in minio_content
+    assert "contains(msg, \"error\")" in vector_content
+    assert "{{ if service `security-agent` }}" in vector_content
+
+    sec_agent = open(os.path.join(REPO_ROOT, "ansible/roles/security_agent/templates/security_agent.nomad.j2"), encoding="utf-8").read()
+    assert 'ports      = ["tcp"]' in sec_agent
+
+    opengrav = open(os.path.join(REPO_ROOT, "ansible/roles/opengravity/templates/opengravity.nomad.j2"), encoding="utf-8").read()
+    assert 'ports      = ["http"]' in opengrav
+
+    world_model = open(os.path.join(REPO_ROOT, "ansible/roles/world_model_service/templates/world_model.nomad.j2"), encoding="utf-8").read()
+    assert 'group_add  = ["988"]' in world_model
+    assert 'type     = "http"' in world_model
+
+    for rel_path in (
+        "ansible/roles/celld/templates/celld.nomad.j2",
+        "ansible/roles/e2a/templates/e2a.nomad.j2",
+        "ansible/roles/traceway/templates/traceway.nomad.j2",
+    ):
+        txt = open(os.path.join(REPO_ROOT, rel_path), encoding="utf-8").read()
+        assert "host_network = true" in txt, f"Missing host_network = true in {rel_path}"
+        assert 'mode = "host"' in txt, f"Missing mode = \"host\" in {rel_path}"
+
+    mtls_yaml = open(os.path.join(REPO_ROOT, "ansible/roles/mqtt/tasks/mtls.yaml"), encoding="utf-8").read()
+    assert "mode: '0640'" in mtls_yaml

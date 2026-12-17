@@ -42,6 +42,7 @@ job "opengravity" {
       config {
         image      = "opengravity:local"
         force_pull = false
+        ports      = ["http"]
       }
 
       resources {

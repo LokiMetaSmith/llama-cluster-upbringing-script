@@ -51,7 +51,7 @@
   ansible.builtin.copy:
     src: "{{ nomad_temp_cert_dir }}/{{ inventory_hostname }}_mqtt_client.key"
     dest: "{{ nomad_tls_dir | default('/etc/nomad.d/tls') }}/mqtt_client.key.pem"
-    mode: '0600'
+    mode: '0640'
     owner: nomad
     group: nomad
     remote_src: no

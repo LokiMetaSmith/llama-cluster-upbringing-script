@@ -20,8 +20,8 @@ job "traceway" {
     }
 
     network {
+      mode = "host"
       port "http" {
-        to = 80
         static = {{ traceway_port | default(8089) }}
       }
     }
@@ -61,11 +61,13 @@ job "traceway" {
       driver = "containerd-driver"
 
       config {
-        image = "ghcr.io/tracewayapp/traceway:duckdb"
+        image        = "ghcr.io/tracewayapp/traceway:duckdb"
+        host_network = true
       }
 
       env {
         JWT_SECRET = "{{ traceway_jwt_secret }}"
+        PORT       = "{{ traceway_port | default(8089) }}"
       }
 
       volume_mount {

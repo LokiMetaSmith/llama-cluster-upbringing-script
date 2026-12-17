@@ -95,15 +95,12 @@ transforms:
     type: "filter"
     inputs: ["parse_syslog_logs", "nomad_alloc_logs"]
     condition: |
-      .message != null && (
-        includes(downcase(string!(.message)), "error") ||
-        includes(downcase(string!(.message)), "fail") ||
-        includes(downcase(string!(.message)), "unauthorized") ||
-        includes(downcase(string!(.message)), "denied")
-      )
+      msg = downcase(string(.message) ?? "")
+      contains(msg, "error") || contains(msg, "fail") || contains(msg, "unauthorized") || contains(msg, "denied")
 
 sinks:
-  # Forward to the local Security Agent via TCP
+  # Forward to the local Security Agent via TCP when healthy
+{% raw %}{{ if service `security-agent` }}{% endraw %}
   security_agent:
     type: "socket"
     inputs: ["filter_security_logs"]
@@ -112,6 +109,7 @@ sinks:
     mode: "tcp"
     # We will use the Nomad service variable to resolve the host and port
     address: "{% raw %}{{ range service `security-agent` }}{{ .Address }}:{{ .Port }}{{ end }}{% endraw %}"
+{% raw %}{{ end }}{% endraw %}
 
   # Archive to decentralized cluster storage
   fs_archive:

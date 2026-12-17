@@ -41,6 +41,7 @@ job "security-agent" {
       config {
         image      = "local/security-agent:local"
         force_pull = false
+        ports      = ["tcp"]
       }
 
       volume_mount {

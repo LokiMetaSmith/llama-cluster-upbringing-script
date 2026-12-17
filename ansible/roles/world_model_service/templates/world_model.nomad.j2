@@ -26,8 +26,9 @@ job "world-model-service" {
       driver = "docker"
 
       config {
-        image   = "world-model-service:local"
+        image      = "world-model-service:local"
         force_pull = false
+        group_add  = ["988"]
       }
 
       volume_mount {
@@ -67,12 +68,11 @@ job "world-model-service" {
         port = "http"
 
         check {
-          type     = "script"
+          type     = "http"
           name     = "alive"
-          command  = "python"
-          args     = ["-c", "import os, urllib.request; port = os.getenv('NOMAD_PORT_http'); urllib.request.urlopen(f'http://127.0.0.1:{port}/health')"]
+          path     = "/health"
           interval = "15s"
-          timeout  = "10s"
+          timeout  = "5s"
         }
       }
     }
