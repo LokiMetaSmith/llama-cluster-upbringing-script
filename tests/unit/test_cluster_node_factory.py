@@ -662,3 +662,5 @@ def test_containerd_nomad_templates_enable_host_network():
     vector_content = open(os.path.join(REPO_ROOT, "ansible/roles/vector/templates/vector.nomad.j2"), encoding="utf-8").read()
     assert 'range service \\"security-agent\\"' not in vector_content
     assert "range service `security-agent`" in vector_content
+    assert "mounts = [" in vector_content
+    assert "\n        mount {" not in vector_content
