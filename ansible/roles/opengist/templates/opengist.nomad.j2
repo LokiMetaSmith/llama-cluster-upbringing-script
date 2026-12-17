@@ -19,7 +19,8 @@ job "opengist" {
       driver = "containerd-driver"
 
       config {
-        image = "ghcr.io/thomiceli/opengist:1.12"
+        image        = "ghcr.io/thomiceli/opengist:1.12"
+        host_network = true
 
         mounts = [
           {

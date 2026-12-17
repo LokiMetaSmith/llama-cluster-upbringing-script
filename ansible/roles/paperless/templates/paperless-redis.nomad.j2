@@ -22,9 +22,7 @@ job "paperless-redis" {
 
     network {
       mode = "host"
-      port "redis" {
-        to = 6379
-      }
+      port "redis" {}
     }
 
     service {
@@ -44,7 +42,9 @@ job "paperless-redis" {
       driver = "containerd-driver"
 
       config {
-        image = "redis:7.2-alpine"
+        image        = "redis:7.2-alpine"
+        host_network = true
+        args         = ["redis-server", "--save", "60", "10", "--port", "${NOMAD_PORT_redis}"]
         mounts = [
           {
             type     = "bind"

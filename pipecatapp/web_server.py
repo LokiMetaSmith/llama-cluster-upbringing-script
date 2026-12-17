@@ -2807,7 +2807,8 @@ async def get_personality(
         app.state.personality_tool = PersonalityTool()
 
     status_str = app.state.personality_tool.get_current_personality()
-    return JSONResponse(status_code=200, content={"status": status_str})
+    available = not str(status_str).strip().startswith("Error")
+    return JSONResponse(status_code=200, content={"status": status_str, "available": available})
 
 
 @app.post(

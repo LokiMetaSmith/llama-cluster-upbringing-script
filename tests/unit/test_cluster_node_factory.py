@@ -1,6 +1,6 @@
 """Unit tests for ClusterNodeFactory, failure reporting, and monitoring endpoints."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -144,6 +144,32 @@ def test_extract_nomad_failure_oom_and_healthy_cases():
     chronic_fail = extract_nomad_failure(chronic_crash_looper)
     assert chronic_fail is not None
     assert chronic_fail["restarts"] == 10
+
+    stably_running_with_clean_prestart = {
+        "ID": "29b1c98a-1760",
+        "JobID": "pipecat-app",
+        "ClientStatus": "running",
+        "TaskStates": {
+            "load-image": {
+                "State": "dead",
+                "Failed": False,
+                "Restarts": 1,
+                "Events": [
+                    {"Type": "Terminated", "Time": NS_TIME, "Details": {"exit_code": "0"}},
+                ],
+            },
+            "pipecat-app": {
+                "State": "running",
+                "Failed": False,
+                "Restarts": 38,
+                "StartedAt": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+                "Events": [
+                    {"Type": "Started", "Time": NS_TIME},
+                ],
+            },
+        },
+    }
+    assert extract_nomad_failure(stably_running_with_clean_prestart) is None
 
 
 def test_extract_consul_failure_reports_critical_output():
@@ -561,3 +587,75 @@ def test_alertmanager_webhook_logs_without_name_error():
     res = client.post("/webhook", json={"status": "firing", "alerts": []})
     assert res.status_code == 200
     assert res.json() == {"status": "success", "message": "Alert received"}
+
+
+def test_build_self_improve_status_falls_back_to_history_and_audit_when_allocs_gc(tmp_path):
+    af_dir = tmp_path / "agent-factory"
+    intents_dir = af_dir / "intents"
+    intents_dir.mkdir(parents=True)
+    now = datetime.now(timezone.utc)
+
+    history = [
+        {
+            "timestamp": now.isoformat(),
+            "status": "deferred_no_capable_model",
+            "session_id": "abcd1234-skip",
+        },
+        {
+            "timestamp": now.isoformat(),
+            "status": "no_changes",
+            "session_id": "ef567890-real",
+            "pi_returncode": 0,
+        },
+    ]
+    (af_dir / "self_improve_history.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in history) + "\n", encoding="utf-8"
+    )
+    (intents_dir / "audit.jsonl").write_text(
+        json.dumps(
+            {
+                "timestamp": now.isoformat(),
+                "file": "meta-reflect-001.json",
+                "passed": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    snapshot = build_self_improve_status(
+        worktree_base_dir=str(af_dir),
+        nomad_jobs=[
+            {"ID": "self-improve-loop", "Status": "running"},
+            {"ID": "meta-reflect", "Status": "running"},
+        ],
+        nomad_allocs=[],
+    )
+    # deferred_no_capable_model must be excluded from runs_last_24h
+    assert snapshot["history"]["runs_last_24h"] == 1
+
+    si_loop = snapshot["loops"]["self-improve-loop"]
+    assert si_loop["latest_alloc_id"] == "ef567890"
+    assert si_loop["latest_alloc_status"] == "no_changes"
+    assert si_loop["tasks"]["pi-loop"]["state"] == "complete"
+
+    mr_loop = snapshot["loops"]["meta-reflect"]
+    assert mr_loop["latest_alloc_id"] == "audit"
+    assert mr_loop["latest_alloc_status"] == "complete"
+    assert mr_loop["tasks"]["meta-reflect"]["exit_code"] == 0
+
+
+def test_containerd_nomad_templates_enable_host_network():
+    templates = [
+        "ansible/roles/monitoring/templates/statsping.nomad.j2",
+        "ansible/roles/opengist/templates/opengist.nomad.j2",
+        "ansible/roles/celld/templates/minio.nomad.j2",
+        "ansible/roles/paperless/templates/paperless-db.nomad.j2",
+        "ansible/roles/paperless/templates/paperless-redis.nomad.j2",
+        "ansible/roles/paperless/templates/paperless-app.nomad.j2",
+        "ansible/roles/vector/templates/vector.nomad.j2",
+    ]
+    for rel_path in templates:
+        content = open(os.path.join(REPO_ROOT, rel_path), encoding="utf-8").read()
+        assert "host_network = true" in content, f"Missing host_network = true in {rel_path}"
+        assert 'mode = "host"' in content, f"Missing mode = \"host\" in {rel_path}"

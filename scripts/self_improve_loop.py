@@ -77,7 +77,7 @@ def count_recent_runs(history_path: str, hours: int = 24) -> int:
                 except json.JSONDecodeError:
                     continue
                 status = entry.get("status", "")
-                if status in ("healthy_noop", "dry_run", "rate_limited", "wip_limit_reached"):
+                if status in ("healthy_noop", "dry_run", "rate_limited", "wip_limit_reached", "deferred_no_capable_model"):
                     continue
                 ts_raw = entry.get("timestamp")
                 if not isinstance(ts_raw, str):
@@ -1220,24 +1220,51 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             prompt = build_pi_prompt(candidate, str(session["branch"]), lessons=lessons)
             env_model = os.environ.get("AGENT_MODEL", "").strip()
-            if env_model and env_model.lower() != "auto":
+            env_override = bool(env_model and env_model.lower() != "auto")
+            if env_override:
                 model: Optional[str] = env_model
             else:
                 model = str(runtime_cfg.get("selected_model") or "").strip() or None
-            api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
-            pi_logs: List[str] = []
-            pi_rc = run_pi_in_worktree(
-                wt_path,
-                prompt,
-                model=model,
-                api_key=api_key,
-                repo_root=REPO_ROOT,
-                output_sink=pi_logs,
-            )
-            pi_excerpt = pi_logs[-1] if pi_logs else ""
-            changed_files = get_worktree_changed_files(wt_path)
 
-            if not changed_files:
+            defer_non_tool_model = not env_override and (
+                runtime_cfg.get("tool_capable") is False
+                or runtime_cfg.get("selection_reason") == "fallback_small_strong_unresponsive"
+            )
+            if defer_non_tool_model:
+                pi_rc = 0
+                pi_excerpt = ""
+                changed_files = []
+            else:
+                api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
+                pi_logs: List[str] = []
+                pi_rc = run_pi_in_worktree(
+                    wt_path,
+                    prompt,
+                    model=model,
+                    api_key=api_key,
+                    repo_root=REPO_ROOT,
+                    output_sink=pi_logs,
+                )
+                pi_excerpt = pi_logs[-1] if pi_logs else ""
+                changed_files = get_worktree_changed_files(wt_path)
+
+            if defer_non_tool_model:
+                exit_code = 0
+                record = {
+                    "timestamp": timestamp,
+                    "status": "deferred_no_capable_model",
+                    "session_id": session["session_id"],
+                    "branch": session["branch"],
+                    "candidate": candidate,
+                    "selected_model": model,
+                    "reason": (
+                        "No tool-capable GPU model responded; skipping tiny CPU fallback "
+                        "to avoid hallucinated edits"
+                    ),
+                    "oracle_passed": None,
+                    "duration_s": round(time.monotonic() - start, 3),
+                }
+            elif not changed_files:
                 exit_code = 0 if pi_rc == 0 else 1
                 record = {
                     "timestamp": timestamp,

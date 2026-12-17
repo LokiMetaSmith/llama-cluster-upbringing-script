@@ -7,6 +7,7 @@ job "minio" {
     count = 1
 
     network {
+      mode = "host"
       port "api" {
         static = {{ minio_api_port | default(9002) }}
       }
@@ -32,8 +33,9 @@ job "minio" {
       driver = "containerd-driver"
 
       config {
-        image = "cgr.dev/chainguard/minio:latest"
-        args  = ["server", "/data", "--address", ":{{ minio_api_port | default(9002) }}", "--console-address", ":{{ minio_console_port | default(9091) }}"]
+        image        = "cgr.dev/chainguard/minio:latest"
+        host_network = true
+        args         = ["server", "/data", "--address", ":{{ minio_api_port | default(9002) }}", "--console-address", ":{{ minio_console_port | default(9091) }}"]
       }
 
       env {
@@ -97,9 +99,10 @@ job "minio" {
       }
 
       config {
-        image = "cgr.dev/chainguard/minio-client:latest"
-        command = "/bin/sh"
-        args = ["-c", "sleep 10 && mc alias set myminio http://${NOMAD_ADDR_api} ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} && mc mb --ignore-existing myminio/${CELLD_BUCKET}"]
+        image        = "cgr.dev/chainguard/minio-client:latest"
+        host_network = true
+        command      = "/bin/sh"
+        args         = ["-c", "sleep 10 && mc alias set myminio http://${NOMAD_ADDR_api} ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD} && mc mb --ignore-existing myminio/${CELLD_BUCKET}"]
       }
 
       env {

@@ -22,9 +22,7 @@ job "paperless-db" {
 
     network {
       mode = "host"
-      port "db" {
-        to = 5432
-      }
+      port "db" {}
     }
 
     service {
@@ -44,7 +42,9 @@ job "paperless-db" {
       driver = "containerd-driver"
 
       config {
-        image = "postgres:16.0-alpine"
+        image        = "postgres:16.0-alpine"
+        host_network = true
+        args         = ["-p", "${NOMAD_PORT_db}"]
         mounts = [
           {
             type     = "bind"

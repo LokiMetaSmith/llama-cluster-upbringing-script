@@ -47,7 +47,6 @@ job "paperless-app" {
       mode = "host"
       port "http" {
         static = {{ paperless_port | default(8010) }}
-        to     = 8000
       }
     }
 
@@ -98,7 +97,8 @@ job "paperless-app" {
       }
 
       config {
-        image = "ghcr.io/paperless-ngx/paperless-ngx:latest"
+        image        = "ghcr.io/paperless-ngx/paperless-ngx:latest"
+        host_network = true
       }
 
       template {
@@ -128,6 +128,7 @@ EOH
         PAPERLESS_URL            = "http://{{ cluster_ip }}:{{ paperless_port | default(8010) }}"
         PAPERLESS_ADMIN_USER     = "admin"
         PAPERLESS_ADMIN_PASSWORD = "admin"
+        PAPERLESS_PORT           = "{{ paperless_port | default(8010) }}"
       }
 
       resources {

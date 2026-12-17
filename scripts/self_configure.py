@@ -29,8 +29,8 @@ HARD_MIN_DAILY_RUNS = 1
 HARD_MAX_STRONG_PROBES = 6
 
 SUCCESS_STATUSES = frozenset({"completed", "verified", "pr_opened", "healthy_noop", "redeployed_healthy"})
-NEUTRAL_STATUSES = frozenset({"rate_limited", "dry_run", "no_changes", "wip_limit_reached"})
-ORACLE_UNCHECKED_STATUSES = frozenset({"no_changes", "pi_failed", "rate_limited", "healthy_noop", "wip_limit_reached"})
+NEUTRAL_STATUSES = frozenset({"rate_limited", "dry_run", "no_changes", "wip_limit_reached", "deferred_no_capable_model"})
+ORACLE_UNCHECKED_STATUSES = frozenset({"no_changes", "pi_failed", "rate_limited", "healthy_noop", "wip_limit_reached", "deferred_no_capable_model"})
 
 DEFAULT_ENDPOINTS_SPEC = (
     "strix-halo=http://192.168.1.229:8080/v1,"
@@ -176,19 +176,21 @@ def parse_endpoints_spec(spec: str) -> List[Tuple[str, str]]:
 
 
 def _extract_model_priority(entry: Dict[str, Any]) -> int:
-    """Rank model entries: 0=loaded, 1=status omitted, 2=unloaded/other."""
+    """Rank model entries: 0=loaded, 1=sleeping, 2=status omitted, 3=unloaded/other."""
     status = entry.get("status")
     if status is None:
-        return 1
+        return 2
     if isinstance(status, dict):
         val = str(status.get("value", "")).lower()
     else:
         val = str(status).lower()
     if val == "loaded":
         return 0
-    if not val:
+    if val == "sleeping":
         return 1
-    return 2
+    if not val:
+        return 2
+    return 3
 
 
 def probe_openai_models(base_url: str, timeout: int = 3) -> List[str]:
@@ -219,7 +221,7 @@ def probe_openai_models(base_url: str, timeout: int = 3) -> List[str]:
         offset = len(ranked)
         for idx, item in enumerate(models_list):
             mid = ""
-            prio = 1
+            prio = _extract_model_priority({})
             if isinstance(item, str):
                 mid = item.strip()
             elif isinstance(item, dict):
@@ -383,7 +385,7 @@ def compute_adaptive_policy(
     target_failures: Dict[str, int] = {}
     for rec in records:
         status = str(rec.get("status") or "").strip().lower()
-        if status in SUCCESS_STATUSES or status in {"rate_limited", "dry_run"}:
+        if status in SUCCESS_STATUSES or status in {"rate_limited", "dry_run", "deferred_no_capable_model"}:
             continue
         ts = _parse_iso_timestamp(rec.get("timestamp"))
         if ts is None or ts < cutoff_24h:
@@ -442,10 +444,15 @@ def compute_adaptive_policy(
 
 
 _FAST_MID_MODEL_RE = re.compile(r"(?<![0-9.])(?:4b|e2b|7b|8b)(?![a-z0-9])")
+_TINY_NON_TOOL_MODEL_RE = re.compile(r"(?<![a-z0-9.])(?:0\.8b|1\.2b|1\.5b|1b|2b)(?![a-z0-9])")
 
 
 def _is_fast_mid_model(model_id: str) -> bool:
     return bool(_FAST_MID_MODEL_RE.search(model_id.lower()))
+
+
+def _is_tiny_non_tool_model(model_id: str) -> bool:
+    return bool(_TINY_NON_TOOL_MODEL_RE.search(model_id.lower()))
 
 
 def _is_non_coding_utility_model(model_id: str) -> bool:
@@ -654,7 +661,7 @@ def run_self_configure(
             if slot_busy is True:
                 probed_strong_models.append({"model": cand, "status": "busy"})
                 continue
-            probe_timeout = max(timeout, 15) if _is_fast_mid_model(model_id) else max(timeout, 8)
+            probe_timeout = max(timeout, 25) if _is_fast_mid_model(model_id) else max(timeout, 20)
             ok = probe_chat_completion(
                 base_url,
                 model_id,
@@ -711,6 +718,11 @@ def run_self_configure(
         "strong_model": strong_model,
         "selected_model": policy["selected_model"],
         "selection_reason": policy["selection_reason"],
+        "tool_capable": bool(
+            policy["selected_model"]
+            and not _is_tiny_non_tool_model(str(policy["selected_model"]))
+            and policy["selection_reason"] != "fallback_small_strong_unresponsive"
+        ),
         "probed_strong_models": probed_strong_models,
         "effective_max_daily_runs": policy["effective_max_daily_runs"],
         "auto_redeploy": resolved_auto_redeploy,

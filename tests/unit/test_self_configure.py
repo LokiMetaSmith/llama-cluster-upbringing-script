@@ -478,3 +478,46 @@ def test_rank_strong_candidates_includes_fast_4b_gpu_fallback_and_skips_bge():
     assert not any("bge-" in m or "0.8B" in m for m in ranked)
     assert "strix-halo/unsloth/Qwen3.5-4B-GGUF:Q4_K_XL" in ranked
     assert "strix-halo/unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL" in ranked
+
+
+def test_sleeping_ranks_before_unloaded_and_tool_capable_gating(tmp_path):
+    assert self_configure._extract_model_priority({"status": {"value": "loaded"}}) == 0
+    assert self_configure._extract_model_priority({"status": {"value": "sleeping"}}) == 1
+    assert self_configure._extract_model_priority({}) == 2
+    assert self_configure._extract_model_priority({"status": {"value": "unloaded"}}) == 3
+
+    assert self_configure._is_tiny_non_tool_model("cluster-local/LFM2.5-1.2B") is True
+    assert self_configure._is_tiny_non_tool_model("strix-halo/unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL") is False
+    assert self_configure._is_tiny_non_tool_model("strix-halo/unsloth/Qwen3.5-4B-GGUF:Q4_K_XL") is False
+
+    providers = {
+        "strix-halo": {
+            "baseUrl": "http://192.168.1.229:8080/v1",
+            "apiKey": "dummy",
+            "api": "openai-completions",
+            "models": [{"id": "Qwen4-35B-A3B-UD-Q4_K_XL"}],
+        },
+        "cluster-local": {
+            "baseUrl": "http://100.64.0.1:8091/v1",
+            "apiKey": "dummy",
+            "api": "openai-completions",
+            "models": [{"id": "LFM2.5-1.2B"}],
+        },
+    }
+    discovered = ["strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL", "cluster-local/LFM2.5-1.2B"]
+
+    with (
+        patch.object(self_configure, "discover_llm_providers", return_value=(providers, discovered)),
+        patch.object(self_configure, "discover_service_capabilities", return_value={"memory_service_healthy": True, "forgejo_healthy": True}),
+        patch.object(self_configure, "probe_model_slot_busy", return_value=False),
+        patch.object(self_configure, "probe_chat_completion", return_value=False),
+    ):
+        cfg = self_configure.run_self_configure(
+            worktree_base_dir=str(tmp_path / "af"),
+            pi_models_path=str(tmp_path / "models.json"),
+            prefer_strong=True,
+        )
+
+    assert cfg["selection_reason"] == "fallback_small_strong_unresponsive"
+    assert cfg["selected_model"] == "cluster-local/LFM2.5-1.2B"
+    assert cfg["tool_capable"] is False

@@ -181,15 +181,28 @@ def extract_nomad_failure(alloc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 if task_msg and task_ns is not None:
                     break
 
+        clean_prestart_dead = (
+            client_status == "running"
+            and task_state_str == "dead"
+            and not task_failed
+            and not task_oom
+            and (task_exit is None or task_exit == 0)
+        )
+        started_at_dt = _parse_iso(state.get("StartedAt"))
+        running_stably = (
+            started_at_dt is not None
+            and (datetime.now(timezone.utc) - started_at_dt).total_seconds() >= 600
+        )
         recovered_running = (
             client_status == "running"
             and task_state_str == "running"
             and not task_failed
-            and restarts <= 5
+            and (restarts <= 5 or running_stably)
             and latest_event_type in ("", "Started")
         )
         is_task_unhealthy = (
             not recovered_running
+            and not clean_prestart_dead
             and (
                 task_failed
                 or (task_exit is not None and task_exit != 0)
@@ -319,6 +332,8 @@ def _summarize_loop_job(
     loop_id: str,
     nomad_jobs: List[Dict[str, Any]],
     nomad_allocs: List[Dict[str, Any]],
+    history_records: Optional[List[Dict[str, Any]]] = None,
+    audit_records: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     parent_job = next(
         (j for j in nomad_jobs if isinstance(j, dict) and j.get("ID") == loop_id),
@@ -374,6 +389,46 @@ def _summarize_loop_job(
                     "exit_code": t_exit,
                     "finished_at": tstate.get("FinishedAt"),
                 }
+    elif loop_id == "self-improve-loop" and history_records:
+        rec = history_records[-1]
+        rec_status = str(rec.get("status") or "complete")
+        rec_ts = rec.get("timestamp")
+        latest_alloc_id = str(rec.get("session_id") or "history")[:8]
+        latest_alloc_status = rec_status
+        latest_alloc_time = str(rec_ts) if rec_ts is not None else None
+        tasks_summary = {
+            "pi-loop": {
+                "state": "complete",
+                "failed": rec_status in ("pi_failed", "oracle_failed"),
+                "restarts": 0,
+                "exit_code": rec.get("pi_returncode", 0),
+                "finished_at": rec_ts,
+            }
+        }
+    elif loop_id == "meta-reflect" and audit_records:
+        meta_rec = next(
+            (
+                a
+                for a in reversed(audit_records)
+                if isinstance(a, dict) and str(a.get("file") or "").startswith("meta-reflect")
+            ),
+            audit_records[-1],
+        )
+        if isinstance(meta_rec, dict):
+            meta_ts = meta_rec.get("timestamp")
+            passed = meta_rec.get("passed")
+            latest_alloc_id = "audit"
+            latest_alloc_status = "complete"
+            latest_alloc_time = str(meta_ts) if meta_ts is not None else None
+            tasks_summary = {
+                "meta-reflect": {
+                    "state": "complete",
+                    "failed": passed is False,
+                    "restarts": 0,
+                    "exit_code": 0 if passed else 1,
+                    "finished_at": meta_ts,
+                }
+            }
 
     registered = parent_job is not None or bool(matching_allocs)
     job_status = (
@@ -427,7 +482,7 @@ def build_self_improve_status(
         st = str(rec.get("status") or "unknown")
         status_counts[st] = status_counts.get(st, 0) + 1
         ts = _parse_iso(rec.get("timestamp"))
-        if ts and ts >= cutoff_24h and st != "rate_limited":
+        if ts and ts >= cutoff_24h and st not in ("rate_limited", "deferred_no_capable_model"):
             runs_last_24h += 1
         if "oracle_passed" in rec and rec["oracle_passed"] is not None:
             oracle_checked += 1
@@ -439,7 +494,13 @@ def build_self_improve_status(
     jobs_list = nomad_jobs if isinstance(nomad_jobs, list) else []
     allocs_list = nomad_allocs if isinstance(nomad_allocs, list) else []
     loops = {
-        loop_id: _summarize_loop_job(loop_id, jobs_list, allocs_list)
+        loop_id: _summarize_loop_job(
+            loop_id,
+            jobs_list,
+            allocs_list,
+            history_records=history_records,
+            audit_records=audit_records,
+        )
         for loop_id in _LOOP_JOB_NAMES
     }
 

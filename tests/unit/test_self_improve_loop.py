@@ -620,3 +620,55 @@ def test_main_pauses_at_open_pr_wip_limit(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "wip_limit_reached"
     assert out["open_agent_prs"] == 3
+
+
+def test_main_defers_when_runtime_config_lacks_tool_capable_model(tmp_path, capsys):
+    af_dir = tmp_path / "af"
+    af_dir.mkdir(parents=True)
+    history = tmp_path / "history.jsonl"
+    (af_dir / "runtime_config.json").write_text(
+        json.dumps(
+            {
+                "selected_model": "cluster-local/LFM2.5-1.2B",
+                "selection_reason": "fallback_small_strong_unresponsive",
+                "tool_capable": False,
+                "cooldown_targets": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fake_candidate = {
+        "target": "statsping",
+        "title": "Fix statsping",
+        "diagnostics": {},
+        "template_files": ["ansible/roles/monitoring/templates/statsping.nomad.j2"],
+    }
+    fake_session = {
+        "session_id": "s-defer-1",
+        "branch": "agent/issue-1-implement",
+        "worktree_path": str(tmp_path),
+    }
+
+    with (
+        patch.dict(os.environ, {"AGENT_MODEL": "auto"}, clear=False),
+        patch("self_improve_loop.select_candidate", return_value=fake_candidate),
+        patch("self_improve_loop.create_worktree", return_value=fake_session),
+        patch("self_improve_loop.cleanup_worktree"),
+        patch("self_improve_loop.run_pi_in_worktree") as mock_pi,
+    ):
+        rc = self_improve_loop.main(
+            [
+                "--worktree-base-dir",
+                str(af_dir),
+                "--history-file",
+                str(history),
+                "--json",
+            ]
+        )
+
+    assert rc == 0
+    mock_pi.assert_not_called()
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "deferred_no_capable_model"
+    assert self_improve_loop.count_recent_runs(str(history)) == 0

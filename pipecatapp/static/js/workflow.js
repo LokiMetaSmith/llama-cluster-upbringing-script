@@ -615,6 +615,14 @@ document.addEventListener('DOMContentLoaded', async function () {
             const response = await fetch('/api/personality', { headers });
             if (response.ok) {
                 const data = await response.json();
+                if (data.available === false || (typeof data.status === 'string' && data.status.trim().startsWith('Error'))) {
+                    document.getElementById('assistant-vector').value = 0;
+                    document.getElementById('assistant-value').textContent = 0;
+                    document.getElementById('creative-vector').value = 0;
+                    document.getElementById('creative-value').textContent = 0;
+                    document.getElementById('personality-status').textContent = "Control vectors offline (standby)";
+                    return;
+                }
                 try {
                     // status is likely a JSON string representing the current config
                     const configStr = data.status.replace("Current configuration: ", "");

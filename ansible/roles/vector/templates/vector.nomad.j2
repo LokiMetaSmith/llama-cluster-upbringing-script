@@ -5,11 +5,12 @@ job "vector" {
 
   group "vector" {
     network {
+      mode = "host"
       port "api" {
-        to = 8686
+        static = 8686
       }
       port "metrics" {
-        to = 9598
+        static = 9598
       }
     }
 
@@ -29,8 +30,9 @@ job "vector" {
       driver = "containerd-driver"
 
       config {
-        image = "vectordotdev/vector:0.38.0-alpine"
-        args  = ["--config", "local/vector.yaml"]
+        image        = "vectordotdev/vector:0.38.0-alpine"
+        host_network = true
+        args         = ["--config", "local/vector.yaml"]
 
         # We need to mount the host's log directories so Vector can tail them
         mount {

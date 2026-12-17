@@ -4,8 +4,8 @@ job "statsping" {
 
   group "statsping" {
     network {
+      mode = "host"
       port "http" {
-        to = 8080
         static = {{ statsping_http_port | default(8088) }}
       }
     }
@@ -14,7 +14,8 @@ job "statsping" {
       driver = "containerd-driver"
 
       config {
-        image = "statping/statping:latest"
+        image        = "statping/statping:latest"
+        host_network = true
         mounts = [
           {
             type     = "bind"
@@ -26,8 +27,9 @@ job "statsping" {
       }
 
       env {
-        DB_CONN = "sqlite"
+        DB_CONN   = "sqlite"
         IS_DOCKER = "true"
+        PORT      = "{{ statsping_http_port | default(8088) }}"
       }
 
       service {
