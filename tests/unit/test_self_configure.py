@@ -447,3 +447,34 @@ def test_compute_adaptive_policy_ignores_no_changes_and_rate_limited_for_breaker
     assert policy["oracle_pass_rate"] == 0.5
     assert policy["effective_max_daily_runs"] == 10
     assert policy["cooldown_targets"] == ["grafana"]
+
+
+def test_rank_strong_candidates_includes_fast_4b_gpu_fallback_and_skips_bge():
+    providers = {
+        "strix-halo": {
+            "baseUrl": "http://192.168.1.229:8080/v1",
+            "models": [
+                {"id": "Qwen4-35B-A3B-UD-Q4_K_XL"},
+                {"id": "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M"},
+                {"id": "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive:Q4_K_M"},
+                {"id": "Swift-1.5-Heretic-IQ4_XS"},
+                {"id": "unsloth/bge-small-en-v1.5-GGUF:F16"},
+                {"id": "unsloth/Qwen3.5-0.8B-GGUF:BF16"},
+                {"id": "unsloth/Qwen3.5-4B-GGUF:Q4_K_XL"},
+                {"id": "unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL"},
+            ],
+        },
+        "cluster-local": {
+            "baseUrl": "http://100.64.0.1:8091/v1",
+            "models": [{"id": "LFM2.5-1.2B"}],
+        },
+    }
+    ranked = self_configure._rank_strong_candidates(
+        providers,
+        "strix-halo/Qwen4-35B-A3B-UD-Q4_K_XL",
+        max_candidates=5,
+    )
+    assert len(ranked) == 5
+    assert not any("bge-" in m or "0.8B" in m for m in ranked)
+    assert "strix-halo/unsloth/Qwen3.5-4B-GGUF:Q4_K_XL" in ranked
+    assert "strix-halo/unsloth/gemma-4-E2B-it-GGUF:Q4_K_XL" in ranked

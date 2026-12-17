@@ -49,6 +49,8 @@ job "self-improve-loop" {
         FORGEJO_TOKEN_FILE           = "{{ agent_factory_forgejo_token_file | default('/var/lib/agent-factory/forgejo_token') }}"
         MEMORY_SERVICE_URL           = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
         SELF_IMPROVE_PREFER_STRONG   = "{{ self_improve_prefer_strong | default('true') }}"
+        SELF_IMPROVE_AUTO_REDEPLOY   = "{{ self_improve_auto_redeploy | default(false) | lower }}"
+        SELF_IMPROVE_MAX_OPEN_PRS    = "{{ self_improve_max_open_prs | default(3) }}"
       }
 
       resources {
@@ -73,6 +75,9 @@ job "self-improve-loop" {
 {% if self_improve_open_pr | default(false) | bool %}
           "--open-pr",
 {% endif %}
+{% if self_improve_auto_redeploy | default(false) | bool %}
+          "--auto-redeploy",
+{% endif %}
         ]
       }
 
@@ -89,6 +94,9 @@ job "self-improve-loop" {
         FORGEJO_TOKEN_FILE           = "{{ agent_factory_forgejo_token_file | default('/var/lib/agent-factory/forgejo_token') }}"
         MEMORY_SERVICE_URL           = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ memory_service_port | default(8000) }}"
         PIPECAT_API_URL              = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ pipecat_port | default(8007) }}"
+        CONSUL_URL                   = "http://{{ cluster_ip | default('127.0.0.1') }}:{{ consul_http_port | default(8500) }}"
+        SELF_IMPROVE_AUTO_REDEPLOY   = "{{ self_improve_auto_redeploy | default(false) | lower }}"
+        SELF_IMPROVE_MAX_OPEN_PRS    = "{{ self_improve_max_open_prs | default(3) }}"
         MPLBACKEND                   = "Agg"
       }
 

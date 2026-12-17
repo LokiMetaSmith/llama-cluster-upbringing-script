@@ -123,9 +123,14 @@
                     </div>
                 </div>
 
-                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px; margin-bottom: 20px;">
                     <h3 style="margin-top: 0; color: #ffaa00;">Pending Intents &amp; Patch Review</h3>
                     <div id="si-pending-intents-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading pending intents...</div>
+                </div>
+
+                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                    <h3 style="margin-top: 0; color: #58a6ff;">Pending Service Repairs (1-Click Apply &amp; Redeploy)</h3>
+                    <div id="si-redeploy-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading verified redeploy plans...</div>
                 </div>
             </div>
 
@@ -259,6 +264,7 @@
                         <span style="color:#8b949e;">Oracle Pass Rate:</span><span>${cfg.oracle_pass_rate !== null && cfg.oracle_pass_rate !== undefined ? (cfg.oracle_pass_rate * 100).toFixed(1) + '% (' + escapeHtmlMonitor(cfg.oracle_checked) + ' checked)' : 'n/a'}</span>
                         <span style="color:#8b949e;">Cooldown Targets:</span><span style="color:#d29922;">${cooldowns}</span>
                         <span style="color:#8b949e;">Capabilities:</span><span>memory-service=${caps.memory_service_healthy ? 'healthy' : 'unhealthy'}, forgejo=${caps.forgejo_healthy ? 'healthy' : 'unhealthy'}</span>
+                        <span style="color:#8b949e;">Redeploy Policy:</span><span>auto_redeploy=${cfg.auto_redeploy ? 'enabled' : 'disabled (1-click UI)'} | max_open_prs=${escapeHtmlMonitor(cfg.max_open_prs ?? 3)}</span>
                         <span style="color:#8b949e;">Last Configured:</span><span>${escapeHtmlMonitor(cfg.generated_at || 'n/a')}</span>
                     </div>`;
             }
@@ -402,17 +408,67 @@
         let hasRenderedSelfImprove = false;
         let hasRenderedTopology = false;
         let hasRenderedIntents = false;
+        let hasRenderedRedeploy = false;
         let siRefreshInFlight = false;
+
+        function renderRedeployPlans(payload) {
+            const el = document.getElementById('si-redeploy-body');
+            if (!el) return;
+            const plans = (payload && payload.plans) || [];
+            if (!plans.length) {
+                el.innerHTML = '<div style="color:#8b949e;">No verified Level 2/3 service redeploy plans awaiting apply.</div>';
+                return;
+            }
+            el.innerHTML = plans.map(p => {
+                const sid = escapeHtmlMonitor(p.session_id);
+                const coh = p.coherence_check || {};
+                const qualified = Boolean(coh.qualified && p.has_parsed_job);
+                const reasons = (coh.reasons || []).map(escapeHtmlMonitor).join('; ');
+                const lastOut = p.last_outcome ? `<div style="margin-top:4px; color:${p.last_outcome.status === 'redeployed_healthy' ? '#7ee787' : '#d29922'};">Last Apply: <strong>${escapeHtmlMonitor(p.last_outcome.status)}</strong> (${escapeHtmlMonitor(p.last_outcome.timestamp || '')})</div>` : '';
+                const btnHtml = qualified
+                    ? `<button class="refresh-btn" style="width:auto; padding:5px 12px; background:#238636; border-color:#2ea043;" onclick="triggerServiceRedeploy('${sid}')">Apply &amp; Redeploy</button>`
+                    : `<span style="color:#d29922;">Manual PR review only${reasons ? ': ' + reasons : ''}</span>`;
+                return `<div style="padding:10px; border-bottom:1px solid #30363d;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <div><strong>${escapeHtmlMonitor(p.service || 'unknown')}</strong> &mdash; session <code>${sid}</code> | template <code>${escapeHtmlMonitor(p.template_path || 'n/a')}</code></div>
+                        <div>${btnHtml}</div>
+                    </div>
+                    <div style="color:#8b949e; margin-top:4px;">Files: ${(p.changed_files || []).map(escapeHtmlMonitor).join(', ')} (${escapeHtmlMonitor(coh.changed_lines ?? '?')} diff lines)</div>
+                    ${lastOut}
+                </div>`;
+            }).join('');
+        }
+
+        async function triggerServiceRedeploy(sessionId) {
+            showActionBanner(`Applying & redeploying service for session '${sessionId}' (with snapshot & Consul health verification)...`, true);
+            try {
+                const res = await fetch(`/api/self-improve/redeploy/${encodeURIComponent(sessionId)}`, {
+                    method: 'POST',
+                    headers: getMonitorAuthHeaders(),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showActionBanner(`Redeploy '${sessionId}' failed: ${data.detail || res.status}`, false);
+                    return;
+                }
+                const ok = data.status === 'redeployed_healthy';
+                showActionBanner(`Service '${data.service}' -> ${data.status}${data.rolled_back ? ' (auto-rolled back)' : ''}`, ok);
+                refreshSelfImproveAndFailures();
+            } catch (err) {
+                showActionBanner(`Redeploy error for '${sessionId}': ${err.message}`, false);
+            }
+        }
 
         async function refreshSelfImproveAndFailures() {
             if (siRefreshInFlight) return;
             siRefreshInFlight = true;
             const headers = getMonitorAuthHeaders();
             try {
-                const [siRes, topoRes, intentsRes] = await Promise.all([
+                const [siRes, topoRes, intentsRes, redeployRes] = await Promise.all([
                     fetch('/api/self-improve/status', { headers }),
                     fetch('/api/cluster/topology', { headers }),
                     fetch('/api/self-improve/intents', { headers }),
+                    fetch('/api/self-improve/redeploy', { headers }),
                 ]);
                 if (siRes.ok) {
                     hasRenderedSelfImprove = true;
@@ -437,6 +493,13 @@
                     document.getElementById('si-pending-intents-body').innerHTML = `<div style="color:#ff7b72;">Failed to load /api/self-improve/intents (HTTP ${intentsRes.status})</div>`;
                 } else {
                     console.warn(`Transient error refreshing /api/self-improve/intents (HTTP ${intentsRes.status}); keeping last rendered state.`);
+                }
+                if (redeployRes.ok) {
+                    hasRenderedRedeploy = true;
+                    renderRedeployPlans(await redeployRes.json());
+                } else if (!hasRenderedRedeploy) {
+                    const rel = document.getElementById('si-redeploy-body');
+                    if (rel) rel.innerHTML = `<div style="color:#ff7b72;">Failed to load /api/self-improve/redeploy (HTTP ${redeployRes.status})</div>`;
                 }
             } catch (err) {
                 console.warn('Failed to refresh self-improve/topology:', err);

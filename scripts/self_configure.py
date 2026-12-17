@@ -16,6 +16,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 import sys
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,9 +28,9 @@ HARD_MAX_DAILY_RUNS = 10
 HARD_MIN_DAILY_RUNS = 1
 HARD_MAX_STRONG_PROBES = 6
 
-SUCCESS_STATUSES = frozenset({"completed", "verified", "pr_opened", "healthy_noop"})
-NEUTRAL_STATUSES = frozenset({"rate_limited", "dry_run", "no_changes"})
-ORACLE_UNCHECKED_STATUSES = frozenset({"no_changes", "pi_failed", "rate_limited", "healthy_noop"})
+SUCCESS_STATUSES = frozenset({"completed", "verified", "pr_opened", "healthy_noop", "redeployed_healthy"})
+NEUTRAL_STATUSES = frozenset({"rate_limited", "dry_run", "no_changes", "wip_limit_reached"})
+ORACLE_UNCHECKED_STATUSES = frozenset({"no_changes", "pi_failed", "rate_limited", "healthy_noop", "wip_limit_reached"})
 
 DEFAULT_ENDPOINTS_SPEC = (
     "strix-halo=http://192.168.1.229:8080/v1,"
@@ -440,6 +441,18 @@ def compute_adaptive_policy(
     }
 
 
+_FAST_MID_MODEL_RE = re.compile(r"(?<![0-9.])(?:4b|e2b|7b|8b)(?![a-z0-9])")
+
+
+def _is_fast_mid_model(model_id: str) -> bool:
+    return bool(_FAST_MID_MODEL_RE.search(model_id.lower()))
+
+
+def _is_non_coding_utility_model(model_id: str) -> bool:
+    lower = model_id.lower()
+    return any(tok in lower for tok in ("bge-", "embed", "rerank", "whisper", "0.8b"))
+
+
 def _coding_model_rank(model_id: str) -> Tuple[int, int, str]:
     """Rank candidate coding models by family suitability and quantization speed."""
     lower = model_id.lower()
@@ -469,13 +482,13 @@ def _coding_model_rank(model_id: str) -> Tuple[int, int, str]:
 def _rank_strong_candidates(
     providers: Dict[str, Dict[str, Any]],
     primary_strong: Optional[str],
-    max_candidates: int = 4,
+    max_candidates: int = 5,
 ) -> List[str]:
-    """Return ordered list of strong candidate ``provider/model`` names capped by ``max_candidates``."""
+    """Return ordered strong candidates, keeping fast 4B/E2B GPU fallbacks before CPU 1.2B."""
     try:
         cap = max(1, min(HARD_MAX_STRONG_PROBES, int(max_candidates)))
     except (TypeError, ValueError):
-        cap = 4
+        cap = 5
 
     ordered: List[str] = []
     seen = set()
@@ -492,22 +505,39 @@ def _rank_strong_candidates(
             if pname != "cluster-local"
         ]
 
-    secondary: List[Tuple[Tuple[int, int, str], int, str]] = []
+    large_secondary: List[Tuple[Tuple[int, int, str], int, str]] = []
+    fast_mid_secondary: List[Tuple[Tuple[int, int, str], int, str]] = []
     idx_counter = 0
     for pname, pcfg in provider_items:
         for entry in pcfg.get("models", []):
             mid = str(entry.get("id") or "").strip()
-            if not mid:
+            if not mid or _is_non_coding_utility_model(mid):
                 continue
             qname = f"{pname}/{mid}"
             if qname in seen:
                 continue
             seen.add(qname)
-            secondary.append((_coding_model_rank(mid), idx_counter, qname))
+            row = (_coding_model_rank(mid), idx_counter, qname)
+            if _is_fast_mid_model(mid):
+                fast_mid_secondary.append(row)
+            else:
+                large_secondary.append(row)
             idx_counter += 1
 
-    secondary.sort(key=lambda item: (item[0], item[1]))
-    for _, _, qname in secondary:
+    large_secondary.sort(key=lambda item: (item[0], item[1]))
+    fast_mid_secondary.sort(key=lambda item: (item[0], item[1]))
+
+    reserved_fast = min(2, len(fast_mid_secondary)) if cap >= 4 else 0
+    large_slots = max(0, cap - len(ordered) - reserved_fast)
+    for _, _, qname in large_secondary[:large_slots]:
+        ordered.append(qname)
+    for _, _, qname in fast_mid_secondary:
+        if len(ordered) >= cap:
+            break
+        ordered.append(qname)
+    for _, _, qname in large_secondary[large_slots:]:
+        if len(ordered) >= cap:
+            break
         ordered.append(qname)
 
     return ordered[:cap]
@@ -568,7 +598,9 @@ def run_self_configure(
     timeout: int = 3,
     history_file: Optional[str] = None,
     prefer_strong: bool = False,
-    max_strong_probes: int = 4,
+    max_strong_probes: int = 5,
+    auto_redeploy: Optional[bool] = None,
+    max_open_prs: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Run live discovery, compute bounded policy, and persist runtime configs."""
     history_path = history_file or os.path.join(
@@ -622,11 +654,12 @@ def run_self_configure(
             if slot_busy is True:
                 probed_strong_models.append({"model": cand, "status": "busy"})
                 continue
+            probe_timeout = max(timeout, 15) if _is_fast_mid_model(model_id) else max(timeout, 8)
             ok = probe_chat_completion(
                 base_url,
                 model_id,
                 api_key=api_key,
-                timeout=max(timeout, 8),
+                timeout=probe_timeout,
             )
             if ok:
                 probed_strong_models.append({"model": cand, "status": "ok"})
@@ -649,6 +682,27 @@ def run_self_configure(
         _write_json_atomic(pi_models_path, {"providers": providers}, mode=0o600)
         pi_models_updated = True
 
+    resolved_auto_redeploy = (
+        auto_redeploy
+        if auto_redeploy is not None
+        else os.environ.get("SELF_IMPROVE_AUTO_REDEPLOY", "false").strip().lower()
+        in ("1", "true", "yes")
+    )
+    try:
+        resolved_max_open_prs = max(
+            1,
+            min(
+                10,
+                int(
+                    max_open_prs
+                    if max_open_prs is not None
+                    else os.environ.get("SELF_IMPROVE_MAX_OPEN_PRS", "3")
+                ),
+            ),
+        )
+    except (TypeError, ValueError):
+        resolved_max_open_prs = 3
+
     runtime_config: Dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "discovered_providers": sorted(providers.keys()),
@@ -659,6 +713,8 @@ def run_self_configure(
         "selection_reason": policy["selection_reason"],
         "probed_strong_models": probed_strong_models,
         "effective_max_daily_runs": policy["effective_max_daily_runs"],
+        "auto_redeploy": resolved_auto_redeploy,
+        "max_open_prs": resolved_max_open_prs,
         "circuit_breaker_active": policy["circuit_breaker_active"],
         "consecutive_failures": policy["consecutive_failures"],
         "oracle_checked": policy["oracle_checked"],
@@ -720,7 +776,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--max-strong-probes",
         type=int,
-        default=int(os.environ.get("SELF_CONFIGURE_MAX_STRONG_PROBES", "4")),
+        default=int(os.environ.get("SELF_CONFIGURE_MAX_STRONG_PROBES", "5")),
         help="Maximum candidate strong models to probe before falling back.",
     )
     parser.add_argument("--json", action="store_true", help="Print runtime_config JSON.")

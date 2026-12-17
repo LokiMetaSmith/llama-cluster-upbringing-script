@@ -536,3 +536,73 @@ def test_main_no_changes_records_oracle_passed_none(tmp_path):
     traj = json.loads(history.read_text(encoding="utf-8").strip().splitlines()[-1])
     assert traj["status"] == "no_changes"
     assert traj["oracle_passed"] is None
+
+
+def test_select_candidate_skips_hull_dead_and_coalesces_templated_service():
+    failures = [
+        {"id": "self-improve-loop", "source": "nomad", "status": "pending", "how": "pending placement", "restarts": 0},
+        {"id": "radicle", "source": "nomad", "status": "failed", "how": "Nomad job is dead", "restarts": 0},
+        {"id": "world-model-api", "source": "consul", "status": "warning", "how": "[alive] check warning", "restarts": 0},
+        {"id": "opengist-http", "source": "consul", "status": "unhealthy", "how": "dial tcp 100.64.0.1:6157: connection refused", "restarts": 0},
+        {"id": "opengist-ssh", "source": "consul", "status": "unhealthy", "how": "dial tcp 100.64.0.1:2222: connection refused", "restarts": 0},
+    ]
+    cand = self_improve_loop.select_candidate(probe_data={}, topology_failures=failures)
+    assert cand is not None
+    assert cand["target"] == "opengist"
+    assert set(cand["consul_services"]) == {"opengist-http", "opengist-ssh"}
+    assert "ansible/roles/opengist/templates/opengist.nomad.j2" in cand["template_files"]
+
+    prompt = self_improve_loop.build_pi_prompt(cand, "agent/fix-opengist")
+    assert "Target Template Files" in prompt
+    assert "ansible/roles/opengist/templates/opengist.nomad.j2" in prompt
+
+
+def test_run_pi_in_worktree_passes_offline_no_context_flags_and_captures_output(tmp_path):
+    from unittest.mock import patch
+
+    sink = []
+    with (
+        patch.object(self_improve_loop, "_find_pi", return_value="/usr/bin/pi"),
+        patch.object(
+            self_improve_loop.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout="Inspected opengist.nomad.j2", stderr=""),
+        ) as mock_run,
+    ):
+        rc = self_improve_loop.run_pi_in_worktree(str(tmp_path), "fix bug", output_sink=sink)
+    assert rc == 0
+    cmd = mock_run.call_args.args[0]
+    assert "--no-context-files" in cmd
+    assert "--offline" in cmd
+    assert sink == ["Inspected opengist.nomad.j2"]
+
+
+def test_main_pauses_at_open_pr_wip_limit(tmp_path, capsys):
+    from unittest.mock import patch
+
+    af_dir = tmp_path / "af"
+    history = tmp_path / "history.jsonl"
+    open_prs = [
+        {"head": {"ref": "agent/a"}, "title": "PR 1"},
+        {"head": {"ref": "agent/b"}, "title": "PR 2"},
+        {"head": {"ref": "agent/c"}, "title": "PR 3"},
+    ]
+    with (
+        patch.dict(os.environ, {"FORGEJO_URL": "http://100.64.0.1:3002", "FORGEJO_TOKEN": "tok"}),
+        patch("self_improve_loop.fetch_open_agent_prs", return_value=open_prs),
+    ):
+        rc = self_improve_loop.main(
+            [
+                "--worktree-base-dir",
+                str(af_dir),
+                "--history-file",
+                str(history),
+                "--max-open-prs",
+                "3",
+                "--json",
+            ]
+        )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "wip_limit_reached"
+    assert out["open_agent_prs"] == 3

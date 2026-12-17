@@ -26,6 +26,20 @@ from typing import Any, Dict, List, Optional
 import requests
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from pipecatapp.service_redeploy import (  # noqa: E402
+    PROTECTED_HULL_SERVICES,
+    evaluate_coherence_gate,
+    execute_reversible_redeploy,
+    find_service_templates,
+    normalize_service_job_id,
+    parse_nomad_hcl,
+    render_nomad_template,
+    save_redeploy_plan,
+)
+
 DEFAULT_STATE_DIR = os.path.join(REPO_ROOT, ".agent-factory")
 DEFAULT_HISTORY_FILE = os.path.join(REPO_ROOT, ".self_improve_history.jsonl")
 DEFAULT_REPO_SLUG = "LokiMetaSmith/llama-cluster-upbringing-script"
@@ -63,7 +77,7 @@ def count_recent_runs(history_path: str, hours: int = 24) -> int:
                 except json.JSONDecodeError:
                     continue
                 status = entry.get("status", "")
-                if status in ("healthy_noop", "dry_run", "rate_limited"):
+                if status in ("healthy_noop", "dry_run", "rate_limited", "wip_limit_reached"):
                     continue
                 ts_raw = entry.get("timestamp")
                 if not isinstance(ts_raw, str):
@@ -211,59 +225,140 @@ def select_candidate(
     include_dead: bool = False,
     cooldown_targets: Optional[set[str]] = None,
     topology_failures: Optional[List[Dict[str, Any]]] = None,
+    repo_root: str = REPO_ROOT,
+    open_pr_targets: Optional[set[str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Select the highest-priority actionable candidate from topology failures, probe data, or explicit task."""
+    """Select the highest-priority actionable candidate, skipping hull and noisy dead targets."""
     if explicit_task and explicit_task.strip():
         text = explicit_task.strip()
+        tpls = find_service_templates(text.split()[0], repo_root) if repo_root else []
         return {
             "kind": "explicit_task",
             "target": "manual",
             "title": text[:120],
             "details": text,
+            "template_files": tpls,
         }
 
-    cooldown = cooldown_targets or set()
+    cooldown = {t.strip().lower() for t in (cooldown_targets or set()) if str(t).strip()}
+    open_targets = {t.strip().lower() for t in (open_pr_targets or set()) if str(t).strip()}
+    blocked_targets = cooldown | open_targets
 
     if topology_failures:
-        eligible = [
-            f
-            for f in topology_failures
-            if isinstance(f, dict)
-            and str(f.get("id") or "").strip()
-            and str(f.get("id")).strip() not in cooldown
-        ]
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for item in topology_failures:
+            if not isinstance(item, dict):
+                continue
+            raw_id = str(item.get("id") or "").strip()
+            if not raw_id:
+                continue
+            norm_id = normalize_service_job_id(raw_id)
+            if (
+                raw_id.lower() in PROTECTED_HULL_SERVICES
+                or norm_id.lower() in PROTECTED_HULL_SERVICES
+                or raw_id.lower() in blocked_targets
+                or norm_id.lower() in blocked_targets
+            ):
+                continue
+
+            restarts_val = item.get("restarts")
+            restarts = int(restarts_val) if isinstance(restarts_val, (int, float)) else 0
+            how_str = str(item.get("how") or f"status={item.get('status') or 'failed'}")
+            source_str = str(item.get("source") or "unknown").lower()
+            exit_code = item.get("exit_code")
+            has_crash = restarts > 0 or exit_code is not None
+            is_zero_alloc_dead = (
+                "nomad job is dead" in how_str.lower()
+                and restarts == 0
+                and exit_code is None
+            )
+
+            template_files = find_service_templates(norm_id, repo_root) if repo_root else []
+            if not template_files and raw_id.lower() != norm_id.lower() and repo_root:
+                template_files = find_service_templates(raw_id, repo_root)
+
+            if not include_dead:
+                if is_zero_alloc_dead and not has_crash:
+                    continue
+                if source_str == "consul" and not template_files:
+                    continue
+
+            grp = grouped.get(norm_id)
+            if grp is None:
+                grouped[norm_id] = {
+                    "target": norm_id,
+                    "raw_ids": [raw_id],
+                    "consul_services": [raw_id] if source_str == "consul" else [],
+                    "status": str(item.get("status") or "failed"),
+                    "hows": [f"{raw_id}: {how_str}"],
+                    "source": source_str,
+                    "task": item.get("task"),
+                    "exit_code": exit_code,
+                    "restarts": restarts,
+                    "when": item.get("when"),
+                    "template_files": template_files,
+                    "has_crash": has_crash,
+                }
+            else:
+                if raw_id not in grp["raw_ids"]:
+                    grp["raw_ids"].append(raw_id)
+                if source_str == "consul" and raw_id not in grp["consul_services"]:
+                    grp["consul_services"].append(raw_id)
+                grp["hows"].append(f"{raw_id}: {how_str}")
+                if source_str == "nomad":
+                    grp["source"] = "nomad"
+                if item.get("task") and not grp["task"]:
+                    grp["task"] = item.get("task")
+                if exit_code is not None and grp["exit_code"] is None:
+                    grp["exit_code"] = exit_code
+                grp["restarts"] = max(grp["restarts"], restarts)
+                grp["has_crash"] = grp["has_crash"] or has_crash
+                if not grp["template_files"] and template_files:
+                    grp["template_files"] = template_files
+
+        eligible = list(grouped.values())
         if eligible:
             eligible.sort(
-                key=lambda item: (
-                    1 if item.get("source") == "nomad" else 0,
-                    int(item.get("restarts") or 0) if isinstance(item.get("restarts"), (int, float)) else 0,
-                    str(item.get("when") or ""),
+                key=lambda g: (
+                    1 if g["template_files"] else 0,
+                    1 if g["source"] == "nomad" else 0,
+                    1 if g["has_crash"] else 0,
+                    int(g["restarts"]),
+                    str(g.get("when") or ""),
                 ),
                 reverse=True,
             )
             top = eligible[0]
-            target_id = str(top["id"]).strip()
-            status_str = str(top.get("status") or "failed")
-            how_str = str(top.get("how") or f"status={status_str}")
+            target_id = str(top["target"])
+            status_str = str(top["status"])
+            combined_how = "; ".join(top["hows"][:4])
+            related_conn_refused = [
+                tpl
+                for other in eligible[1:]
+                if "connection refused" in " ".join(other["hows"]).lower()
+                for tpl in other["template_files"]
+                if tpl not in top["template_files"]
+            ]
             return {
                 "kind": "service_failure",
                 "target": target_id,
                 "title": f"Fix failing cluster service '{target_id}' (status={status_str})",
-                "details": how_str,
+                "details": combined_how,
+                "template_files": list(top["template_files"]),
+                "consul_services": list(top["consul_services"]) or list(top["raw_ids"]),
+                "related_templates": sorted(set(related_conn_refused))[:6],
                 "diagnostics": {
                     "when": top.get("when"),
-                    "how": how_str,
+                    "how": combined_how,
                     "source": top.get("source"),
                     "task": top.get("task"),
                     "exit_code": top.get("exit_code"),
-                    "restarts": int(top.get("restarts") or 0)
-                    if isinstance(top.get("restarts"), (int, float))
-                    else 0,
+                    "restarts": int(top.get("restarts") or 0),
                 },
             }
 
     if "error" in probe_data:
-        if "troubleshoot_probe" not in cooldown:
+        if "troubleshoot_probe" not in blocked_targets:
             return {
                 "kind": "probe_error",
                 "target": "troubleshoot_probe",
@@ -273,7 +368,6 @@ def select_candidate(
         return None
 
     nomad_jobs = probe_data.get("nomad_jobs", [])
-    # Prioritize pending/failed jobs over dead jobs unless include_dead is True
     for status_filter in ({"pending", "failed"}, {"dead"} if include_dead else set()):
         if not status_filter:
             continue
@@ -283,19 +377,20 @@ def select_candidate(
             status = str(job.get("status", "")).lower()
             if job.get("healthy") is False and status in status_filter:
                 job_id = str(job.get("id", "unknown"))
-                if job_id in cooldown:
+                if job_id.lower() in PROTECTED_HULL_SERVICES or job_id.lower() in blocked_targets:
                     continue
                 return {
                     "kind": "nomad_job",
                     "target": job_id,
                     "title": f"Investigate unhealthy Nomad job '{job_id}' (status={status})",
                     "details": json.dumps(job),
+                    "template_files": find_service_templates(job_id, repo_root) if repo_root else [],
                 }
 
     for svc in probe_data.get("systemd_services", []):
         if isinstance(svc, dict) and svc.get("status") != "healthy":
             name = str(svc.get("name") or svc.get("service") or "unknown")
-            if name in cooldown:
+            if name.lower() in PROTECTED_HULL_SERVICES or name.lower() in blocked_targets:
                 continue
             return {
                 "kind": "systemd_service",
@@ -307,13 +402,23 @@ def select_candidate(
     for chk in probe_data.get("consul_checks", []):
         if isinstance(chk, dict) and chk.get("healthy") is False:
             name = str(chk.get("service") or chk.get("name") or chk.get("check_id") or "unknown")
-            if name in cooldown:
+            norm_name = normalize_service_job_id(name)
+            if (
+                name.lower() in PROTECTED_HULL_SERVICES
+                or norm_name.lower() in PROTECTED_HULL_SERVICES
+                or name.lower() in blocked_targets
+                or norm_name.lower() in blocked_targets
+            ):
+                continue
+            tpls = find_service_templates(norm_name, repo_root) if repo_root else []
+            if not include_dead and not tpls:
                 continue
             return {
                 "kind": "consul_check",
-                "target": name,
+                "target": norm_name,
                 "title": f"Investigate failing Consul check '{name}'",
                 "details": json.dumps(chk),
+                "template_files": tpls,
             }
 
     return None
@@ -477,10 +582,24 @@ def build_pi_prompt(
         "Constraints:\n"
         "1. Strictly follow AGENTS.md invariants: NEVER disable TLS/SSL validation "
         "and NEVER add 'become: true' to work around Nomad TLS cert permissions.\n"
-        "2. NEVER modify scripts/oracle_gate.py or .githooks/pre-commit.\n"
-        "3. Add or update unit tests for any code change.\n"
-        "4. Do NOT run git push or switch branches; leave your verified edits on this branch."
+        "2. NEVER modify scripts/oracle_gate.py, .githooks/pre-commit, group_vars/all.yaml, "
+        "or Level 0/1 substrate (consul/nomad/tailscale/ipfs/traefik/pipecatapp/self-improve-loop).\n"
+        "3. Use your read/edit tools to inspect and repair the target template/code cleanly "
+        "(prefer minimal contract-preserving fixes <= 2 files and <= 30 lines).\n"
+        "4. Under Nomad containerd-driver, services in bridge mode cannot be reached on node IP unless "
+        "`host_network = true` (or `network { mode = \"host\" }`) or Nomad/Consul checks match bound ports.\n"
+        "5. Do NOT run git push or switch branches; leave your verified edits on this branch."
     )
+    template_files = candidate.get("template_files")
+    if isinstance(template_files, list) and template_files:
+        prompt += "\n\nTarget Template Files (inspect and edit as needed):\n" + "\n".join(
+            f"- {tf}" for tf in template_files[:5]
+        )
+    related = candidate.get("related_templates")
+    if isinstance(related, list) and related:
+        prompt += "\n\nSibling Failing Templates (for shared root-cause context):\n" + "\n".join(
+            f"- {tf}" for tf in related[:5]
+        )
     if lessons:
         bullet_lines = "\n".join(f"- {lesson}" for lesson in lessons)
         prompt += f"\n\nRecent Meta-Reflection Lessons:\n{bullet_lines}"
@@ -505,13 +624,22 @@ def run_pi_in_worktree(
     api_key: Optional[str] = None,
     timeout: int = 600,
     repo_root: str = REPO_ROOT,
+    output_sink: Optional[List[str]] = None,
 ) -> int:
-    """Execute Pi coding agent headlessly inside `worktree_path`."""
+    """Execute Pi coding agent headlessly inside `worktree_path` without AGENTS/network hang."""
     pi_bin = _find_pi(repo_root)
     if not pi_bin:
         raise FileNotFoundError("Pi CLI ('pi') not found in PATH or node_modules/.bin.")
 
-    cmd = [pi_bin, "--print", "--no-session", "--no-extensions", "--no-mcp"]
+    cmd = [
+        pi_bin,
+        "--print",
+        "--no-session",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-context-files",
+        "--offline",
+    ]
     if model:
         cmd.extend(["--model", model])
     if api_key:
@@ -528,10 +656,30 @@ def run_pi_in_worktree(
             pass
 
     try:
-        res = subprocess.run(cmd, cwd=worktree_path, env=env, timeout=timeout, check=False)
+        res = subprocess.run(
+            cmd,
+            cwd=worktree_path,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
     except subprocess.TimeoutExpired:
-        print(f"Pi execution timed out after {timeout}s", file=sys.stderr)
+        msg = f"Pi execution timed out after {timeout}s"
+        print(msg, file=sys.stderr)
+        if output_sink is not None:
+            output_sink.append(msg)
         return 124
+
+    combined = "\n".join(part.strip() for part in (res.stdout, res.stderr) if part and part.strip())
+    if res.stdout:
+        print(res.stdout, file=sys.stderr)
+    if res.stderr:
+        print(res.stderr, file=sys.stderr)
+    if output_sink is not None and combined:
+        output_sink.append(combined[-1500:])
     return res.returncode
 
 
@@ -758,6 +906,106 @@ def push_branch_to_forgejo(
         return False
 
 
+def fetch_open_agent_prs(
+    forgejo_url: str,
+    token: str,
+    repo_slug: str,
+    timeout: int = 10,
+) -> List[Dict[str, Any]]:
+    """List currently open Forgejo pull requests whose head branch starts with `agent/`."""
+    clean_url = (forgejo_url or "").strip().rstrip("/")
+    clean_slug = (repo_slug or "").strip().strip("/")
+    clean_token = (token or "").strip()
+    if not clean_url or not clean_slug or not clean_token:
+        return []
+    url = f"{clean_url}/api/v1/repos/{clean_slug}/pulls"
+    try:
+        resp = requests.get(
+            url,
+            headers={"Authorization": f"token {clean_token}"},
+            params={"state": "open", "limit": "50"},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        if not isinstance(data, list):
+            return []
+        return [
+            pr
+            for pr in data
+            if isinstance(pr, dict)
+            and str(((pr.get("head") or {}).get("ref") or "")).startswith("agent/")
+        ]
+    except (requests.RequestException, ValueError):
+        return []
+
+
+def _extract_pr_targets(open_prs: List[Dict[str, Any]]) -> set[str]:
+    targets: set[str] = set()
+    for pr in open_prs:
+        title = str(pr.get("title") or "")
+        for part in title.split("'"):
+            part_clean = part.strip().lower()
+            if part_clean and " " not in part_clean:
+                targets.add(normalize_service_job_id(part_clean))
+        body = str(pr.get("body") or "")
+        for line in body.splitlines():
+            if line.lower().startswith("- target:"):
+                val = line.split(":", 1)[1].strip().strip("`").lower()
+                if val:
+                    targets.add(normalize_service_job_id(val))
+    return targets
+
+
+def _build_and_save_redeploy_plan(
+    worktree_base_dir: str,
+    wt_path: str,
+    session_id: str,
+    candidate: Dict[str, Any],
+    changed_files: List[str],
+    patch_text: str,
+    oracle_passed: bool,
+    pr_url: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    target = normalize_service_job_id(str(candidate.get("target") or ""))
+    coherence = evaluate_coherence_gate(target, changed_files, patch_text, oracle_passed=oracle_passed)
+    tpl_candidates = [
+        p
+        for p in changed_files
+        if p.endswith(".nomad.j2") and (p.startswith("ansible/roles/") or p.startswith("ansible/jobs/"))
+    ]
+    if not tpl_candidates or not coherence.get("allowlisted"):
+        return None
+    template_path = tpl_candidates[0]
+    parsed_job: Optional[Dict[str, Any]] = None
+    parse_error: Optional[str] = None
+    try:
+        rendered_hcl = render_nomad_template(template_path, wt_path)
+        ok_parse, parsed_or_err = parse_nomad_hcl(rendered_hcl)
+        if ok_parse and isinstance(parsed_or_err, dict):
+            parsed_job = parsed_or_err
+        else:
+            parse_error = str(parsed_or_err)
+    except Exception as exc:
+        parse_error = str(exc)
+
+    plan: Dict[str, Any] = {
+        "session_id": session_id,
+        "service": str((parsed_job or {}).get("ID") or target),
+        "template_path": template_path,
+        "changed_files": changed_files,
+        "coherence_check": coherence,
+        "consul_services": list(candidate.get("consul_services") or [target]),
+        "pr_url": pr_url,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "parsed_job": parsed_job,
+        "parse_error": parse_error,
+    }
+    plan["plan_path"] = save_redeploy_plan(worktree_base_dir, plan)
+    return plan
+
+
 def open_forgejo_pr(
     forgejo_url: str,
     token: str,
@@ -812,6 +1060,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=int(os.environ.get("AGENT_FACTORY_MAX_DAILY_RUNS", "10")),
         help="Maximum non-noop runs allowed per 24h.",
     )
+    parser.add_argument(
+        "--max-open-prs",
+        type=int,
+        default=int(os.environ.get("SELF_IMPROVE_MAX_OPEN_PRS", "3")),
+        help="Pause creating new automated PRs if at least this many open agent/* PRs exist.",
+    )
+    parser.add_argument(
+        "--auto-redeploy",
+        action="store_true",
+        default=os.environ.get("SELF_IMPROVE_AUTO_REDEPLOY", "false").strip().lower()
+        in ("1", "true", "yes"),
+        help="Auto-submit reversible Level 2/3 Nomad service fixes when coherence & oracle pass.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Observe, isolate, and verify baseline without invoking Pi.")
     parser.add_argument("--skip-tests", action="store_true", help="Forward --skip-tests to oracle_gate.py.")
     parser.add_argument("--open-pr", action="store_true", help="Push agent/* branch and open Forgejo PR when verified.")
@@ -840,12 +1101,39 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(record, indent=2))
         return 0
 
+    forgejo_url_pre = os.environ.get("FORGEJO_URL", "").strip()
+    forgejo_token_pre = _resolve_forgejo_token()
+    open_agent_prs = (
+        fetch_open_agent_prs(forgejo_url_pre, forgejo_token_pre, args.repo_slug)
+        if not args.dry_run and not args.task and forgejo_url_pre and forgejo_token_pre
+        else []
+    )
+    raw_open_pr_cap = runtime_cfg.get("max_open_prs")
+    effective_open_pr_cap = (
+        int(raw_open_pr_cap)
+        if isinstance(raw_open_pr_cap, int) and not isinstance(raw_open_pr_cap, bool) and raw_open_pr_cap >= 1
+        else int(args.max_open_prs)
+    )
+    if not args.dry_run and not args.task and len(open_agent_prs) >= effective_open_pr_cap:
+        record = {
+            "timestamp": timestamp,
+            "status": "wip_limit_reached",
+            "open_agent_prs": len(open_agent_prs),
+            "max_open_prs": effective_open_pr_cap,
+            "duration_s": round(time.monotonic() - start, 3),
+        }
+        append_trajectory(args.history_file, record)
+        if args.json:
+            print(json.dumps(record, indent=2))
+        return 0
+
     raw_cooldown = runtime_cfg.get("cooldown_targets", [])
     cooldown_targets = (
         {str(t).strip() for t in raw_cooldown if str(t).strip()}
         if isinstance(raw_cooldown, list)
         else set()
     )
+    open_pr_targets = _extract_pr_targets(open_agent_prs)
     topology_failures: List[Dict[str, Any]] = (
         []
         if args.task
@@ -857,6 +1145,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         explicit_task=args.task,
         cooldown_targets=cooldown_targets,
         topology_failures=topology_failures,
+        repo_root=REPO_ROOT,
+        open_pr_targets=open_pr_targets,
     )
     if candidate is None:
         record = {
@@ -921,7 +1211,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 model = str(runtime_cfg.get("selected_model") or "").strip() or None
             api_key = os.environ.get("AGENT_API_KEY", "").strip() or None
-            pi_rc = run_pi_in_worktree(wt_path, prompt, model=model, api_key=api_key, repo_root=REPO_ROOT)
+            pi_logs: List[str] = []
+            pi_rc = run_pi_in_worktree(
+                wt_path,
+                prompt,
+                model=model,
+                api_key=api_key,
+                repo_root=REPO_ROOT,
+                output_sink=pi_logs,
+            )
+            pi_excerpt = pi_logs[-1] if pi_logs else ""
             changed_files = get_worktree_changed_files(wt_path)
 
             if not changed_files:
@@ -933,6 +1232,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "branch": session["branch"],
                     "candidate": candidate,
                     "pi_returncode": pi_rc,
+                    "pi_output_excerpt": pi_excerpt,
                     "files_changed": [],
                     "oracle_passed": None,
                     "duration_s": round(time.monotonic() - start, 3),
@@ -954,6 +1254,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "branch": session["branch"],
                         "candidate": candidate,
                         "pi_returncode": pi_rc,
+                        "pi_output_excerpt": pi_excerpt,
                         "files_changed": changed_files,
                         "oracle_passed": False,
                         "oracle_reason": oracle_report.get("reason", "gate_failed"),
@@ -977,6 +1278,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             summary_body = (
                                 f"Automated Pi self-improvement candidate: {str(candidate.get('title', 'Automated self-improvement fix'))[:256]}\n\n"
                                 f"- Session ID: `{session['session_id']}`\n"
+                                f"- Target: `{candidate.get('target', 'unknown')}`\n"
                                 f"- Changed files ({len(changed_files)}): {', '.join(changed_files[:20])}\n"
                                 f"- Oracle passed: `{oracle_report.get('passed', False)}`"
                             )[:65536]
@@ -1000,15 +1302,53 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
                     artifacts = _export_artifacts(args.worktree_base_dir, wt_path, manifest)
 
+                    patch_text = ""
+                    if artifacts.get("patch_path") and os.path.isfile(artifacts["patch_path"]):
+                        with open(artifacts["patch_path"], "r", encoding="utf-8", errors="replace") as pf:
+                            patch_text = pf.read()
+
+                    redeploy_plan = _build_and_save_redeploy_plan(
+                        worktree_base_dir=args.worktree_base_dir,
+                        wt_path=wt_path,
+                        session_id=str(session["session_id"]),
+                        candidate=candidate,
+                        changed_files=changed_files,
+                        patch_text=patch_text,
+                        oracle_passed=True,
+                        pr_url=pr_url,
+                    )
+                    auto_redeploy_enabled = (
+                        bool(runtime_cfg.get("auto_redeploy", False)) or args.auto_redeploy
+                    )
+                    redeploy_outcome: Optional[Dict[str, Any]] = None
+                    if (
+                        auto_redeploy_enabled
+                        and redeploy_plan is not None
+                        and redeploy_plan.get("coherence_check", {}).get("qualified")
+                        and isinstance(redeploy_plan.get("parsed_job"), dict)
+                    ):
+                        redeploy_outcome = execute_reversible_redeploy(
+                            redeploy_plan,
+                            snapshot_dir=os.path.join(args.worktree_base_dir, "intents"),
+                        )
+
                     record = {
                         "timestamp": timestamp,
-                        "status": "pr_opened" if pr_url else "verified",
+                        "status": (
+                            redeploy_outcome["status"]
+                            if redeploy_outcome and redeploy_outcome.get("status") == "redeployed_healthy"
+                            else ("pr_opened" if pr_url else "verified")
+                        ),
                         "session_id": session["session_id"],
                         "branch": session["branch"],
                         "candidate": candidate,
+                        "pi_output_excerpt": pi_excerpt,
                         "files_changed": changed_files,
                         "oracle_passed": True,
                         "pr_url": pr_url,
+                        "coherence_check": (redeploy_plan or {}).get("coherence_check"),
+                        "redeploy_plan_path": (redeploy_plan or {}).get("plan_path"),
+                        "redeploy_outcome": redeploy_outcome,
                         **artifacts,
                         "duration_s": round(time.monotonic() - start, 3),
                     }

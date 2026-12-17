@@ -13,6 +13,7 @@
     - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/processed"
     - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/intents/rejected"
     - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/patches"
+    - "{{ agent_factory_worktree_base_dir | default('/var/lib/agent-factory') }}/redeploy"
   become: yes
 
 - name: Ensure Pi agent config directory exists

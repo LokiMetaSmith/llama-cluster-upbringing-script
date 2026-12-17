@@ -497,6 +497,8 @@ def test_monitoring_pages_and_nomad_template_wiring():
     assert "cdnjs.cloudflare.com" not in monitor_html
     assert "https://cdn.jsdelivr.net/npm/cytoscape@3.28.1/dist/cytoscape.min.js" in monitor_html
     assert "hasRenderedSelfImprove" in monitor_html
+    assert "/api/self-improve/redeploy" in monitor_html
+    assert "triggerServiceRedeploy" in monitor_html
 
     workflow_js = open(os.path.join(REPO_ROOT, "pipecatapp", "static", "js", "workflow.js"), encoding="utf-8").read()
     assert "window.cy = cy" in workflow_js

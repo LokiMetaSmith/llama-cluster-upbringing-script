@@ -52,6 +52,13 @@ if __package__:
         run_live_model_eval,
         validate_mtac_job_id,
     )
+    from .service_redeploy import (
+        execute_reversible_redeploy,
+        is_service_redeploy_allowed,
+        list_redeploy_plans,
+        load_redeploy_plan,
+        validate_session_id,
+    )
 else:
     from pipecatapp.models import InternalChatRequest, SystemMessageRequest
     from pipecatapp.rate_limiter import RateLimiter
@@ -69,6 +76,13 @@ else:
         read_mtac_telemetry,
         run_live_model_eval,
         validate_mtac_job_id,
+    )
+    from pipecatapp.service_redeploy import (
+        execute_reversible_redeploy,
+        is_service_redeploy_allowed,
+        list_redeploy_plans,
+        load_redeploy_plan,
+        validate_session_id,
     )
 
 
@@ -1432,6 +1446,91 @@ async def decide_self_improve_intent(
         ah.write(json.dumps(audit_entry) + "\n")
     self_improve_cache.cache = None
     return JSONResponse(content=audit_entry)
+
+
+@app.get(
+    "/api/self-improve/redeploy",
+    summary="List Verified Level 2/3 Service Redeploy Plans",
+    tags=["System"],
+)
+async def list_self_improve_redeploy_plans(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Return coherence-checked Level 2/3 Nomad redeploy plans awaiting or after apply."""
+    return JSONResponse(content={"plans": list_redeploy_plans(_get_worktree_base_dir())})
+
+
+@app.post(
+    "/api/self-improve/redeploy/{session_id}",
+    summary="Apply & Redeploy Verified Level 2/3 Service Fix (Reversible)",
+    tags=["System"],
+)
+async def trigger_self_improve_redeploy(
+    session_id: str,
+    request: Request,
+    api_key: str = Security(get_api_key),
+    rate_limit: None = Depends(strict_limiter),
+):
+    """Snapshot, deploy, verify Consul health, or auto-rollback a verified Level 2/3 service fix."""
+    enforce_admin_role(request)
+    try:
+        safe_sid = validate_session_id(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    base_dir = _get_worktree_base_dir()
+    plan = load_redeploy_plan(base_dir, safe_sid)
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"Redeploy plan '{safe_sid}' not found.")
+
+    allowed, hull_reasons = is_service_redeploy_allowed(
+        str(plan.get("service") or ""),
+        [str(p) for p in (plan.get("changed_files") or [])],
+    )
+    if not allowed:
+        raise HTTPException(status_code=400, detail="; ".join(hull_reasons))
+
+    coherence = plan.get("coherence_check") or {}
+    if not isinstance(coherence, dict) or not coherence.get("qualified"):
+        reasons = coherence.get("reasons") if isinstance(coherence, dict) else None
+        raise HTTPException(
+            status_code=400,
+            detail="; ".join(reasons) if reasons else "Plan did not pass coherence gate; review PR manually.",
+        )
+
+    consul_url = format_url(
+        "http", os.getenv("CONSUL_HOST", os.getenv("CLUSTER_IP", "100.64.0.1")), 8500
+    )
+    intents_dir = os.path.join(base_dir, "intents")
+    outcome = await asyncio.to_thread(
+        execute_reversible_redeploy,
+        plan,
+        consul_url=consul_url,
+        snapshot_dir=intents_dir,
+    )
+
+    os.makedirs(intents_dir, exist_ok=True)
+    redeploy_hist_path = os.path.join(intents_dir, "redeploy_history.jsonl")
+    with open(redeploy_hist_path, "a", encoding="utf-8") as rh:
+        rh.write(json.dumps(outcome) + "\n")
+
+    audit_path = os.path.join(intents_dir, "audit.jsonl")
+    audit_rec = {
+        "timestamp": outcome.get("timestamp"),
+        "file": f"redeploy-{safe_sid}.json",
+        "passed": outcome.get("status") == "redeployed_healthy",
+        "dry_run": False,
+        "decision": f"redeploy:{outcome.get('status')}",
+        **outcome,
+    }
+    with open(audit_path, "a", encoding="utf-8") as ah:
+        ah.write(json.dumps(audit_rec) + "\n")
+
+    self_improve_cache.cache = None
+    topology_cache.cache = None
+    metrics_cache.cache = None
+    return JSONResponse(content=outcome)
 
 
 # -----------------------------------------------------------------------------
