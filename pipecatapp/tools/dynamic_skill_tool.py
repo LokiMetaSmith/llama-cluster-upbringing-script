@@ -43,12 +43,6 @@ class DynamicSkillTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if False:
-            pass
-        else:
-            return f"Unknown action: {action}"
-
     def execute(self, params: str) -> str:
         """
         Executes the skill.

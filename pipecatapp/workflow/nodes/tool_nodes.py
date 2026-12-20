@@ -230,7 +230,7 @@ class ToolExecutorNode(Node):
             return
 
         try:
-            DynamicModel = create_model("DynamicModel", **fields) # type: ignore # type: ignore
+            DynamicModel = create_model("DynamicModel", **fields)  # type: ignore
             validated_args = DynamicModel(**args)
             if has_varkw:
                 call_args = dict(args)

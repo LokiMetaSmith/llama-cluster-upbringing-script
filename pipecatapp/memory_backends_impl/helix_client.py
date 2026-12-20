@@ -15,7 +15,7 @@ class HelixClient:
             resp = httpx.post(self.url, json=payload)
             resp.raise_for_status()
             return resp.json()
-        except requests.exceptions.RequestException as e:
+        except httpx.HTTPError as e:
             logger.error(f"HelixDB Request Error: {e}")
             if hasattr(e, 'response') and e.response is not None:
                 logger.error(f"Response text: {e.response.text}")

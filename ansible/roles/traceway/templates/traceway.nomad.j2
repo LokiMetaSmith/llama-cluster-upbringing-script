@@ -22,7 +22,7 @@ job "traceway" {
     network {
       mode = "host"
       port "http" {
-        static = {{ traceway_port | default(8089) }}
+        static = {{ traceway_port | default(8082) }}
       }
     }
 
@@ -67,7 +67,7 @@ job "traceway" {
 
       env {
         JWT_SECRET = "{{ traceway_jwt_secret }}"
-        PORT       = "{{ traceway_port | default(8089) }}"
+        PORT       = "{{ traceway_port | default(8082) }}"
       }
 
       volume_mount {

@@ -20,11 +20,11 @@ class TernlightTool:
             "Use it for quick document lookup or finding similar strings."
         )
         # Default to the Consul Service Mesh address
-        self.base_url = (base_url or os.getenv("TERNLIGHT_SERVICE_URL", "http://ternlight-service.service.consul:8000")).rstrip('/')
+        self.base_url = (base_url or os.getenv("TERNLIGHT_SERVICE_URL") or "http://ternlight-service.service.consul:8000").rstrip('/')
 
         # Paths for local fallback
         self.local_js_path = os.path.join(os.path.dirname(__file__), "../services/ternlight/ternlight_server.js")
-        self._is_service_available = None
+        self._is_service_available: Optional[bool] = None
 
 
     def get_schema(self) -> dict:
@@ -49,14 +49,6 @@ class TernlightTool:
                 }
             }
         }
-
-    def execute(self, action: str, **kwargs):
-        if action == "embed":
-            return getattr(self, "embed")(**kwargs.get("kwargs", kwargs))
-        if action == "similar":
-            return getattr(self, "similar")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
 
     def _check_service(self) -> bool:
         """Checks if the remote microservice is healthy."""

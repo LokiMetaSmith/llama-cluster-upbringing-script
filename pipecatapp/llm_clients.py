@@ -2,6 +2,7 @@ import logging
 import aiohttp
 import asyncio
 import re
+from typing import Optional
 
 OUTPUT_RESERVE_CAP = 2000
 
@@ -124,7 +125,7 @@ class ExternalLLMClient:
         self.fallback_model = fallback_model
         self.max_prompt_tokens = max_prompt_tokens
         self.enable_dynamic_routing = enable_dynamic_routing
-        self._session = None
+        self._session: Optional[aiohttp.ClientSession] = None
 
     def _compact_prompt(self, prompt: str) -> str:
         """Compacts the prompt if it exceeds the maximum token limit by truncating from the middle."""
@@ -154,7 +155,7 @@ class ExternalLLMClient:
         """Closes the underlying aiohttp session."""
         if self._session:
             await self._session.close()
-            self._session = None
+            self._session: Optional[aiohttp.ClientSession] = None
 
     async def process_text(self, prompt: str) -> str:
         """Sends a prompt to the external LLM and returns the response.
@@ -173,7 +174,7 @@ class ExternalLLMClient:
             logging.error(f"API key is missing for expert {self.model}. Cannot make request.")
             return f"Error: API key not configured for model {self.model}."
 
-        current_model = self.model
+        current_model: str = self.model or "gpt-3.5-turbo"
         prompt_to_send = self._compact_prompt(prompt)
         estimated_input_tokens = len(prompt_to_send) // 4
 

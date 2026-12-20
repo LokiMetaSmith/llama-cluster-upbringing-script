@@ -10,10 +10,8 @@ from pydantic import BaseModel
 try:
     from pipecatapp.security import redact_sensitive_data
 except ImportError:
-    try:
-        from pipecatapp.security import redact_sensitive_data
-    except ImportError:
-        def redact_sensitive_data(text): return text
+    def redact_sensitive_data(text: str, use_cache: bool = True) -> str:
+        return text
 
 SAFE_COMMANDS = {"ls", "cat", "head", "tail", "wc", "date", "whoami", "echo", "pwd", "which"}
 DANGEROUS_PATTERNS = [r"\brm\b", r"\bsudo\b", r"\bchmod\b", r"\bcurl.*\|.*sh"]
@@ -25,15 +23,15 @@ class MCPClientAdapter:
     a local Pipecat tool to the existing workflow and TwinService.
     """
 
-    def __init__(self, name: str, server_command: str, server_args: List[str] = None, description: str = "", twin_service=None):
+    def __init__(self, name: str, server_command: str, server_args: Optional[List[str]] = None, description: str = "", twin_service=None):
         self.name = name
         self.description = description
         self.server_command = server_command
         self.server_args = server_args or []
         self.twin_service = twin_service
-        self._session = None
+        self._session: Any = None
         self._exit_stack = AsyncExitStack()
-        self._available_tools = None
+        self._available_tools: Optional[Dict[str, Any]] = None
 
     def get_schema(self) -> dict:
         return {
@@ -158,7 +156,7 @@ class MCPClientAdapter:
                 # Import here to avoid circular dependencies if any
                 import pipecatapp.web_server
                 safe_command = redact_sensitive_data(command)
-                if hasattr(web_server, 'manager') and hasattr(pipecatapp.web_server.manager, 'broadcast'):
+                if hasattr(pipecatapp.web_server, 'manager') and hasattr(pipecatapp.web_server.manager, 'broadcast'):
                     await pipecatapp.web_server.manager.broadcast(json.dumps({
                         "type": "shell_command",
                         "data": f"$ {safe_command}"
@@ -173,8 +171,11 @@ class MCPClientAdapter:
             logging.error(f"MCP execute failed to connect: {e}")
             return f"Error: Failed to connect to MCP server or dependencies are missing: {e}"
 
-        if method_name not in self._available_tools:
-                return f"Error: Tool '{method_name}' not found on MCP server. Available tools: {self._available_tools}"
+        if self._available_tools is None or method_name not in self._available_tools:
+            return f"Error: Tool '{method_name}' not found on MCP server. Available tools: {self._available_tools}"
+
+        if self._session is None:
+            return "Error: MCP session is not connected."
 
         result = await self._session.call_tool(method_name, arguments=kwargs)
 
@@ -192,7 +193,7 @@ class MCPClientAdapter:
             try:
                 import pipecatapp.web_server
                 safe_output = redact_sensitive_data(output_str)
-                if hasattr(web_server, 'manager') and hasattr(pipecatapp.web_server.manager, 'broadcast'):
+                if hasattr(pipecatapp.web_server, 'manager') and hasattr(pipecatapp.web_server.manager, 'broadcast'):
                     await pipecatapp.web_server.manager.broadcast(json.dumps({
                         "type": "shell_output",
                         "data": safe_output

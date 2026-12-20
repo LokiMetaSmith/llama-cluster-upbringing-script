@@ -122,7 +122,7 @@ class TechnicianAgent:
         self.tools = create_tools(config={}, twin_service=None, runner=None, agent_name="technician_agent")
         logger.info(f"Initialized tools: {list(self.tools.keys())}")
 
-    async def report_event(self, kind: str, content: str, meta: Dict[str, Any] = None):
+    async def report_event(self, kind: str, content: str, meta: Optional[Dict[str, Any]] = None):
         """Reports an event to the shared memory service."""
         if not self.memory_client:
             return

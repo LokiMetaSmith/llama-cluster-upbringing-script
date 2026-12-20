@@ -129,7 +129,7 @@ class PMMMemoryClient:
         """Retrieves events from the remote memory ledger synchronously (with local fallback)."""
         if self._should_try_remote():
             url = f"{self.base_url}/events"
-            params = {"limit": limit}
+            params: Dict[str, Any] = {"limit": limit}
             if kind:
                 params["kind"] = kind
             try:
@@ -150,12 +150,12 @@ class PMMMemoryClient:
         """Retrieves events from the remote memory ledger asynchronously (with local fallback)."""
         if self._should_try_remote():
             url = f"{self.base_url}/events"
-            params = {"limit": limit}
+            params_async: Dict[str, Any] = {"limit": limit}
             if kind:
-                params["kind"] = kind
+                params_async["kind"] = kind
             try:
                 async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    resp = await client.get(url, params=params)
+                    resp = await client.get(url, params=params_async)
                     resp.raise_for_status()
                     self._handle_remote_success()
                     return resp.json()
@@ -171,7 +171,7 @@ class PMMMemoryClient:
     # Gas Town Work Ledger Client Methods
     # -------------------------------------------------------------------------
 
-    async def create_work_item(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Dict = None) -> Optional[str]:
+    async def create_work_item(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
         if self._should_try_remote():
             url = f"{self.base_url}/work_items"
             payload = {
@@ -195,10 +195,10 @@ class PMMMemoryClient:
             return await local.create_work_item(title, created_by, assignee_id=assignee_id, parent_id=parent_id, meta=meta)
         return None
 
-    async def update_work_item(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Dict = None, meta_update: Dict = None) -> bool:
+    async def update_work_item(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Optional[Dict[str, Any]] = None, meta_update: Optional[Dict[str, Any]] = None) -> bool:
         if self._should_try_remote():
             url = f"{self.base_url}/work_items/{item_id}"
-            payload = {}
+            payload: Dict[str, Any] = {}
             if status: payload["status"] = status
             if assignee_id: payload["assignee_id"] = assignee_id
             if validation_results: payload["validation_results"] = validation_results
@@ -240,7 +240,7 @@ class PMMMemoryClient:
     async def list_work_items(self, status: str | None = None, assignee_id: str | None = None, limit: int = 50) -> List[Dict]:
         if self._should_try_remote():
             url = f"{self.base_url}/work_items"
-            params = {"limit": limit}
+            params: Dict[str, Any] = {"limit": limit}
             if status: params["status"] = status
             if assignee_id: params["assignee_id"] = assignee_id
 
@@ -303,7 +303,7 @@ class PMMMemoryClient:
             return await local.enqueue_dlq_item(event_type, payload, error_reason, retry_count)
         return None
 
-    async def claim_dlq_item(self, worker_id: str, supported_types: List[str] = None) -> Optional[Dict]:
+    async def claim_dlq_item(self, worker_id: str, supported_types: Optional[List[str]] = None) -> Optional[Dict]:
         if self._should_try_remote():
             url = f"{self.base_url}/dlq/claim"
             payload = {

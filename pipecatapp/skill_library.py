@@ -2,6 +2,7 @@ import json
 import os
 import logging
 import sqlite3
+from typing import Optional
 
 logger = logging.getLogger("SkillLibrary")
 
@@ -60,7 +61,7 @@ class SkillLibrary:
             logger.error(f"Failed to search skills for query '{query}': {e}")
             return []
 
-    def get_skill(self, name: str) -> dict:
+    def get_skill(self, name: str) -> Optional[dict]:
         """Retrieves a specific skill by name."""
         try:
             cursor = self.conn.cursor()

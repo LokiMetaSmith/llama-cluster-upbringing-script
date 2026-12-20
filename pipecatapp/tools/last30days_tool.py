@@ -45,7 +45,7 @@ class Last30DaysTool:
 
     def __init__(self, service_url: Optional[str] = None, api_key: Optional[str] = None):
         # Allow service_url to be configured dynamically, default to local/Consul DNS address
-        self.service_url = service_url or os.getenv("LAST30DAYS_SERVICE_URL", "http://last30days-service.service.consul:8008")
+        self.service_url = service_url or os.getenv("LAST30DAYS_SERVICE_URL") or "http://last30days-service.service.consul:8008"
         self.api_key = api_key or os.getenv("TOOL_SERVER_API_KEY")
 
     def run(self, topic: str, query_type: Optional[str] = None, days: int = 30, depth: int = 2) -> str:

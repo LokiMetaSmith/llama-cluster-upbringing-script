@@ -6,7 +6,7 @@ from fastapi.security import APIKeyHeader
 
 # This is where we will store the hashed API keys.
 # In a real-world application, this would be a database or a secure secret manager.
-API_KEYS = set()
+API_KEYS: set[str] = set()
 
 # Define the API key header
 api_key_header = APIKeyHeader(name="Authorization", auto_error=False)

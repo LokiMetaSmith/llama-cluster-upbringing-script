@@ -42,7 +42,7 @@ job "e2a" {
 
       check {
         type     = "http"
-        path     = "/health"
+        path     = "/api/health"
         interval = "10s"
         timeout  = "2s"
 
@@ -98,6 +98,7 @@ job "e2a" {
       config {
         image        = "ghcr.io/tokencanopy/e2a:latest"
         host_network = true
+        args         = ["-config", "local/e2a.yaml"]
 
         # Volumes for e2a data persistence
         mounts = [
@@ -110,11 +111,24 @@ job "e2a" {
         ]
       }
 
+      template {
+        data = <<EOH
+env: "development"
+smtp:
+  listen_addr: ":{% raw %}{{ env "NOMAD_PORT_smtp" }}{% endraw %}"
+http:
+  listen_addr: ":{% raw %}{{ env "NOMAD_PORT_http" }}{% endraw %}"
+  public_url: "http://{{ cluster_ip | default('100.64.0.1') }}:{% raw %}{{ env "NOMAD_PORT_http" }}{% endraw %}"
+database:
+  url: "postgres://e2a:e2a@127.0.0.1:5433/e2a?sslmode=disable"
+signing:
+  hmac_secret: "{{ e2a_hmac_secret | default('change-me-in-production-this-is-not-a-real-secret') }}"
+EOH
+        destination = "local/e2a.yaml"
+      }
+
       env {
-        PORT             = "${NOMAD_PORT_http}"
-        SMTP_PORT        = "${NOMAD_PORT_smtp}"
         E2A_DATABASE_URL = "postgres://e2a@127.0.0.1:5433/e2a?sslmode=disable"
-        # Additional required env vars for e2a can be configured here
       }
 
       resources {

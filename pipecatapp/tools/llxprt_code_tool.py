@@ -78,7 +78,9 @@ class LLxprt_Code_Tool:
                 return f"llxprt-code command run failed with return code {process.returncode}.\nSTDOUT:\n{process.stdout}\nSTDERR:\n{process.stderr}"
 
         except subprocess.TimeoutExpired as e:
-            return f"Error: llxprt-code command run timed out after 5 minutes.\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}"
+            stdout_str = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            stderr_str = e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            return f"Error: llxprt-code command run timed out after 5 minutes.\nSTDOUT:\n{stdout_str}\nSTDERR:\n{stderr_str}"
         except FileNotFoundError:
             return "Error: `llxprt` command not found. Is it installed and in the system's PATH?"
         except Exception as e:

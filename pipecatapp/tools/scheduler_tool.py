@@ -60,7 +60,7 @@ class SchedulerTool:
         logger.info(f"Scheduler triggering message: {message}")
         try:
             import pipecatapp.web_server
-            if hasattr(web_server, 'text_message_queue'):
+            if hasattr(pipecatapp.web_server, 'text_message_queue'):
                 await pipecatapp.web_server.text_message_queue.put({
                     "text": f"SCHEDULED TASK: {message}",
                     "is_system_alert": True

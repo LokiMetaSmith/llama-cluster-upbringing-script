@@ -680,7 +680,7 @@ def test_containerd_nomad_templates_enable_host_network():
     assert 'ports      = ["http"]' in opengrav
 
     world_model = open(os.path.join(REPO_ROOT, "ansible/roles/world_model_service/templates/world_model.nomad.j2"), encoding="utf-8").read()
-    assert 'group_add  = ["988"]' in world_model
+    assert 'group_add    = ["988"]' in world_model
     assert 'type     = "http"' in world_model
 
     for rel_path in (
@@ -694,3 +694,23 @@ def test_containerd_nomad_templates_enable_host_network():
 
     mtls_yaml = open(os.path.join(REPO_ROOT, "ansible/roles/mqtt/tasks/mtls.yaml"), encoding="utf-8").read()
     assert "mode: '0640'" in mtls_yaml
+
+    celld_tpl = open(os.path.join(REPO_ROOT, "ansible/roles/celld/templates/celld.nomad.j2"), encoding="utf-8").read()
+    assert "--internal-listen" in celld_tpl
+
+    traceway_tpl = open(os.path.join(REPO_ROOT, "ansible/roles/traceway/templates/traceway.nomad.j2"), encoding="utf-8").read()
+    assert "8082" in traceway_tpl
+
+    assert 'network_mode = "host"' in world_model
+
+    mosquitto_tpl = open(os.path.join(REPO_ROOT, "ansible/roles/mqtt/templates/mosquitto.conf.j2"), encoding="utf-8").read()
+    assert "use_identity_as_username true" in mosquitto_tpl
+
+    radicle_tpl = open(os.path.join(REPO_ROOT, "ansible/roles/radicle/templates/radicle.nomad.j2"), encoding="utf-8").read()
+    assert "siryu66/radicle-node:latest" in radicle_tpl
+    assert "HTTPD_LISTEN" in radicle_tpl
+    assert "NODE_LISTEN" in radicle_tpl
+
+    e2a_tpl = open(os.path.join(REPO_ROOT, "ansible/roles/e2a/templates/e2a.nomad.j2"), encoding="utf-8").read()
+    assert 'path     = "/api/health"' in e2a_tpl
+    assert "local/e2a.yaml" in e2a_tpl

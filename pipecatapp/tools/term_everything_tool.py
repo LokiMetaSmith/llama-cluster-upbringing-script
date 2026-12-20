@@ -47,12 +47,6 @@ class TermEverythingTool(object):
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if False:
-            pass
-        else:
-            return f"Unknown action: {action}"
-
     async def execute(self, command: str) -> str:
         """Executes a command using the term.everything AppImage.
 

@@ -33,12 +33,6 @@ class WOLTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if action == "wake":
-            return getattr(self, "wake")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
-
     def _validate_mac(self, mac: str) -> bool:
         """Validates a MAC address format."""
         pattern = re.compile(r'^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$')

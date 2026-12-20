@@ -9,7 +9,7 @@ class RemoteRAGTool:
     """
     def __init__(self, base_url: Optional[str] = None, api_key: Optional[str] = None):
         # Default to the Consul Service Mesh address
-        self.base_url = (base_url or os.getenv("RAG_SERVICE_URL", "http://rag-service.service.consul:8000")).rstrip('/')
+        self.base_url = (base_url or os.getenv("RAG_SERVICE_URL") or "http://rag-service.service.consul:8000").rstrip('/')
         self.api_key = api_key or os.getenv("RAG_SERVICE_API_KEY")
 
 
@@ -35,16 +35,6 @@ class RemoteRAGTool:
                 }
             }
         }
-
-    def execute_rag(self, action: str, **kwargs):
-        if action == "add_document":
-            return getattr(self, "add_document")(**kwargs.get("kwargs", kwargs))
-        if action == "search":
-            return getattr(self, "search")(**kwargs.get("kwargs", kwargs))
-        if action == "scan_directory":
-            return getattr(self, "scan_directory")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
 
     def _make_request(self, endpoint: str, payload: dict):
         headers = {

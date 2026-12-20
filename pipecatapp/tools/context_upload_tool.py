@@ -35,12 +35,6 @@ class ContextUploadTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if action == "get_definition":
-            return getattr(self, "get_definition")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
-
     async def execute(self, content: str, filename: str) -> str:
         """
         Saves the provided content to a file in the context sandbox.

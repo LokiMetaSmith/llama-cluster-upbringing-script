@@ -68,7 +68,7 @@ class RAG_Tool:
                 self.pmm_memory = LocalPMMMemory(db_path="rag_knowledge_base.db")
             except ImportError:
                 logging.error("Could not import PMMMemory. RAG tool will not function.")
-                self.pmm_memory = None
+                self.pmm_memory = None  # type: ignore[assignment]
 
         self.base_dir = os.path.realpath(base_dir)
         self.allowed_root = os.path.realpath(allowed_root) if allowed_root else self.base_dir
@@ -93,7 +93,7 @@ class RAG_Tool:
 
         self.model_name = model_name
         self.model = None
-        self.documents = []
+        self.documents: list[Any] = []
         self.index = None
         self.is_ready = False
         self.initialization_error = None
@@ -107,7 +107,7 @@ class RAG_Tool:
             self.checkpoint_file = os.path.join(self.chromadb_dir, "rag_checkpoint.json")
         except ImportError:
             logging.warning("ChromaDB is not installed. ChromaDB storage will be disabled in RAG tool.")
-            self.chromadb_dir = None
+            self.chromadb_dir = None  # type: ignore[assignment]
             self.chroma_client = None
             self.checkpoint_file = os.path.join(os.getcwd(), "rag_checkpoint.json")
         self.collection_name = "project_documents"
@@ -185,7 +185,7 @@ class RAG_Tool:
         self.base_dir = abs_path
         self.is_ready = False
         self.index = None
-        self.documents = []
+        self.documents: list[Any] = []
 
         if self.pmm_memory:
             threading.Thread(target=self._build_knowledge_base, daemon=True).start()
@@ -362,7 +362,7 @@ class RAG_Tool:
         # 6. Initialize FAISS cache (empty at startup)
         embedding_dim = self.model.get_sentence_embedding_dimension()
         self.index = faiss.IndexFlatL2(embedding_dim)
-        self.documents = []  # Will store hot documents for FAISS
+        self.documents: list[Any] = []  # Will store hot documents for FAISS
         self.is_ready = True
 
         # Get count of documents in ChromaDB

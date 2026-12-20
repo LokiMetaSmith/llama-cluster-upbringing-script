@@ -164,7 +164,9 @@ class Git_Tool:
                 return f"Command failed with return code {process.returncode}.\nSTDOUT:\n{process.stdout}\nSTDERR:\n{process.stderr}"
 
         except subprocess.TimeoutExpired as e:
-            return f"Error: Git command timed out after 5 minutes.\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}"
+            stdout_str = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            stderr_str = e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            return f"Error: Git command timed out after 5 minutes.\nSTDOUT:\n{stdout_str}\nSTDERR:\n{stderr_str}"
         except Exception as e:
             return f"An unexpected error occurred while trying to run Git: {e}"
 

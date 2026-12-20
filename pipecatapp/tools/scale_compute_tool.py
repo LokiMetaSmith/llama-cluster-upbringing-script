@@ -37,12 +37,6 @@ class ScaleComputeTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if action == "scale":
-            return getattr(self, "scale")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
-
     def scale(self, node_ip: str) -> str:
         """
         Runs the cluster upbrining script to add a worker node to the cluster.

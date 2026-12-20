@@ -37,12 +37,6 @@ class ClusterStatusTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if action == "get_status":
-            return getattr(self, "get_status")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
-
     def get_status(self) -> str:
         """
         Runs the cluster_status playbook to query cluster nodes.

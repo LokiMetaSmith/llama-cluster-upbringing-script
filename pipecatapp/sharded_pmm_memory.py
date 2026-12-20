@@ -90,7 +90,7 @@ class ShardedPMMMemory:
     # Gas Town Work Ledger Methods
     # -------------------------------------------------------------------------
 
-    def create_work_item_sync(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Dict = None) -> str:
+    def create_work_item_sync(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Optional[Dict[str, Any]] = None) -> str:
         """Creates a new work item on a dynamically chosen shard based on title/creator hash."""
         # Route by generated UUID first or a hash of the title + creator
         # We can generate the short ID upfront to route it consistently
@@ -123,16 +123,16 @@ class ShardedPMMMemory:
         shard.add_event_sync("work_item_created", f"Created work item {item_id}: {title}", {"work_item_id": item_id, "creator": created_by})
         return item_id
 
-    async def create_work_item(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Dict = None) -> str:
+    async def create_work_item(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Optional[Dict[str, Any]] = None) -> str:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.create_work_item_sync, title, created_by, assignee_id, parent_id, meta)
 
-    def update_work_item_sync(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Dict = None, meta_update: Dict = None) -> bool:
+    def update_work_item_sync(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Optional[Dict[str, Any]] = None, meta_update: Optional[Dict[str, Any]] = None) -> bool:
         """Updates a work item in the corresponding shard."""
         shard = self._get_shard_for_id(item_id)
         return shard.update_work_item_sync(item_id, status, assignee_id, validation_results, meta_update)
 
-    async def update_work_item(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Dict = None, meta_update: Dict = None) -> bool:
+    async def update_work_item(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Optional[Dict[str, Any]] = None, meta_update: Optional[Dict[str, Any]] = None) -> bool:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.update_work_item_sync, item_id, status, assignee_id, validation_results, meta_update)
 
@@ -164,7 +164,7 @@ class ShardedPMMMemory:
         """Syncs work items by routing each remote item to its matching shard."""
         synced = []
         # Group remote items by their sharded destination
-        shard_groups = {i: [] for i in range(self.num_shards)}
+        shard_groups: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(self.num_shards)}
         for item in remote_items:
             idx = self._get_shard_index(item["id"])
             shard_groups[idx].append(item)
@@ -239,7 +239,7 @@ class ShardedPMMMemory:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.enqueue_dlq_item_sync, event_type, payload, error_reason, retry_count)
 
-    def claim_dlq_item_sync(self, worker_id: str, supported_types: List[str] = None) -> Optional[Dict]:
+    def claim_dlq_item_sync(self, worker_id: str, supported_types: Optional[List[str]] = None) -> Optional[Dict]:
         """Claim next DLQ item in a round-robin or sequential search across shards."""
         for shard in self.shards:
             item = shard.claim_dlq_item_sync(worker_id, supported_types)
@@ -247,7 +247,7 @@ class ShardedPMMMemory:
                 return item
         return None
 
-    async def claim_dlq_item(self, worker_id: str, supported_types: List[str] = None) -> Optional[Dict]:
+    async def claim_dlq_item(self, worker_id: str, supported_types: Optional[List[str]] = None) -> Optional[Dict]:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.claim_dlq_item_sync, worker_id, supported_types)
 

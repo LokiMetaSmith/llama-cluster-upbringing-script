@@ -152,7 +152,7 @@ class CircuitBreakerNode(Node):
     - status: 'Normal' | 'Throttled' | 'Escalated' | 'Stopped'
     - is_tripped: boolean
     """
-    _limiter_cache = {}
+    _limiter_cache: dict[str, Any] = {}
 
     async def execute(self, context: WorkflowContext):
         try:

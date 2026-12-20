@@ -104,7 +104,7 @@ class CodeGraphTool:
 
     def _find_symbol_references(self, symbol: str) -> List[Dict[str, Any]]:
         """Finds all call sites or symbol references across workspace Python files."""
-        refs = []
+        refs: List[Dict[str, Any]] = []
         if not symbol:
             return refs
 

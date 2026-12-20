@@ -25,7 +25,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from typing import List, Dict, Optional, Any
+from typing import List, Dict, Optional, Any, cast
+from pydantic import HttpUrl
 from pipecatapp.workflow.runner import ActiveWorkflows, OpenGates
 from pipecatapp.workflow.history import WorkflowHistory
 from pipecatapp.api_keys import get_api_key, get_optional_api_key
@@ -109,7 +110,7 @@ logging.basicConfig(level=logging.INFO)
 # in every module imported afterwards.
 if HAS_OTEL and inspect.isclass(TracerProvider):
     resource = Resource(attributes={"service.name": "pipecatapp"})
-    provider = TracerProvider(resource=resource)
+    provider: Any = TracerProvider(resource=resource)  # type: ignore[call-arg]
     # Only configure the OTLP exporter if the endpoint is provided to avoid errors when tracing is not expected
     if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
         processor = BatchSpanProcessor(OTLPSpanExporter())
@@ -255,12 +256,12 @@ standard_limiter = RateLimiter(limit=100, window=60)
 monitor_poll_limiter = RateLimiter(limit=300, window=60)
 
 # Create queues to communicate between the web server and the TwinService
-approval_queue = asyncio.Queue()
-text_message_queue = asyncio.Queue()
+approval_queue: asyncio.Queue[Any] = asyncio.Queue()
+text_message_queue: asyncio.Queue[Any] = asyncio.Queue()
 
 # Store for synchronous request responses
 # Structure: request_id -> {"event": asyncio.Event(), "response": str}
-sync_response_store = {}
+sync_response_store: Dict[str, Dict[str, Any]] = {}
 
 
 # Simple generic in-memory cache
@@ -540,7 +541,7 @@ async def websocket_endpoint(websocket: WebSocket):
     # 1. Check strict list first (if configured)
     current_origins = get_allowed_origins()
     if current_origins:
-        if not is_origin_allowed(origin, current_origins):
+        if not origin or not is_origin_allowed(origin, current_origins):
             logging.warning(
                 f"Rejected WebSocket connection from untrusted origin: {origin}"
             )
@@ -657,12 +658,12 @@ async def internal_chat(
         # Resolve and validate URL to prevent SSRF
         safe_url = await validate_url(str(payload.response_url))
         # Update payload with safe URL
-        payload.response_url = safe_url
+        payload.response_url = cast(HttpUrl, safe_url)
 
         # Validate audio_url if present
         if payload.audio_url:
             safe_audio_url = await validate_url(str(payload.audio_url))
-            payload.audio_url = safe_audio_url
+            payload.audio_url = cast(HttpUrl, safe_audio_url)
 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1198,6 +1199,8 @@ async def get_self_improve_status(
     if cached is not None:
         return JSONResponse(content=cached)
 
+    nomad_jobs: Any
+    nomad_allocs: Any
     nomad_jobs, nomad_allocs = await asyncio.gather(
         _nomad_api_get("/v1/jobs"),
         _nomad_api_get("/v1/allocations?task_states=true"),
@@ -1993,7 +1996,7 @@ async def import_nodered_flow(
         workflow = NodeRedConverter.nodered_to_workflow(nodered_data=nodered_data)
         return workflow
     except Exception as e:
-        logger.error(f"Node-RED import failed: {e}")
+        logging.error(f"Node-RED import failed: {e}")
         raise HTTPException(status_code=500, detail="Failed to convert Node-RED flow.")
 
 
@@ -2025,7 +2028,7 @@ async def export_nodered_flow(
         nodered_data = NodeRedConverter.workflow_to_nodered(workflow=workflow)
         return nodered_data
     except Exception as e:
-        logger.error(f"Node-RED export failed: {e}")
+        logging.error(f"Node-RED export failed: {e}")
         raise HTTPException(
             status_code=500, detail="Failed to export to Node-RED flow."
         )
@@ -3135,7 +3138,7 @@ async def get_app_status(
     if not re.match(r"^[a-zA-Z0-9_\-]+$", app_id):
         raise HTTPException(status_code=400, detail="Invalid app_id")
 
-    result = {
+    result: Dict[str, Any] = {
         "app_id": app_id,
         "nomad_job": None,
         "allocations": [],

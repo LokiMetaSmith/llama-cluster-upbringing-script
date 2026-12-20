@@ -43,12 +43,6 @@ class SchemaMapperTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if False:
-            pass
-        else:
-            return f"Unknown action: {action}"
-
     def execute(self, arguments: Optional[Dict[str, Any]] = None) -> str:
         """
         Executes the schema mapping tool.

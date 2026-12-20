@@ -11,19 +11,20 @@ try:
     from pipecatapp.security import redact_sensitive_data, sanitize_data
 except ImportError:
     try:
-        from security import redact_sensitive_data, sanitize_data
+        from security import redact_sensitive_data, sanitize_data  # type: ignore[no-redef]
     except Exception:
-        def redact_sensitive_data(text): return text
-        def sanitize_data(text): return text
+        def redact_sensitive_data(text: Any, use_cache: bool = True) -> Any: return text  # type: ignore[misc]
+        def sanitize_data(text: Any) -> Any: return text  # type: ignore[misc]
 
+generate_key_pair: Any = None
+sign_payload: Any = None
 try:
     from pipecatapp.atproto_crypto import generate_key_pair, sign_payload
 except Exception:
     try:
-        from atproto_crypto import generate_key_pair, sign_payload
+        from atproto_crypto import generate_key_pair, sign_payload  # type: ignore[no-redef]
     except Exception:
-        generate_key_pair = None
-        sign_payload = None
+        pass
 
 class PMMMemory:
     """A memory store based on the Persistent Mind Model's event-sourcing.
@@ -515,7 +516,7 @@ class PMMMemory:
     # Gas Town Work Ledger Methods
     # -------------------------------------------------------------------------
 
-    def create_work_item_sync(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Dict = None) -> str:
+    def create_work_item_sync(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Optional[Dict] = None) -> str:
         """Creates a new work item in the ledger."""
         item_id = str(uuid.uuid4())[:8] # Short ID like 'a1b2c3d4'
         timestamp = time.time()
@@ -533,17 +534,17 @@ class PMMMemory:
 
         return item_id
 
-    async def create_work_item(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Dict = None) -> str:
+    async def create_work_item(self, title: str, created_by: str, assignee_id: str | None = None, parent_id: str | None = None, meta: Optional[Dict] = None) -> str:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.create_work_item_sync, title, created_by, assignee_id, parent_id, meta)
 
-    def update_work_item_sync(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Dict = None, meta_update: Dict = None) -> bool:
+    def update_work_item_sync(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Optional[Dict] = None, meta_update: Optional[Dict] = None) -> bool:
         """Updates an existing work item."""
         cursor = self.conn.cursor()
 
         # Build update query dynamically
         updates = ["updated_at = ?"]
-        params = [time.time()]
+        params: List[Any] = [time.time()]
 
         if status:
             updates.append("status = ?")
@@ -578,7 +579,7 @@ class PMMMemory:
             return True
         return False
 
-    async def update_work_item(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Dict = None, meta_update: Dict = None) -> bool:
+    async def update_work_item(self, item_id: str, status: str | None = None, assignee_id: str | None = None, validation_results: Optional[Dict] = None, meta_update: Optional[Dict] = None) -> bool:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.update_work_item_sync, item_id, status, assignee_id, validation_results, meta_update)
 
@@ -604,7 +605,7 @@ class PMMMemory:
         cursor = self.conn.cursor()
         query = "SELECT * FROM work_items"
         conditions = []
-        params = []
+        params: List[Any] = []
 
         if status:
             conditions.append("status = ?")
@@ -783,14 +784,14 @@ class PMMMemory:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.enqueue_dlq_item_sync, event_type, payload, error_reason, retry_count)
 
-    def claim_dlq_item_sync(self, worker_id: str, supported_types: List[str] = None) -> Optional[Dict]:
+    def claim_dlq_item_sync(self, worker_id: str, supported_types: Optional[List[str]] = None) -> Optional[Dict]:
         """Atomically claims a PENDING DLQ item for processing."""
         cursor = self.conn.cursor()
         now = time.time()
 
         # Build query filters
         type_filter = ""
-        params = [now]
+        params: List[Any] = [now]
         if supported_types:
             placeholders = ",".join("?" * len(supported_types))
             type_filter = f"AND event_type IN ({placeholders})"
@@ -838,7 +839,7 @@ class PMMMemory:
 
         return None
 
-    async def claim_dlq_item(self, worker_id: str, supported_types: List[str] = None) -> Optional[Dict]:
+    async def claim_dlq_item(self, worker_id: str, supported_types: Optional[List[str]] = None) -> Optional[Dict]:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self.claim_dlq_item_sync, worker_id, supported_types)
 

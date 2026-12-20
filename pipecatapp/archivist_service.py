@@ -131,12 +131,12 @@ class Memorizer:
 
         self.faiss_index = None
         self.bm25 = None
-        self.bm25_corpus = []
+        self.bm25_corpus: List[List[str]] = []
 
         self.last_processed_id = 0
         self.lightweight_memory = "No history yet."
-        self.conn = None
-        self.pages_conn = None
+        self.conn: Optional[sqlite3.Connection] = None
+        self.pages_conn: Optional[sqlite3.Connection] = None
 
         self._init_pages_db()
         self._load_state()
@@ -164,6 +164,8 @@ class Memorizer:
         self.pages_conn.commit()
 
     def save_page(self, page: Page):
+        if self.pages_conn is None:
+            return
         try:
             cursor = self.pages_conn.cursor()
             cursor.execute(
@@ -175,6 +177,8 @@ class Memorizer:
             logger.error(f"Failed to save page {page.id}: {e}")
 
     def record_page_sequence(self, page_id: str):
+        if self.pages_conn is None:
+            return
         try:
             cursor = self.pages_conn.cursor()
             cursor.execute("INSERT INTO page_sequence (page_id) VALUES (?)", (page_id,))
@@ -183,6 +187,8 @@ class Memorizer:
             logger.error(f"Failed to record page sequence for {page_id}: {e}")
 
     def get_page(self, page_id: str) -> Optional[Page]:
+        if self.pages_conn is None:
+            return None
         try:
             cursor = self.pages_conn.cursor()
             cursor.execute("SELECT id, header, content, timestamp FROM pages WHERE id = ?", (page_id,))
@@ -194,6 +200,8 @@ class Memorizer:
         return None
 
     def get_page_count(self) -> int:
+        if self.pages_conn is None:
+            return 0
         try:
             cursor = self.pages_conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM pages")
@@ -516,7 +524,7 @@ class Researcher:
         return final_answer
 
     def _search(self, query: str, k=3) -> List[Dict]:
-        results = []
+        results: List[Dict[str, Any]] = []
         if not self.memorizer.faiss_index or self.memorizer.faiss_index.ntotal == 0:
             return []
 

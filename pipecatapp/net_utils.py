@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import fnmatch
+from typing import Optional
 
 def ensure_ipv6_brackets(host: str) -> str:
     """
@@ -125,13 +126,14 @@ async def _validate_url_logic(url: str) -> tuple[str, str | None]:
 
     # Return original URL and one of the safe IPs
     # We prefer IPv4 for compatibility if available, otherwise just take any
-    safe_ip = None
-    for ip in ips:
-        if "." in ip: # simple check for IPv4
-            safe_ip = ip
+    safe_ip: Optional[str] = None
+    for candidate_ip in ips:
+        candidate_str = str(candidate_ip)
+        if "." in candidate_str: # simple check for IPv4
+            safe_ip = candidate_str
             break
     if not safe_ip and ips:
-        safe_ip = list(ips)[0]
+        safe_ip = str(list(ips)[0])
 
     return url, safe_ip
 

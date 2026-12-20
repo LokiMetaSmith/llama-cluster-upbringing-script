@@ -76,7 +76,7 @@ class TOTPTool:
     def _fetch_seed_from_consul(self, service_name: str) -> Optional[str]:
         if not HAS_URLLIB:
             return None
-        url = f"{self.consul_url.rstrip('/')}/v1/kv/totp/{urllib.parse.quote(service_name)}?raw=true"
+        url = f"{(self.consul_url or '').rstrip('/')}/v1/kv/totp/{urllib.parse.quote(service_name)}?raw=true"
         try:
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=2) as response:
@@ -89,7 +89,7 @@ class TOTPTool:
     def _store_seed_in_consul(self, service_name: str, seed: str) -> bool:
         if not HAS_URLLIB:
             return False
-        url = f"{self.consul_url.rstrip('/')}/v1/kv/totp/{urllib.parse.quote(service_name)}"
+        url = f"{(self.consul_url or '').rstrip('/')}/v1/kv/totp/{urllib.parse.quote(service_name)}"
         try:
             req = urllib.request.Request(url, data=seed.encode("utf-8"), method="PUT")
             with urllib.request.urlopen(req, timeout=2) as response:

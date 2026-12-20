@@ -20,11 +20,12 @@ job "radicle" {
     }
 
     network {
+      mode = "host"
       port "node" {
-        to = 8776
+        static = {{ radicle_node_port | default(8776) }}
       }
       port "http" {
-        to = 8080
+        static = {{ radicle_http_port | default(8780) }}
       }
     }
 
@@ -76,48 +77,25 @@ job "radicle" {
       driver = "containerd-driver"
 
       config {
-        image = "radicle/node:latest"
-        command = "radicle-node"
-        args = ["--listen", "0.0.0.0:8776", "--force"]
+        image        = "docker.io/siryu66/radicle-node:latest"
+        host_network = true
       }
 
       volume_mount {
         volume      = "radicle_data"
-        destination = "/root/.radicle"
+        destination = "/radicle-home"
       }
 
       env {
-        RAD_HOME = "/root/.radicle"
+        RAD_HOME       = "/radicle-home"
         RAD_PASSPHRASE = "changeme_in_production"
+        NODE_LISTEN    = "0.0.0.0:{{ radicle_node_port | default(8776) }}"
+        HTTPD_LISTEN   = "0.0.0.0:{{ radicle_http_port | default(8780) }}"
       }
 
       resources {
-        cpu    = 250
-        memory = 256
-      }
-    }
-
-    task "radicle-httpd" {
-      driver = "containerd-driver"
-
-      config {
-        image = "radicle/httpd:latest"
-        command = "radicle-httpd"
-        args = ["--listen", "0.0.0.0:8080"]
-      }
-
-      volume_mount {
-        volume      = "radicle_data"
-        destination = "/root/.radicle"
-      }
-
-      env {
-        RAD_HOME = "/root/.radicle"
-      }
-
-      resources {
-        cpu    = 250
-        memory = 256
+        cpu    = 300
+        memory = 384
       }
     }
   }

@@ -2,6 +2,7 @@ import os
 import sys
 import importlib
 import logging
+from typing import Any
 
 # Tools that are supported by the Tool Server and can be proxied
 REMOTE_SUPPORTED_TOOLS = [
@@ -116,7 +117,7 @@ TOOL_CLASS_MAP = {
     "TOTPTool": ("pipecatapp.tools.totp_tool", "TOTPTool"),
 }
 
-_loaded_classes = {}
+_loaded_classes: dict[str, Any] = {}
 
 def __getattr__(name: str):
     if name in _loaded_classes:

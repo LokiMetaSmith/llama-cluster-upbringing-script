@@ -4,7 +4,7 @@ import re
 import logging
 import hashlib
 import asyncio
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from pipecatapp.tools.code_graph_tool import CodeGraphTool
 
 class FileEditorTool:
@@ -23,8 +23,8 @@ class FileEditorTool:
         self.name = "file_editor"
         self.root_dir = os.path.realpath(root_dir)
         self.logger = logging.getLogger(__name__)
-        self._undo_history = {} # Maps filepath to list of previous contents
-        self._file_metadata = {} # Maps filepath to metadata (e.g. line endings)
+        self._undo_history: Dict[str, List[str]] = {} # Maps filepath to list of previous contents
+        self._file_metadata: Dict[str, Dict[str, Any]] = {} # Maps filepath to metadata (e.g. line endings)
         self.code_graph_tool = code_graph_tool or CodeGraphTool(root_dir=self.root_dir)
 
 

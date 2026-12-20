@@ -24,14 +24,14 @@ class PMMChatMessageHistory(BaseChatMessageHistory):
         self.pmm_memory = pmm_memory
         self.session_id = session_id
 
-    @property
+    @property  # type: ignore[override]
     def messages(self) -> List[BaseMessage]:
         """Fetch messages from the PMM ledger."""
         # Get recent events from PMM. By default, it retrieves the last 50
         # messages to keep the context window manageable.
         events = self.pmm_memory.get_events_sync(limit=50)
 
-        langchain_messages = []
+        langchain_messages: List[BaseMessage] = []
         for event in events:
             # PMM events are ordered oldest to newest from get_events_sync
             # Wait, get_events_sync returns list(reversed(events)) which means
@@ -57,15 +57,16 @@ class PMMChatMessageHistory(BaseChatMessageHistory):
         """Add a LangChain message to the PMM ledger."""
         meta = {"session_id": self.session_id}
 
+        text = message.content if isinstance(message.content, str) else str(message.content)
         if isinstance(message, HumanMessage):
-             self.pmm_memory.add_event_sync(kind="user_message", content=message.content, meta=meta)
+             self.pmm_memory.add_event_sync(kind="user_message", content=text, meta=meta)
         elif isinstance(message, AIMessage):
-             self.pmm_memory.add_event_sync(kind="assistant_message", content=message.content, meta=meta)
+             self.pmm_memory.add_event_sync(kind="assistant_message", content=text, meta=meta)
         elif isinstance(message, SystemMessage):
-             self.pmm_memory.add_event_sync(kind="system_message", content=message.content, meta=meta)
+             self.pmm_memory.add_event_sync(kind="system_message", content=text, meta=meta)
         else:
              # Fallback for unknown message types
-             self.pmm_memory.add_event_sync(kind="generic_message", content=message.content, meta=meta)
+             self.pmm_memory.add_event_sync(kind="generic_message", content=text, meta=meta)
 
     def clear(self) -> None:
         """
@@ -107,7 +108,8 @@ class PipecatVectorStore(VectorStore):
                      entities=metadata.get("entities"),
                      topics=metadata.get("topics")
                  )
-            ids.append(str(self.memory_store.index.ntotal - 1))
+            idx = getattr(self.memory_store, "index", None)
+            ids.append(str(idx.ntotal - 1) if idx is not None else str(i))
         return ids
 
     def similarity_search(
