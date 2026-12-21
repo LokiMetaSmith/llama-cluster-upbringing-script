@@ -269,6 +269,21 @@
     mode: '0644'
   become: yes
 
+# Fallback for dual-DHCP races: if the router's DHCP (not our dhcpd) answers
+# iPXE's second-stage request, iPXE receives no filename and probes for
+# autoexec.ipxe before giving up with "Nothing to boot". Serving the same
+# script under that name makes the boot race-proof.
+- name: Install autoexec.ipxe fallback in web and TFTP roots
+  ansible.builtin.copy:
+    src: /var/www/html/boot.ipxe
+    dest: "{{ item }}"
+    remote_src: yes
+    mode: '0644'
+  loop:
+    - /var/www/html/autoexec.ipxe
+    - "{{ tftp_root }}/autoexec.ipxe"
+  become: yes
+
 - name: Deploy Mission Control redirect page to web root
   ansible.builtin.template:
     src: index.html.j2

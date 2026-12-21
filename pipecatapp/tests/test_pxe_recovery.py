@@ -34,7 +34,14 @@ def test_pxe_recovery_manager_lifecycle():
         # Initially unknown -> Boot decision serves RAMOS maintenance boot
         decision = mgr.get_boot_decision(mac, server_ip="192.168.1.148")
         assert "#!ipxe" in decision
-        assert "http://192.168.1.148/live/vmlinuz" in decision
+        # Asset URLs must carry the nginx asset port (default 8093), not :80
+        assert "http://192.168.1.148:8093/live/vmlinuz" in decision
+        assert "http://192.168.1.148:8093/live/initrd.img" in decision
+        assert "fetch=http://192.168.1.148:8093/live/filesystem.squashfs" in decision
+
+        # Custom asset port is honored
+        decision = mgr.get_boot_decision(mac, server_ip="10.0.0.5", http_port=9093)
+        assert "http://10.0.0.5:9093/live/vmlinuz" in decision
 
         # Mark node as healthy -> Boot decision serves local chainload
         mgr.update_node_status(mac, status="HEALTHY")
@@ -76,6 +83,10 @@ def test_api_boot_decision_endpoint():
     assert resp.status_code == 200
     assert "text/plain" in resp.headers["content-type"]
     assert "#!ipxe" in resp.text
+
+    # Asset URLs must include the HTTP port so iPXE never falls back to :80
+    assert ":8093/live/" in resp.text
+    assert "http://testserver/live/" not in resp.text
 
 
 def test_api_cluster_version_endpoints():

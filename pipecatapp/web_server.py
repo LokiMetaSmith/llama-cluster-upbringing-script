@@ -1558,7 +1558,8 @@ async def pxe_boot_decision(
     if not host_ip or host_ip in ("127.0.0.1", "localhost"):
         client_host = getattr(request.client, "host", "") if request.client else ""
         host_ip = client_host or os.getenv("PXE_SERVER_IP", "192.168.1.148")
-    script = recovery_manager.get_boot_decision(mac=mac, server_ip=host_ip)
+    http_port = int(os.getenv("PXE_HTTP_PORT", "8093"))
+    script = recovery_manager.get_boot_decision(mac=mac, server_ip=host_ip, http_port=http_port)
     return PlainTextResponse(content=script, media_type="text/plain")
 
 
