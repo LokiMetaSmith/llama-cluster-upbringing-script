@@ -58,3 +58,4 @@
 1.11.13-main
 1.11.14-main
 1.11.15-fix/nomad-server-hcl-duplicate-client-block
+1.11.16-fix/nomad-server-hcl-duplicate-client-block
