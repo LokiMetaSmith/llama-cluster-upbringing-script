@@ -150,7 +150,7 @@ fi
 # sibling scripts are absent; they already ship inside the rootfs and the
 # HTTP live root, so a missing copy here must not fail the build.
 echo "Deploying node maintenance scripts..."
-for s in node_health_check.sh node_reimage.sh; do
+for s in node_health_check.sh node_reimage.sh node_audit_report.sh; do
     if [ -f "${SCRIPT_DIR}/${s}" ]; then
         ${SUDO} cp "${SCRIPT_DIR}/${s}" "/usr/local/bin/${s}"
         ${SUDO} chmod +x "/usr/local/bin/${s}"

@@ -978,3 +978,121 @@ body {
     visibility: visible;
     opacity: 1;
 }
+
+/* ==========================================================================
+   NODE SELF-ASSESSMENT — boot / update / stay-in-RAM verdict panel
+   ========================================================================== */
+
+.audit-verdict {
+    margin-top: 15px;
+    padding: 10px 12px;
+    background-color: var(--nerv-bg-surface);
+    border: 1px solid var(--nerv-grid-strong);
+    border-left: 3px solid var(--nerv-primary);
+    border-radius: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.audit-verdict-badge {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    color: var(--nerv-primary);
+}
+
+.audit-verdict-badge.audit-verdict-boot_core {
+    color: var(--nerv-ok);
+    border-left-color: var(--nerv-ok);
+}
+
+.audit-verdict-badge.audit-verdict-update_core {
+    color: var(--nerv-caution);
+}
+
+.audit-verdict-badge.audit-verdict-stay_in_ram {
+    color: var(--nerv-secondary);
+}
+
+.audit-verdict-badge.audit-verdict-error {
+    color: var(--nerv-danger);
+}
+
+.audit-verdict-reason {
+    font-family: 'Space Mono', monospace;
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--nerv-text-secondary);
+}
+
+.audit-grid {
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 8px;
+}
+
+.audit-tile {
+    background-color: var(--nerv-bg-elevated);
+    border: 1px solid var(--nerv-grid-line);
+    border-radius: 2px;
+    padding: 8px;
+    text-align: center;
+}
+
+.audit-tile-label {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 9px;
+    letter-spacing: 1px;
+    color: var(--nerv-text-muted);
+}
+
+.audit-tile-value {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 12px;
+    font-weight: bold;
+    color: var(--nerv-secondary);
+    margin-top: 4px;
+    word-break: break-all;
+}
+
+.audit-table-wrap {
+    margin-top: 15px;
+    max-height: 260px;
+    overflow-y: auto;
+    border: 1px solid var(--nerv-grid-line);
+    border-radius: 2px;
+}
+
+.audit-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: 'Space Mono', monospace;
+    font-size: 10px;
+}
+
+.audit-table th {
+    position: sticky;
+    top: 0;
+    background-color: var(--nerv-bg-surface);
+    color: var(--nerv-text-muted);
+    text-align: left;
+    letter-spacing: 1px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--nerv-grid-strong);
+}
+
+.audit-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--nerv-grid-line);
+    color: var(--nerv-text-primary);
+    word-break: break-all;
+}
+
+.audit-table td:first-child,
+.audit-table td:nth-child(2) {
+    color: var(--nerv-text-secondary);
+    white-space: nowrap;
+}

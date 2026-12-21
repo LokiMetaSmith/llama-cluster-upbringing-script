@@ -16,3 +16,15 @@ chown -R pipecatapp:pipecatapp /home/pipecatapp/Desktop
 if [ -d "/opt/pipecat-cluster/command_deck" ]; then
     chown -R pipecatapp:pipecatapp /opt/pipecat-cluster/command_deck
 fi
+
+# Expose the node maintenance agents on PATH. node-health-check performs the
+# destructive audit-and-recover handoff; node-audit-report is its read-only
+# counterpart that reports the boot/update/stay-in-RAM verdict to CommandDeck.
+for pair in "node_health_check.sh:node-health-check" "node_reimage.sh:reimage-node" "node_audit_report.sh:node-audit-report"; do
+    src="/opt/pipecat-cluster/scripts/${pair%%:*}"
+    dst="/usr/local/bin/${pair##*:}"
+    if [ -f "${src}" ]; then
+        cp "${src}" "${dst}"
+        chmod +x "${dst}"
+    fi
+done

@@ -24,6 +24,13 @@ PORT = 8085
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FRONTEND_DIR = os.path.join(REPO_ROOT, "command_deck", "frontend")
 MODELS_YAML_PATH = os.path.join(REPO_ROOT, "group_vars", "models.yaml")
+NODE_AUDIT_SCRIPT = os.path.join(REPO_ROOT, "scripts", "node_audit_report.sh")
+NODE_AUDIT_TIMEOUT_S = 120
+
+# Cached node audit so the UI can poll without re-running hardware probes.
+audit_lock = threading.Lock()
+audit_cache = {"report": None, "generated_at": 0.0, "running": False}
+AUDIT_CACHE_TTL_S = 30
 
 # Thread-safe status and logs
 process_lock = threading.Lock()
@@ -102,10 +109,64 @@ def parse_models():
     }
 
 
+def run_node_audit(force: bool = False) -> dict:
+    """Return the local node audit report, cached for AUDIT_CACHE_TTL_S seconds.
+
+    The audit script is read-only (it never partitions, writes or kexec's), so a
+    repeated call is safe. Concurrent callers share a single probe run.
+    """
+    with audit_lock:
+        cached = audit_cache["report"]
+        if (
+            not force
+            and cached is not None
+            and (time.time() - audit_cache["generated_at"]) < AUDIT_CACHE_TTL_S
+        ):
+            return cached
+        if audit_cache["running"]:
+            return cached or {"error": "audit in progress"}
+        audit_cache["running"] = True
+
+    try:
+        result = subprocess.run(
+            ["bash", NODE_AUDIT_SCRIPT, "--json-only"],
+            capture_output=True,
+            text=True,
+            timeout=NODE_AUDIT_TIMEOUT_S,
+            check=False,
+        )
+        if result.returncode != 0:
+            report = {
+                "error": f"node audit exited {result.returncode}",
+                "stderr": (result.stderr or "").strip()[:2000],
+            }
+        else:
+            report = json.loads(result.stdout)
+    except subprocess.TimeoutExpired:
+        report = {"error": f"node audit timed out after {NODE_AUDIT_TIMEOUT_S}s"}
+    except (json.JSONDecodeError, OSError) as exc:
+        report = {"error": f"node audit failed: {exc}"}
+    finally:
+        with audit_lock:
+            audit_cache["running"] = False
+            audit_cache["report"] = report
+            audit_cache["generated_at"] = time.time()
+
+    return report
+
+
 class CommandDeckAPIHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Suppress spamming terminal console with HTTP logs
         pass
+
+    def _send_json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         url_path = self.path.split('?')[0]
@@ -130,6 +191,16 @@ class CommandDeckAPIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps(status_data).encode('utf-8'))
+            return
+
+        elif url_path == "/api/node-audit":
+            force = self.path.split("?", 1)[-1].find("refresh=1") != -1
+            try:
+                report = run_node_audit(force=force)
+            except Exception as exc:  # never let a probe break the deck
+                report = {"error": f"node audit failed: {exc}"}
+            status = 503 if "error" in report else 200
+            self._send_json(report, status)
             return
 
         elif url_path == "/api/info":
