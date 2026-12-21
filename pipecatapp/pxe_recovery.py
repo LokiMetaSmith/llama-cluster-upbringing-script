@@ -194,12 +194,15 @@ class PXERecoveryManager:
             "evicted_at": time.time(),
         }
 
-    def get_boot_decision(self, mac: str, server_ip: str) -> str:
+    def get_boot_decision(self, mac: str, server_ip: str, http_port: int = 8093) -> str:
         """
         Generate dynamic iPXE script response for client node.
         - HEALTHY: exits iPXE to boot local drive.
         - QUARANTINED: displays alert and halts to prevent drive burnout.
         - UNKNOWN / AUDIT_RECOVER: boots maintenance RAMOS rootfs.
+
+        http_port: port of the HTTP asset server (nginx) serving /live/
+        and /debian/ trees; defaults to 8093 to avoid the traefik :80 listener.
         """
         norm_mac = normalize_mac(mac)
         node = self.get_node(norm_mac)
@@ -234,9 +237,9 @@ echo ===========================================================================
 echo  Pipecat Autonomous Recovery & Health Audit
 echo  Node MAC: {norm_mac} | Status: {status}
 echo ==============================================================================
-echo Booting maintenance RAMOS from http://{server_ip}/live...
-kernel http://{server_ip}/live/vmlinuz boot=live components fetch=http://{server_ip}/live/filesystem.squashfs quiet net.ifnames=0
-initrd http://{server_ip}/live/initrd.img
+echo Booting maintenance RAMOS from http://{server_ip}:{http_port}/live...
+kernel http://{server_ip}:{http_port}/live/vmlinuz boot=live components fetch=http://{server_ip}:{http_port}/live/filesystem.squashfs quiet net.ifnames=0
+initrd http://{server_ip}:{http_port}/live/initrd.img
 boot
 """
 

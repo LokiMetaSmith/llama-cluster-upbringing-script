@@ -22,7 +22,7 @@ def test_recovery_lifecycle():
 
         # Unknown node gets RAMOS audit boot decision
         decision = mgr.get_boot_decision(mac, "192.168.1.148")
-        assert "http://192.168.1.148/live" in decision
+        assert "http://192.168.1.148:8093/live" in decision
 
         # Node reports healthy
         mgr.update_node_status(mac, "HEALTHY")
