@@ -110,12 +110,16 @@ class DatalogExtractionTool:
             extraction_json = payload.get("extraction")
             if isinstance(extraction_json, str):
                 extraction_json = json.loads(extraction_json)
+            if not isinstance(extraction_json, dict):
+                return {"error": "'extraction' must be a JSON object."}
             return self.parse_and_apply_extraction(extraction_json)
         elif action == "query":
             predicate = payload.get("predicate")
             return {"results": self.datalog_memory.query_state(predicate=predicate)}
         elif action == "explain":
             predicate = payload.get("predicate")
+            if not predicate:
+                return {"error": "'predicate' is required for action 'explain'."}
             args = payload.get("args", [])
             return self.datalog_memory.explain(predicate, *args)
         else:

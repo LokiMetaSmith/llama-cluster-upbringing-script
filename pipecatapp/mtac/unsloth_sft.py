@@ -1,7 +1,7 @@
 import os
 import json
 import torch
-from pipecatapp.datasets import load_dataset
+from datasets import load_dataset  # type: ignore[import-not-found]
 try:
     from unsloth import FastLanguageModel
     from trl import SFTTrainer

@@ -1,7 +1,7 @@
 import os
 import json
 import logging
-from typing import Optional, Dict, Union
+from typing import Any, Optional, Dict, Union
 from pipecatapp.utils.app_manager import AppManager
 
 class ExternalAppManagerTool:
@@ -157,14 +157,15 @@ class ExternalAppManagerTool:
             "network": {
                 "internal_port": internal_port,
                 "route_public": route_public
-            },
-            "storage": {
-                "enabled": storage_enabled,
-                "mount_path": mount_path if storage_enabled else ""
             }
         }
+        storage_cfg: Dict[str, Any] = {
+            "enabled": storage_enabled,
+            "mount_path": mount_path if storage_enabled else ""
+        }
         if storage_enabled and mount_path:
-            manifest["storage"]["size_gb"] = 2  # Default to 2GB allocation
+            storage_cfg["size_gb"] = 2  # Default to 2GB allocation
+        manifest["storage"] = storage_cfg
 
         return json.dumps(manifest, indent=2)
 

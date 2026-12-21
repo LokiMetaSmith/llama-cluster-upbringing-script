@@ -1,4 +1,5 @@
 import sys
+from typing import Any
 import os
 import json
 import asyncio
@@ -92,12 +93,13 @@ sys.modules["pipecat.transports.local.audio"] = MagicMock()
 class MockTextFrame:
     def __init__(self, text):
         self.text = text
-sys.modules["pipecat.frames.frames"].TextFrame = MockTextFrame
-sys.modules["pipecat.frames.frames"].TranscriptionFrame = MockTextFrame
-sys.modules["pipecat.frames.frames"].AudioRawFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].UserImageRawFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].UserStartedSpeakingFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].UserStoppedSpeakingFrame = MagicMock()
+_frames: Any = sys.modules["pipecat.frames.frames"]
+_frames.TextFrame = MockTextFrame
+_frames.TranscriptionFrame = MockTextFrame
+_frames.AudioRawFrame = MagicMock()
+_frames.UserImageRawFrame = MagicMock()
+_frames.UserStartedSpeakingFrame = MagicMock()
+_frames.UserStoppedSpeakingFrame = MagicMock()
 
 # Mock FrameProcessor base class
 class MockFrameProcessor:
@@ -105,7 +107,8 @@ class MockFrameProcessor:
         pass
     async def push_frame(self, frame, direction):
         pass
-sys.modules["pipecat.processors.frame_processor"].FrameProcessor = MockFrameProcessor
+_fp: Any = sys.modules["pipecat.processors.frame_processor"]
+_fp.FrameProcessor = MockFrameProcessor
 
 # Mock web_server since it's used in UILogger
 mock_web_server = MagicMock()

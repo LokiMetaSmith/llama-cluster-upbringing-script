@@ -1,4 +1,5 @@
 import sys
+from typing import Any
 from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
@@ -72,11 +73,14 @@ sys.modules["security"] = MagicMock()
 sys.modules["PIL"] = MagicMock()
 # sys.modules["requests"] = MagicMock()
 # sys.modules["httpx"] = MagicMock()
-import torch; sys.modules["torch"] = MagicMock(); sys.modules["torch"].__version__ = torch.__version__
+import torch
+_torch_mock: Any = MagicMock()
+_torch_mock.__version__ = torch.__version__
+sys.modules["torch"] = _torch_mock
 
 # Now we can import the class we want to test
 # We need to use patch because FrameProcessor is imported from pipecat
-from pipecatapp.app import FasterWhisperSTTService
+from pipecatapp.app import FasterWhisperSTTService  # type: ignore[attr-defined]
 
 class TestFasterWhisperSTTService:
     def test_convert_audio_bytes_to_float_array(self):

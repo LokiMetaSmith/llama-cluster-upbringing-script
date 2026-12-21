@@ -10,7 +10,7 @@ class PushProxyServer:
         self.bind_host = bind_host
         self.bind_port = bind_port
         self.tunnel_port_start = tunnel_port_start
-        self.active_workers = {}
+        self.active_workers: dict[str, object] = {}
         self.next_tunnel_port = self.tunnel_port_start
 
     async def handle_worker_connection(self, reader, writer):

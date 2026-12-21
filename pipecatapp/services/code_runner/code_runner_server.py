@@ -38,6 +38,8 @@ class ExecuteCodeRequest(BaseModel):
 
 @app.post("/execute", dependencies=[Depends(verify_token)])
 def execute_code(req: ExecuteCodeRequest):
+    if code_runner_instance is None:
+        raise HTTPException(status_code=503, detail="Code runner service not initialized")
     try:
         result = code_runner_instance.execute(
             code=req.code,

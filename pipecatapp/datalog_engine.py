@@ -394,7 +394,7 @@ class DatalogEngine:
             if record.is_base:
                 return {"fact": repr(record), "type": "base_observation", "support": []}
 
-            tree = {
+            tree: Dict[str, Any] = {
                 "fact": repr(record),
                 "type": "derived",
                 "derivations": []

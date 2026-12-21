@@ -3,7 +3,7 @@ import abc
 try:
     import docker
 except ImportError:
-    docker = None
+    docker = None  # type: ignore[assignment]
 
 import logging
 import os
@@ -17,7 +17,7 @@ import uuid
 try:
     import jupyter_client
 except ImportError:
-    jupyter_client = None
+    jupyter_client = None  # type: ignore[assignment]
 
 import atexit
 import queue
@@ -30,7 +30,7 @@ try:
 except ImportError:
     SandboxSession = None
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from .dependency_scanner_tool import DependencyScannerTool
 from .execution_history import ExecutionHistory
 
@@ -43,7 +43,7 @@ class SandboxExecutor(abc.ABC):
 
     @abc.abstractmethod
     def execute(self, code: str, language: str = "python", libraries: Optional[List[str]] = None, timeout: Optional[int] = None) -> str:
-        pass
+        return ""
 
 
 
@@ -193,7 +193,7 @@ class JupyterSandboxExecutor(SandboxExecutor):
         return output.strip()
 
     def execute(self, code: str, language: str = "python", libraries: Optional[List[str]] = None, timeout: Optional[int] = None) -> str:
-        pass
+        return ""
 
     def close(self):
         try:
@@ -261,7 +261,7 @@ class DockerSandboxExecutor(SandboxExecutor):
                 q.put(e)
 
         try:
-            q = multiprocessing.Queue()
+            q: multiprocessing.Queue[Any] = multiprocessing.Queue()
             p = multiprocessing.Process(target=_run_sandbox, args=(q, code, libraries, language))
             p.start()
             p.join(job_timeout)
@@ -350,7 +350,7 @@ class DockerSandboxExecutor(SandboxExecutor):
                 output = container.logs().decode('utf-8')
                 return output
 
-        except docker.errors.ImageNotFound:
+        except docker.errors.ImageNotFound:  # type: ignore[attr-defined]
             return f"Error: The Docker image '{self.image}' was not found. Please pull it first."
         except Exception as e:
             from .retry_utils import is_transient_error
@@ -789,7 +789,7 @@ class CodeRunnerTool:
             f = io.StringIO()
             with contextlib.redirect_stdout(f):
                 try:
-                    glob = {}
+                    glob: Dict[str, Any] = {}
                     # Passing a single dictionary ensures correct resolution of free variables (classic exec trap)
                     exec(code, glob)
                 except Exception as e:

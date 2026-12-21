@@ -4,6 +4,7 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager
+from typing import Optional
 
 import numpy as np
 
@@ -147,6 +148,9 @@ class GemmaE2BService(FrameProcessor):
             prompts.append(litert_lm.Audio(audio_f32))
             logger.debug(f"Audio added to Gemma prompt (length: {len(audio_f32)}).")
 
+            if self._engine is None:
+                logger.error("Gemma E2B engine is not initialized.")
+                return
             builder = self._engine.build_prompt()
             builder.add_text(f"System: {self.system_prompt}\nUser: ")
 
@@ -154,7 +158,7 @@ class GemmaE2BService(FrameProcessor):
                 builder.add(p)
 
             loop = asyncio.get_event_loop()
-            queue = asyncio.Queue()
+            queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
 
             def run_inference():
                 current_sentence = []

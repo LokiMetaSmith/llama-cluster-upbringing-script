@@ -28,7 +28,7 @@ except ImportError:
     except ImportError:
          # Fallback logic if imports fail (e.g. standalone test)
          logging.warning("Could not import validate_url from net_utils. Using local fallback.")
-         async def validate_url(url: str):
+         async def validate_url(url: str) -> str:
             try:
                 parsed = urllib.parse.urlparse(url)
             except Exception:

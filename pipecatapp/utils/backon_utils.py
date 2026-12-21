@@ -43,7 +43,7 @@ def is_transient_error(exc: Exception) -> bool:
     return False
 
 # Backon retry condition for transient errors
-retry_if_transient = backon.retry_if_exception(is_transient_error)
+retry_if_transient = backon.retry_if_exception(is_transient_error)  # type: ignore[arg-type]
 
 class MultiMetricsCollector:
     # Modified to not inherit from backon.MetricsCollector as it doesn't exist in this version

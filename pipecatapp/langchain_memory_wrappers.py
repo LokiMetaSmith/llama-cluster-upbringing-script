@@ -24,8 +24,8 @@ class PMMChatMessageHistory(BaseChatMessageHistory):
         self.pmm_memory = pmm_memory
         self.session_id = session_id
 
-    @property  # type: ignore[override]
-    def messages(self) -> List[BaseMessage]:
+    @property
+    def messages(self) -> List[BaseMessage]:  # type: ignore[override]
         """Fetch messages from the PMM ledger."""
         # Get recent events from PMM. By default, it retrieves the last 50
         # messages to keep the context window manageable.

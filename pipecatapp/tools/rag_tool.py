@@ -4,7 +4,7 @@ import faiss
 import numpy as np
 from sentence_transformers import SentenceTransformer
 import threading
-from typing import Optional
+from typing import Any, Optional
 from pipecatapp.pmm_memory import PMMMemory
 import gc
 import json
@@ -185,7 +185,7 @@ class RAG_Tool:
         self.base_dir = abs_path
         self.is_ready = False
         self.index = None
-        self.documents: list[Any] = []
+        self.documents = []
 
         if self.pmm_memory:
             threading.Thread(target=self._build_knowledge_base, daemon=True).start()
@@ -428,7 +428,7 @@ class RAG_Tool:
                 current_batch_ids.append(doc_id)
                 current_batch_metadatas.append({"source": filepath})
 
-            if current_batch_docs:
+            if current_batch_docs and self.model is not None:
                 embeddings = self.model.encode(current_batch_docs, show_progress_bar=False)
                 if self.chroma_client:
                     collection = self.chroma_client.get_collection(name=self.collection_name)
@@ -494,6 +494,8 @@ class RAG_Tool:
             except Exception as e:
                 logging.warning(f"Error connecting to ChromaDB: {e}")
 
+        if self.model is None:
+            return "RAG Tool unavailable: embedding model not loaded."
         logging.info(f"RAG tool received query: {query}")
         if self.model is None:
             if SentenceTransformer is not None:

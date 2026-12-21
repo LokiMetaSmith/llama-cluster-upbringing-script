@@ -130,7 +130,7 @@ const data = {json.dumps(data)};
             logging.error(f"Ternlight local fallback failed: {e}")
             return f"Error: Ternlight tool unavailable (remote and local failed). {e}"
 
-    def execute(self, arguments: Dict[str, Any] = None) -> str:
+    def execute(self, arguments: Optional[Dict[str, Any]] = None) -> str:
         """Standard tool execution entry point."""
         if not arguments:
             return "Error: Ternlight tool requires arguments."

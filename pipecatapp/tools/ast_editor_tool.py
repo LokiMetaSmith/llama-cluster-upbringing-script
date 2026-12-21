@@ -312,7 +312,7 @@ class ASTEditorTool:
             else:
                 # Check for module docstring
                 if tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant) and isinstance(tree.body[0].value.value, str):
-                    insert_idx = tree.body[0].end_lineno
+                    insert_idx = tree.body[0].end_lineno or 0
 
             new_lines = lines[:insert_idx] + [import_statement] + lines[insert_idx:]
             new_content = "".join(new_lines)

@@ -335,7 +335,7 @@ class PMMMemoryBackend(BaseMemoryBackend):
             count += 1
         return count
 
-    def filter_documents(self, filters: Dict[str, Any] = None) -> List[Any]:
+    def filter_documents(self, filters: Optional[Dict[str, Any]] = None) -> List[Any]:
         """Filters documents based on metadata criteria."""
         if not filters:
             return []

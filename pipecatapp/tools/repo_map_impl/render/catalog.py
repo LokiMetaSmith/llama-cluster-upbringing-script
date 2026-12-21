@@ -103,10 +103,10 @@ def render_catalog_section(
                         lines.append(f"- `{s.name}` ({s.kind}, L{s.line})")
                     lines.append("")
             if fs.functions:
-                pub = [f for f in fs.functions if f.is_public][:5]
-                if pub:
+                pub_funcs = [f for f in fs.functions if f.is_public][:5]
+                if pub_funcs:
                     lines.append("**Functions:**")
-                    for fn in pub:
+                    for fn in pub_funcs:
                         params = ", ".join(fn.params[:3])
                         lines.append(f"- `{fn.name}({params})`")
                     lines.append("")

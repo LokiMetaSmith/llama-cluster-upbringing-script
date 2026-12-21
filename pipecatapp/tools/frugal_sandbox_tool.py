@@ -10,7 +10,7 @@ from typing import Optional, Dict, Any
 try:
     import resource
 except ImportError:
-    resource = None
+    resource = None  # type: ignore[assignment]
 
 class FrugalSandboxTool:
     """A metadata-driven frugal sandboxing tool for low-cost code execution and escalation analysis.

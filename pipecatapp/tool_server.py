@@ -24,7 +24,7 @@ class ToolRequest(BaseModel):
     method: str
     args: dict = {}
 
-tools = {}
+tools: dict[str, object] = {}
 
 def _safe_import_and_init(name: str, module_path: str, class_name: str, factory=None):
     """Safely import and initialize a tool, omitting it gracefully if dependencies or paths are missing."""
@@ -207,7 +207,7 @@ async def list_tools(authorization: Optional[str] = Header(None)):
     except ValueError:
         raise HTTPException(status_code=401, detail="Invalid authorization header format.")
 
-    available_tools = {}
+    available_tools: dict[str, object] = {}
     for tool_name, tool_instance in tools.items():
         methods = {}
         for method_name, method in inspect.getmembers(tool_instance, predicate=inspect.ismethod):

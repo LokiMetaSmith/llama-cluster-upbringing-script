@@ -2,7 +2,7 @@ from mcp.server.fastmcp import FastMCP
 import os
 import asyncio
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 mcp = FastMCP("code_runner_server")
 
@@ -22,7 +22,7 @@ import aiohttp
 import base64
 import multiprocessing
 from llm_sandbox import SandboxSession
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pipecatapp.tools.dependency_scanner_tool import DependencyScannerTool
 from pipecatapp.tools.execution_history import ExecutionHistory
 
@@ -35,7 +35,7 @@ class SandboxExecutor(abc.ABC):
 
     @abc.abstractmethod
     def execute(self, code: str, language: str = "python", libraries: Optional[List[str]] = None, timeout: Optional[int] = None) -> str:
-        pass
+        return ""
 
 
 
@@ -183,7 +183,7 @@ class JupyterSandboxExecutor(SandboxExecutor):
         return output.strip()
 
     def execute(self, code: str, language: str = "python", libraries: Optional[List[str]] = None, timeout: Optional[int] = None) -> str:
-        pass
+        return ""
 
     def close(self):
         try:
@@ -251,7 +251,7 @@ class DockerSandboxExecutor(SandboxExecutor):
                 q.put(e)
 
         try:
-            q = multiprocessing.Queue()
+            q: multiprocessing.Queue[Any] = multiprocessing.Queue()
             p = multiprocessing.Process(target=_run_sandbox, args=(q, code, libraries, language))
             p.start()
             p.join(job_timeout)
@@ -340,7 +340,7 @@ class DockerSandboxExecutor(SandboxExecutor):
                 output = container.logs().decode('utf-8')
                 return output
 
-        except docker.errors.ImageNotFound:
+        except docker.errors.ImageNotFound:  # type: ignore[attr-defined]
             return f"Error: The Docker image '{self.image}' was not found. Please pull it first."
         except Exception as e:
             from pipecatapp.tools.retry_utils import is_transient_error
@@ -669,7 +669,7 @@ class CodeRunnerTool:
             f = io.StringIO()
             with contextlib.redirect_stdout(f):
                 try:
-                    glob = {}
+                    glob: Dict[str, Any] = {}
                     # Passing a single dictionary ensures correct resolution of free variables (classic exec trap)
                     exec(code, glob)
                 except Exception as e:

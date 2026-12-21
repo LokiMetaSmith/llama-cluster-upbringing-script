@@ -1,5 +1,5 @@
 import subprocess
-from typing import List, Union, Optional, Dict
+from typing import Any, List, Union, Optional, Dict
 
 import os
 import logging
@@ -62,19 +62,28 @@ class CommandRunner:
         capture_output: bool = True,
         text: bool = True,
         check: bool = False,
-        shell: bool = False
+        shell: bool = False,
+        stdout: Any = None,
+        stderr: Any = None,
+        input: Any = None,
     ) -> subprocess.CompletedProcess:
         """Executes a command using subprocess.run (local mode)."""
-        return subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=env,
-            timeout=timeout,
-            capture_output=capture_output,
-            text=text,
-            check=check,
-            shell=shell
-        )
+        kwargs: Dict[str, Any] = {
+            "cwd": cwd,
+            "env": env,
+            "timeout": timeout,
+            "text": text,
+            "check": check,
+            "shell": shell,
+        }
+        if stdout is not None or stderr is not None:
+            kwargs["stdout"] = stdout
+            kwargs["stderr"] = stderr
+        else:
+            kwargs["capture_output"] = capture_output
+        if input is not None:
+            kwargs["input"] = input
+        return subprocess.run(cmd, **kwargs)
 
     @classmethod
     def run(
@@ -88,7 +97,10 @@ class CommandRunner:
         check: bool = False,
         shell: bool = False,
         job_name: str | None = None,
-        namespace: str = "default"
+        namespace: str = "default",
+        stdout: Any = None,
+        stderr: Any = None,
+        input: Any = None,
     ) -> subprocess.CompletedProcess:
         """
         Executes a command either locally or via Nomad API.
@@ -102,10 +114,10 @@ class CommandRunner:
         else:
             return cls.run_local(
                 cmd, cwd, env, timeout, capture_output,
-                text, check, shell
+                text, check, shell, stdout=stdout, stderr=stderr, input=input,
             )
 
-    def _run_nomad(self, cmd: str, job_name: str, namespace: str) -> subprocess.CompletedProcess:
+    def _run_nomad(self, cmd: Union[str, List[str]], job_name: str, namespace: str) -> subprocess.CompletedProcess:
         """Execute command via Nomad API (stub - requires job specification)."""
         # This is a placeholder for full Nomad integration
         # Full implementation would need:

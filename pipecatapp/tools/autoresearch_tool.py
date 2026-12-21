@@ -23,7 +23,7 @@ class AutoresearchTool:
         # The LLM client to be used for generating code mutations
         self.llm_client = llm_client
         try:
-            self.docker_client = docker.from_env()
+            self.docker_client = docker.from_env()  # type: ignore[attr-defined]
         except Exception as e:
             self.logger.warning(f"Could not initialize Docker client for AutoresearchTool: {e}")
             self.docker_client = None
@@ -461,7 +461,7 @@ Think step-by-step first, then provide the final file content under a `<final_co
                     "passed": True,
                     "output": output
                 }
-            except docker.errors.ContainerError as e:
+            except docker.errors.ContainerError as e:  # type: ignore[attr-defined]
                 output = e.stderr.decode('utf-8') if e.stderr else ""
                 if "Terminated" in output or "Killed" in output or e.exit_status == 124: # timeout exit code
                     output = "Execution timed out after 60 seconds."

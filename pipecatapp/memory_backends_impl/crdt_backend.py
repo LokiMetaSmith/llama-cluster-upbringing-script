@@ -123,7 +123,7 @@ class CRDTMemoryBackend:
                 self.doc.add(d)
         return len(documents)
 
-    def filter_documents(self, filters: Dict[str, Any] = None) -> List[Any]:
+    def filter_documents(self, filters: Optional[Dict[str, Any]] = None) -> List[Any]:
         from pipecatapp.memory import Document
         docs_list = []
         values = self.doc.value()

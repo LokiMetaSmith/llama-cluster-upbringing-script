@@ -37,13 +37,13 @@ class ExpertTracker:
     """
     def __init__(self, memory_url: str = "http://memory-graph.service.consul:8000/sse"):
         """Initializes the ExpertTracker."""
-        self.experts = {}
+        self.experts: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.memory_url = memory_url
 
         # Governance and utilization caps
-        self.utilization_caps = {} # Stores task_id -> hard cap value
-        self.active_usage = {}     # Stores task_id -> active consumed amount
+        self.utilization_caps: dict[str, int] = {} # Stores task_id -> hard cap value
+        self.active_usage: dict[str, int] = {}     # Stores task_id -> active consumed amount
 
     def set_task_utilization_cap(self, task_id: str, cap_limit: int):
         """Sets a strict utilization quota/cap (e.g. invocation count or token limit) for a task."""

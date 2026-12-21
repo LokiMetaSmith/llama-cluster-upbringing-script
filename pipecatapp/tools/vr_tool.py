@@ -18,7 +18,7 @@ class VRTool:
         """
         import math
 
-        grid = {}
+        grid: dict[str, dict[str, float]] = {}
         spacing = 4.0
         cols = max(1, int(len(node_ids) ** 0.5))
 
@@ -179,12 +179,6 @@ class VRTool:
                 }
             }
         }
-
-    def execute(self, action: str, **kwargs):
-        if action == "get_tool_def":
-            return getattr(self, "get_tool_def")(**kwargs.get("kwargs", kwargs))
-        else:
-            return f"Unknown action: {action}"
 
     def get_tool_def(self):
         return {

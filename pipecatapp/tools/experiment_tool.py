@@ -110,7 +110,7 @@ class ExperimentTool:
         self.logger.info(f"Waiting for results from {len(job_ids)} workers...")
 
         # 3. Collect Results (Polling)
-        results = {}
+        results: Dict[str, Any] = {}
         start_time = time.time()
 
         while len(results) < len(job_ids) and (time.time() - start_time) < timeout_seconds:

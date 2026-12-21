@@ -42,7 +42,7 @@ class MiniSWEService:
         }
         if self.api_base:
             model_kwargs["api_base"] = self.api_base
-        return LitellmModel(**model_kwargs)
+        return LitellmModel(**model_kwargs)  # type: ignore[arg-type]
 
     def _get_environment(self, cwd: Optional[str] = None):
         """

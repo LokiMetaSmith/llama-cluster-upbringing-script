@@ -130,7 +130,7 @@ class OpenCodeProviderTool:
 
         try:
             # 1. Register Job
-            reg_resp = requests.post(f"{self.nomad_url}/v1/jobs", json=job_payload, headers=self.headers, timeout=10)
+            reg_resp = requests.post(f"{self.nomad_url}/v1/jobs", json=job_payload, headers=self.headers, timeout=10)  # type: ignore[arg-type]
             reg_resp.raise_for_status()
 
             # 2. Wait for Allocation
