@@ -302,17 +302,25 @@
     - /var/www/html/images
   become: yes
 
-- name: Populate maintenance RAMOS kernel and initrd from netboot assets
-  copy:
-    src: "{{ tftp_root }}/debian-installer/amd64/{{ item.src }}"
-    dest: "/var/www/html/live/{{ item.dest }}"
-    remote_src: yes
-    mode: '0644'
-  loop:
-    - { src: 'linux', dest: 'vmlinuz' }
-    - { src: 'initrd.gz', dest: 'initrd.img' }
-  become: yes
+- name: Check whether the live initrd supports live-boot
+  shell: |
+    if command -v lsinitramfs >/dev/null 2>&1; then
+      lsinitramfs /var/www/html/live/initrd.img 2>/dev/null
+    else
+      (zcat /var/www/html/live/initrd.img 2>/dev/null || cat /var/www/html/live/initrd.img) | cpio -t 2>/dev/null
+    fi | grep -qE 'scripts/live-boot|usr/lib/live'
+  register: ramos_liveboot_check
+  changed_when: false
   failed_when: false
+  become: yes
+
+# The debian-installer netboot initrd ignores `boot=live ... fetch=` and drops
+# clients into the manual installation menu; the RAMOS kernel/initrd must be
+# built from the maintenance rootfs instead (see scripts/build_recovery_ramos.sh).
+- name: Build RAMOS kernel/initrd from maintenance rootfs (live-boot capable)
+  script: "{{ role_path }}/../../scripts/build_recovery_ramos.sh"
+  when: ramos_liveboot_check.rc != 0
+  become: yes
 
 - name: Sync maintenance RAMOS kernel and initrd to TFTP live directory
   copy:
