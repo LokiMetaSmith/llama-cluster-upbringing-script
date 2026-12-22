@@ -38,12 +38,21 @@ ${SUDO} mkdir -p "${DEST_HTTP}" "${DEST_TFTP}" "${IMAGES_DIR}"
 WORK=""
 cleanup() {
     if [ -n "${WORK}" ] && [ -d "${WORK}" ]; then
-        # Unmount BEFORE removing the work tree: rm -rf into a still-mounted
-        # /proc walks the host process table and fails (or worse).
-        umount "${WORK}/root/sys" 2>/dev/null || true
-        umount "${WORK}/root/proc" 2>/dev/null || true
-        umount "${WORK}/root/dev" 2>/dev/null || true
-        rm -rf "${WORK}"
+        # Unmount BEFORE removing the work tree and NEVER run rm -rf if a
+        # bind mount is still active (otherwise rm -rf deletes the host's /dev).
+        local mnt
+        for mnt in "${WORK}/root/sys" "${WORK}/root/proc" "${WORK}/root/dev"; do
+            if mountpoint -q "${mnt}" 2>/dev/null; then
+                umount "${mnt}" 2>/dev/null || umount -l "${mnt}" 2>/dev/null || true
+            fi
+        done
+        for mnt in "${WORK}/root/sys" "${WORK}/root/proc" "${WORK}/root/dev"; do
+            if mountpoint -q "${mnt}" 2>/dev/null; then
+                echo "[!] Refusing to remove ${WORK}: ${mnt} is still mounted!" >&2
+                return 0
+            fi
+        done
+        rm -rf --one-file-system "${WORK}"
     fi
 }
 trap cleanup EXIT
