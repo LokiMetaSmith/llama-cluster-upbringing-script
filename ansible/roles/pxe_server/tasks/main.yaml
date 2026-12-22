@@ -318,7 +318,7 @@
 # clients into the manual installation menu; the RAMOS kernel/initrd must be
 # built from the maintenance rootfs instead (see scripts/build_recovery_ramos.sh).
 - name: Build RAMOS kernel/initrd from maintenance rootfs (live-boot capable)
-  script: "{{ role_path }}/../../scripts/build_recovery_ramos.sh"
+  script: "{{ role_path }}/../../../scripts/build_recovery_ramos.sh"
   when: ramos_liveboot_check.rc != 0
   become: yes
 

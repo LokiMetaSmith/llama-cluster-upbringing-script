@@ -57,6 +57,27 @@ job "traceway" {
       }
     }
 
+    task "wait-for-traefik" {
+      driver = "containerd-driver"
+
+      lifecycle {
+        hook    = "prestart"
+        sidecar = false
+      }
+
+      config {
+        image        = "busybox:1.36"
+        host_network = true
+        command      = "sh"
+        args         = ["-c", "i=0; while [ $i -lt 30 ]; do nc -z 100.64.0.1 80 && exit 0; i=$((i+1)); sleep 1; done; exit 0"]
+      }
+
+      resources {
+        cpu    = 20
+        memory = 32
+      }
+    }
+
     task "traceway" {
       driver = "containerd-driver"
 

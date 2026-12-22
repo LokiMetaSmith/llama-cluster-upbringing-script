@@ -649,6 +649,7 @@ class ClusterNodeFactory:
             allocs_by_job[jid].sort(
                 key=lambda a: (
                     1 if str(a.get("DesiredStatus") or "run").lower() == "run" else 0,
+                    1 if str(a.get("ClientStatus") or "").lower() == "running" else 0,
                     _parse_int(a.get("ModifyTime")) or _parse_int(a.get("CreateTime")) or 0,
                 ),
                 reverse=True,

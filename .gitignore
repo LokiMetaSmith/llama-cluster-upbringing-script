@@ -113,3 +113,6 @@ pull_request_summary.md
 # Self-improvement loop artifacts
 .self_improve_history.jsonl
 .agent-factory/
+
+# Local Pi session exports
+pi-session-*.html

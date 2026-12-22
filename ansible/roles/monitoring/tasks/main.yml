@@ -96,6 +96,30 @@
         mode: '0755'
       become: yes
 
+    - name: Ensure Beszel hub private key permissions are restricted
+      ansible.builtin.file:
+        path: "{{ nomad_volumes_dir }}/beszel/id_ed25519"
+        mode: '0600'
+      failed_when: false
+      become: yes
+
+    - name: Derive Beszel agent SSH public key from hub key when unset
+      ansible.builtin.command:
+        cmd: "ssh-keygen -y -f {{ nomad_volumes_dir }}/beszel/id_ed25519"
+      register: beszel_hub_pubkey_cmd
+      changed_when: false
+      failed_when: false
+      when: beszel_agent_key is not defined or beszel_agent_key == 'change_me'
+      become: yes
+
+    - name: Set effective Beszel agent key fact
+      ansible.builtin.set_fact:
+        beszel_agent_key: "{{ beszel_hub_pubkey_cmd.stdout | trim }}"
+      when:
+        - beszel_hub_pubkey_cmd is defined
+        - beszel_hub_pubkey_cmd.rc | default(1) == 0
+        - (beszel_hub_pubkey_cmd.stdout | default('') | trim) != ''
+
     - name: Template beszel-agent job
       ansible.builtin.template:
         src: beszel-agent.nomad.j2

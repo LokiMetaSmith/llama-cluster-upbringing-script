@@ -120,10 +120,17 @@ if [ ! -f /.dockerenv ]; then
     fi
 
     # Pass along DOCKER_ARGS ensuring we don't pass host-specific flashing args to the inner container build loop
+    # Reuse a persistent Docker volume for apt/live-build caches when --keep-cache is passed
+    CACHE_MOUNT=()
+    if [ "$KEEP_CACHE" -eq 1 ]; then
+        CACHE_MOUNT=(-v "pipecat-lb-apt-cache:/var/cache/apt/archives" -v "pipecat-lb-cache:/opt/pipecat-cluster/os-image/cache")
+    fi
+
     # Run this script inside a privileged container
     echo "Executing build inside debian:${DISTRIBUTION} container..."
     "${DOCKER_CMD[@]}" run --rm "${DOCKER_TTY[@]}" --privileged \
         -v "$BUILD_DIR/..:/opt/pipecat-cluster" \
+        "${CACHE_MOUNT[@]}" \
         -w "/opt/pipecat-cluster/os-image" \
         "debian:${DISTRIBUTION}" \
         bash -c "apt-get update && apt-get install -y live-build xorriso mtools dosfstools grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed shim-signed syslinux syslinux-utils isolinux rsync && ./build_iso.sh $DOCKER_ARGS"
