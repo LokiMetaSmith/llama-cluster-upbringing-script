@@ -4,6 +4,7 @@ job "beszel-agent" {
 
   group "beszel" {
     network {
+      mode = "host"
       port "agent" {
         static = {{ beszel_agent_port | default(45876) }}
       }
@@ -14,27 +15,27 @@ job "beszel-agent" {
 
       config {
         image        = "henrygd/beszel-agent"
-        network_mode = "host"
+        host_network = true
         pid_mode     = "host"
         privileged   = true
         mounts = [
           {
-            type     = "bind"
-            source   = "/var/run/docker.sock"
-            target   = "/var/run/docker.sock"
-            readonly = true
+            type    = "bind"
+            source  = "/var/run/docker.sock"
+            target  = "/var/run/docker.sock"
+            options = ["rbind", "ro"]
           },
           {
-            type     = "bind"
-            source   = "/"
-            target   = "/host"
-            readonly = true
+            type    = "bind"
+            source  = "/"
+            target  = "/host"
+            options = ["rbind", "ro"]
           },
           {
-            type     = "bind"
-            source   = "/dev/disk"
-            target   = "/dev/disk"
-            readonly = true
+            type    = "bind"
+            source  = "/dev/disk"
+            target  = "/dev/disk"
+            options = ["rbind", "ro"]
           }
         ]
       }
