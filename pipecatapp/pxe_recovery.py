@@ -238,7 +238,7 @@ echo  Pipecat Autonomous Recovery & Health Audit
 echo  Node MAC: {norm_mac} | Status: {status}
 echo ==============================================================================
 echo Booting maintenance RAMOS from http://{server_ip}:{http_port}/live...
-kernel http://{server_ip}:{http_port}/live/vmlinuz boot=live components fetch=http://{server_ip}:{http_port}/live/filesystem.squashfs quiet net.ifnames=0
+kernel http://{server_ip}:{http_port}/live/vmlinuz boot=live components fetch=http://{server_ip}:{http_port}/live/filesystem.squashfs quiet net.ifnames=0 live-config.username=pipecatapp live-config.user-fullname=PipecatApp
 initrd http://{server_ip}:{http_port}/live/initrd.img
 boot
 """

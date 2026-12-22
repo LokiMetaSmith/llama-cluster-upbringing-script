@@ -22,7 +22,7 @@ choose --timeout 5000 --default local target && goto ${target}
 
 :live-audit
 echo Booting Autonomous Health Audit & Maintenance RAMOS...
-kernel http://${server_ip}:${http_port}/live/vmlinuz boot=live components fetch=http://${server_ip}:${http_port}/live/filesystem.squashfs quiet net.ifnames=0
+kernel http://${server_ip}:${http_port}/live/vmlinuz boot=live components fetch=http://${server_ip}:${http_port}/live/filesystem.squashfs quiet net.ifnames=0 live-config.username=pipecatapp live-config.user-fullname=PipecatApp
 initrd http://${server_ip}:${http_port}/live/initrd.img
 boot
 
