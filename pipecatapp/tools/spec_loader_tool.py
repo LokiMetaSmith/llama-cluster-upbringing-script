@@ -104,6 +104,8 @@ class SpecLoaderTool:
             repo_name (str): Optional name for the local directory.
         """
         if action == "clone":
+            if not repo_url:
+                return "Error: 'repo_url' is required for action 'clone'."
             return self.clone_and_ingest(repo_url, repo_name)
         elif action == "list":
             return self.list_specs()

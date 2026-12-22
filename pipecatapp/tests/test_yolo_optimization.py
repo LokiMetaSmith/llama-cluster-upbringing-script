@@ -1,5 +1,6 @@
 
 import sys
+from typing import Any
 import os
 import asyncio
 import base64
@@ -89,19 +90,21 @@ class MockFrameProcessor:
         pass
     async def push_frame(self, frame, direction):
         pass
-sys.modules["pipecat.processors.frame_processor"].FrameProcessor = MockFrameProcessor
+_fp: Any = sys.modules["pipecat.processors.frame_processor"]
+_fp.FrameProcessor = MockFrameProcessor
 
 # Mock VisionImageRawFrame
 class MockVisionImageRawFrame:
     def __init__(self, image):
         self.image = image
-sys.modules["pipecat.frames.frames"].UserImageRawFrame = MockVisionImageRawFrame
+_frames: Any = sys.modules["pipecat.frames.frames"]
+_frames.UserImageRawFrame = MockVisionImageRawFrame
 # Also mock other frames to avoid AttributeErrors during import or execution
-sys.modules["pipecat.frames.frames"].TextFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].TranscriptionFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].AudioRawFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].UserStartedSpeakingFrame = MagicMock()
-sys.modules["pipecat.frames.frames"].UserStoppedSpeakingFrame = MagicMock()
+_frames.TextFrame = MagicMock()
+_frames.TranscriptionFrame = MagicMock()
+_frames.AudioRawFrame = MagicMock()
+_frames.UserStartedSpeakingFrame = MagicMock()
+_frames.UserStoppedSpeakingFrame = MagicMock()
 
 # Mock web_server
 mock_web_server = MagicMock()
@@ -114,8 +117,9 @@ from unittest.mock import patch
 
 # Mock Ultralytics YOLO
 mock_yolo_class = MagicMock()
-sys.modules["ultralytics"] = MagicMock()
-sys.modules["ultralytics"].YOLO = mock_yolo_class
+_ultralytics: Any = MagicMock()
+_ultralytics.YOLO = mock_yolo_class
+sys.modules["ultralytics"] = _ultralytics
 
 # Mock PIL Image because it's imported in app.py (even if we plan to remove it, currently it is there)
 # But wait, if we are testing the NEW code, we might have removed it.

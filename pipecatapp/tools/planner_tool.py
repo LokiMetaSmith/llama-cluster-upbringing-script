@@ -134,7 +134,7 @@ class PlannerTool:
                 return json.loads(content.strip())
         except Exception as e:
             self.logger.error(f"LLM planning failed: {e}")
-            return None
+            return []
 
     async def plan_and_execute(self, goal: str) -> str:
         """

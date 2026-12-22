@@ -224,7 +224,9 @@ class MemoryStore(BaseMemoryBackend):
         self.conn.commit()
 
     def _encrypt(self, text: str | None) -> str:
-        if self.fernet and text is not None:
+        if text is None:
+            return ""
+        if self.fernet:
             return self.fernet.encrypt(text.encode()).decode()
         return text
 
@@ -536,7 +538,7 @@ class MemoryStore(BaseMemoryBackend):
 
         return count
 
-    def filter_documents(self, filters: Dict[str, Any] = None) -> List[Document]:
+    def filter_documents(self, filters: Optional[Dict[str, Any]] = None) -> List[Document]:
         """Filters documents based on metadata criteria.
         This allows retrievers to query subsets of the store."""
 

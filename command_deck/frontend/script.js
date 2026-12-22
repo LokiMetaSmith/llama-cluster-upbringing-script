@@ -29,6 +29,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const startBootstrapBtn = document.getElementById('start-bootstrap-btn');
     const runValidateBtn = document.getElementById('run-validate-btn');
     const runHealBtn = document.getElementById('run-heal-btn');
+    const runAuditBtn = document.getElementById('run-audit-btn');
+    const auditVerdictBadge = document.getElementById('audit-verdict-badge');
+    const auditVerdictReason = document.getElementById('audit-verdict-reason');
+    const auditGrid = document.getElementById('audit-grid');
+    const auditTableWrap = document.getElementById('audit-table-wrap');
+    const auditTableBody = document.getElementById('audit-table-body');
     const stopTaskBtn = document.getElementById('stop-task-btn');
     const exitDeckBtn = document.getElementById('exit-deck-btn');
 
@@ -67,6 +73,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
             btn.classList.add('active');
             document.getElementById(targetId).classList.add('active');
+
+            // Lazily populate the self-assessment panel on first view.
+            if (targetId === 'diagnostics-tab' && !auditLoaded) {
+                auditLoaded = true;
+                runNodeAudit(false);
+            }
         });
     });
 
@@ -416,6 +428,96 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelectorAll('.btn-deploy-model').forEach(b => b.disabled = false);
     }
 
+    // --- 8b. Node Self-Assessment (boot / update / stay-in-RAM) ---
+    let auditLoaded = false;
+    const AUDIT_SECTIONS = [
+        ['node', ['hostname', 'mac', 'kernel', 'cpu', 'ram_mb', 'control_plane_ip']],
+        ['storage', ['target_disk', 'root_partition']],
+        ['os', ['installed_version', 'target_version', 'pretty_name']],
+        ['golden_image', ['kernel', 'size_bytes', 'has_command_deck', 'has_ansible_playbooks', 'has_recovery_scripts']],
+        ['capabilities', ['command_deck', 'ansible', 'recovery_scripts', 'kexec', 'smartctl', 'unsquashfs']],
+        ['cluster', ['api_reachable', 'nomad_reachable', 'nomad_nodes_ready', 'nomad_nodes_total', 'boot_action']],
+    ];
+
+    const VERDICT_LABELS = {
+        BOOT_CORE: 'BOOT CORE OS',
+        UPDATE_CORE: 'UPDATE CORE OS',
+        STAY_IN_RAM: 'STAY IN RAM',
+    };
+
+    function auditCell(value) {
+        if (value === undefined || value === null || value === '') return '—';
+        if (typeof value === 'boolean') return value ? 'YES' : 'NO';
+        if (Array.isArray(value)) return value.length ? value.join(', ') : 'NONE';
+        if (typeof value === 'object') return JSON.stringify(value);
+        return String(value);
+    }
+
+    function renderAudit(report) {
+        if (!report || report.error) {
+            auditVerdictBadge.textContent = 'AUDIT UNAVAILABLE';
+            auditVerdictBadge.className = 'audit-verdict-badge audit-verdict-error';
+            auditVerdictReason.textContent = (report && report.error) || 'No audit report.';
+            auditGrid.innerHTML = '';
+            auditTableWrap.hidden = true;
+            return;
+        }
+
+        const verdict = report.verdict || 'UNKNOWN';
+        auditVerdictBadge.textContent = VERDICT_LABELS[verdict] || verdict;
+        auditVerdictBadge.className = `audit-verdict-badge audit-verdict-${verdict.toLowerCase()}`;
+        auditVerdictReason.textContent = report.verdict_reason || '';
+
+        // Summary tiles: the numbers an operator acts on.
+        const drivers = report.drivers || {};
+        const cluster = report.cluster || {};
+        const tiles = [
+            ['NODE', report.node ? report.node.hostname : '—'],
+            ['MODE', report.boot_mode && report.boot_mode.running_in_ram ? 'RAMOS (RAM)' : 'CORE OS'],
+            ['CORE VER', (report.os && report.os.installed_version) || 'none'],
+            ['TARGET VER', (report.os && report.os.target_version) || 'unknown'],
+            ['DRIVERS OK', (drivers.ok || []).length],
+            ['DRIVERS MISS', (drivers.missing || []).length],
+            ['NOMAD READY', `${cluster.nomad_nodes_ready || 0}/${cluster.nomad_nodes_total || 0}`],
+            ['DISKS', (report.storage && report.storage.disks || []).length],
+        ];
+        auditGrid.innerHTML = tiles.map(([label, value]) => `
+            <div class="audit-tile">
+                <div class="audit-tile-label">${label}</div>
+                <div class="audit-tile-value">${auditCell(value)}</div>
+            </div>`).join('');
+
+        // Full detail table.
+        const rows = [];
+        AUDIT_SECTIONS.forEach(([section, fields]) => {
+            const bucket = report[section] || {};
+            fields.forEach((field) => {
+                rows.push(`<tr><td>${section.toUpperCase()}</td><td>${field}</td><td>${auditCell(bucket[field])}</td></tr>`);
+            });
+        });
+        auditTableBody.innerHTML = rows.join('');
+        auditTableWrap.hidden = false;
+    }
+
+    async function runNodeAudit(force) {
+        runAuditBtn.disabled = true;
+        runAuditBtn.textContent = 'AUDITING…';
+        auditVerdictReason.textContent = 'Probing hardware, drivers and golden image…';
+        try {
+            const url = force ? '/api/node-audit?refresh=1' : '/api/node-audit';
+            const response = await fetch(url);
+            const report = await response.json();
+            renderAudit(report);
+            writeToTerminal(`\n[AUDIT] verdict=${report.verdict || 'unknown'} — ${report.verdict_reason || report.error || ''}\n`);
+        } catch (e) {
+            renderAudit({ error: e.message });
+            writeToTerminal(`\n[!] Node audit failed: ${e.message}\n`);
+        } finally {
+            runAuditBtn.disabled = false;
+            runAuditBtn.textContent = 'RUN AUDIT';
+        }
+    }
+
     // --- 9. Control Bindings ---
     startBootstrapBtn.addEventListener('click', () => {
         const role = nodeRoleSelect.value;
@@ -441,6 +543,8 @@ document.addEventListener('DOMContentLoaded', () => {
     runHealBtn.addEventListener('click', () => {
         triggerTask('heal', {}, 'CLUSTER SELF-HEALING');
     });
+
+    runAuditBtn.addEventListener('click', () => { runNodeAudit(true); });
 
     stopTaskBtn.addEventListener('click', async () => {
         try {

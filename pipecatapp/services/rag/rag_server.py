@@ -50,6 +50,8 @@ class ScanDirectoryRequest(BaseModel):
 
 @app.post("/add_document", dependencies=[Depends(verify_token)])
 async def add_document(req: AddDocumentRequest):
+    if rag_tool_instance is None:
+        raise HTTPException(status_code=503, detail="RAG service not initialized")
     try:
         result = await rag_tool_instance.add_document(req.filepath)
         return {"status": "success", "result": result}
@@ -58,6 +60,8 @@ async def add_document(req: AddDocumentRequest):
 
 @app.post("/search", dependencies=[Depends(verify_token)])
 async def search(req: SearchRequest):
+    if rag_tool_instance is None:
+        raise HTTPException(status_code=503, detail="RAG service not initialized")
     try:
         result = await rag_tool_instance.search(req.query, k=req.k)
         return {"status": "success", "result": result}
@@ -66,6 +70,8 @@ async def search(req: SearchRequest):
 
 @app.post("/scan_directory", dependencies=[Depends(verify_token)])
 async def scan_directory(req: ScanDirectoryRequest):
+    if rag_tool_instance is None:
+        raise HTTPException(status_code=503, detail="RAG service not initialized")
     try:
         result = await rag_tool_instance.scan_directory(req.directory)
         return {"status": "success", "result": result}

@@ -72,7 +72,7 @@ class DynamicRouterNode(Node):
         return "You are an autonomous cluster node in llama-cluster-upbringing-script."
 
     async def _resolve_cluster_or_fallback(self, context: WorkflowContext, route_spec: Dict[str, Any]) -> Dict[str, str]:
-        consul_url = (getattr(context, "global_inputs", {}).get("consul_http_addr") if hasattr(context, "global_inputs") else None) or os.getenv("CONSUL_HTTP_ADDR", "http://127.0.0.1:8500")
+        consul_url = str((getattr(context, "global_inputs", {}).get("consul_http_addr") if hasattr(context, "global_inputs") else None) or os.getenv("CONSUL_HTTP_ADDR", "http://127.0.0.1:8500"))
         service_name = route_spec.get("consul_service", "llama-cpp-server")
         try:
             async with httpx.AsyncClient(timeout=2.0) as client:

@@ -2,6 +2,7 @@ import asyncio
 import io
 import pytest
 import sys
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 # Mock pipecat module hierarchy
@@ -43,18 +44,20 @@ class MockFrameProcessor:
         pass
 
 # Assign mocks
-sys.modules["pipecat.frames.frames"].Frame = MockFrame
-sys.modules["pipecat.frames.frames"].AudioRawFrame = MockAudioRawFrame
-sys.modules["pipecat.frames.frames"].TextFrame = MockTextFrame
-sys.modules["pipecat.frames.frames"].StartFrame = MockStartFrame
-sys.modules["pipecat.frames.frames"].EndFrame = MockEndFrame
-sys.modules["pipecat.frames.frames"].UserImageRawFrame = MockUserImageRawFrame
-sys.modules["pipecat.frames.frames"].CancelFrame = MockCancelFrame
-sys.modules["pipecat.frames.frames"].VisionImageRawFrame = MockUserImageRawFrame
-sys.modules["pipecat.frames.frames"].UserStoppedSpeakingFrame = MockUserStoppedSpeakingFrame
+_frames: Any = sys.modules["pipecat.frames.frames"]
+_frames.Frame = MockFrame
+_frames.AudioRawFrame = MockAudioRawFrame
+_frames.TextFrame = MockTextFrame
+_frames.StartFrame = MockStartFrame
+_frames.EndFrame = MockEndFrame
+_frames.UserImageRawFrame = MockUserImageRawFrame
+_frames.CancelFrame = MockCancelFrame
+_frames.VisionImageRawFrame = MockUserImageRawFrame
+_frames.UserStoppedSpeakingFrame = MockUserStoppedSpeakingFrame
 
-sys.modules["pipecat.processors.frame_processor"].FrameDirection = MockFrameDirection
-sys.modules["pipecat.processors.frame_processor"].FrameProcessor = MockFrameProcessor
+_fp: Any = sys.modules["pipecat.processors.frame_processor"]
+_fp.FrameDirection = MockFrameDirection
+_fp.FrameProcessor = MockFrameProcessor
 
 # Mock litert_lm
 mock_litert = MagicMock()

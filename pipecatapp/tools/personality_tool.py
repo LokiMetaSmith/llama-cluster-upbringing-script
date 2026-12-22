@@ -2,6 +2,7 @@ import logging
 import requests
 import json
 import os
+from typing import Any, cast
 
 class PersonalityTool:
     """
@@ -71,7 +72,7 @@ class PersonalityTool:
         }
 
         try:
-            response = requests.post(f"{self.api_url}/personaplex/voice-persona", json=payload, timeout=5)
+            response = requests.post(f"{self.api_url}/personaplex/voice-persona", json=cast(Any, payload), timeout=5)
             response.raise_for_status()
             return f"Successfully applied PersonaPlex voice persona '{voice_id}' (Emotion: {emotion})."
         except requests.exceptions.RequestException as e:
@@ -108,7 +109,7 @@ class PersonalityTool:
 
         try:
             logging.info(f"Setting personality {name} ({strength}) via {self.api_url}/control-vectors")
-            response = requests.post(f"{self.api_url}/control-vectors", json=payload)
+            response = requests.post(f"{self.api_url}/control-vectors", json=cast(Any, payload))
             response.raise_for_status()
             return f"Successfully set personality to '{name}' with strength {strength}."
         except requests.exceptions.RequestException as e:

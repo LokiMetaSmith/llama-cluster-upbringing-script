@@ -74,7 +74,7 @@ class LightweightProjectMapperTool:
         if common != self.root_dir:
             raise ValueError(f"Access denied: {sub_path} is outside the allowed root {self.root_dir}")
 
-        project_map = {
+        project_map: Dict[str, Any] = {
             "root": start_dir,
             "files": [],
             "structure": {}

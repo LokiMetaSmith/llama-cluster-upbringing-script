@@ -260,8 +260,8 @@ class WorkflowRunner:
 
     async def _execute_node_tracked(self, node_id: str, node: Any) -> None:
         """Execute a node while recording active-node timing for live UI inspection."""
-        self.current_node_id = node_id
-        self.current_node_started_at = time.time()
+        self.current_node_id: Optional[str] = node_id
+        self.current_node_started_at: Optional[float] = time.time()
         try:
             await node.execute(self.context)
         finally:

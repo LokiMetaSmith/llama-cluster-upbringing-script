@@ -6,13 +6,13 @@ import asyncio
 import requests
 from pipecatapp.pmm_memory_client import PMMMemoryClient
 
+from typing import Any
+
+JulesTool: Any
 try:
     from pipecatapp.tools.jules_tool import JulesTool
 except ImportError:
-    try:
-        from pipecatapp.tools.jules_tool import JulesTool
-    except ImportError:
-        JulesTool = None
+    JulesTool = None
 
 # Configure logging
 logging.basicConfig(

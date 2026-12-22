@@ -51,12 +51,6 @@ class SkillBuilderTool:
             }
         }
 
-    def execute(self, action: str, **kwargs):
-        if False:
-            pass
-        else:
-            return f"Unknown action: {action}"
-
     def execute(self, action: str, **kwargs: Any) -> str:
         """
         Executes a skill building action.

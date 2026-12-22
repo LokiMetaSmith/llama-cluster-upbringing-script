@@ -66,7 +66,7 @@ class P2PSyncTool:
         self.api_url = f"http://127.0.0.1:{self.gui_port}"
         self.api_key = None
         self.device_id = None
-        self.process = None
+        self.process: Optional[subprocess.Popen[bytes]] = None
 
         is_windows = platform.system() == "Windows"
         bin_name = "syncthing.exe" if is_windows else "syncthing_bin"
@@ -163,6 +163,9 @@ class P2PSyncTool:
 
             self.api_key = self._get_api_key()
             self.device_id = self._get_device_id()
+
+            if not self.api_key:
+                return "Error: Failed to read Syncthing API key."
 
             self.process = subprocess.Popen(
                 [self.syncthing_bin, "--home", self.home_dir, "--no-browser", "--gui-apikey", self.api_key],
@@ -306,7 +309,7 @@ class P2PSyncTool:
         try:
             res = requests.get(
                 f"{self.api_url}/rest/db/completion",
-                headers={"X-API-Key": self.api_key},
+                headers={"X-API-Key": self.api_key or ""},
                 params={"device": peer_device_id, "folder": folder_id}
             )
             if res.status_code == 200:

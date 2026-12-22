@@ -12,7 +12,7 @@ def build_tree(files: list[FileSymbols]) -> dict:
         current = tree
         for part in parts[:-1]:
             current = current.setdefault(part, {})
-        leaf = {
+        leaf: dict[str, object] = {
             "classes": fs.tree_classes(),
             "functions": fs.tree_functions(),
         }

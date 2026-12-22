@@ -27,7 +27,7 @@ class TaskState:
         self.task_id = task_id
         self.payload = payload
         self.task: Optional[asyncio.Task] = None
-        self.future = asyncio.Future()
+        self.future: asyncio.Future[Any] = asyncio.Future()
 
 class ConcurrencyQueueManager:
     """

@@ -89,7 +89,7 @@ class MemoryStore:
         else:
              return self.backend.write_documents(documents)
 
-    def filter_documents(self, filters: Dict[str, Any] = None) -> List[Document]:
+    def filter_documents(self, filters: Optional[Dict[str, Any]] = None) -> List[Document]:
         if self.use_helix:
              return []
         else:

@@ -4,11 +4,12 @@ import time
 from typing import Dict, Any, Optional
 from pipecatapp.tools.swarm_tool import SwarmTool
 from pipecatapp.pmm_memory_client import PMMMemoryClient
+PMMMemory: Any
 try:
     from pipecatapp.pmm_memory import PMMMemory
 except ImportError:
     try:
-        from pmm_memory import PMMMemory
+        from pmm_memory import PMMMemory  # type: ignore[no-redef]
     except ImportError:
         PMMMemory = None
 from pipecatapp.concurrency.queue_manager import ConcurrencyQueueManager, ConcurrencyPolicy, JobQueuePolicy

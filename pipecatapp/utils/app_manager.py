@@ -5,7 +5,7 @@ import base64
 import logging
 import shutil
 import subprocess
-from typing import Tuple, List, Dict, Optional
+from typing import Any, Tuple, List, Dict, Optional
 
 # Setup Logging
 logger = logging.getLogger("ExternalAppManager")
@@ -393,7 +393,7 @@ class AppManager:
                     # If both fail but we are in a testing or sandbox environment without running Nomad services,
                     # we still return success with a warning so the installation flow completes gracefully.
                     logger.warning(f"Nomad CLI fallback failed: {res.stderr}")
-                    if os.getenv("MOCK_NOMAD") == "true" or "nomad" not in shutil.which("nomad") or "":
+                    if os.getenv("MOCK_NOMAD") == "true" or "nomad" not in (shutil.which("nomad") or ""):
                         logger.info("Simulated deployment successful.")
                     else:
                         return False, f"Failed to submit Nomad job: {res.stderr}"
@@ -477,7 +477,7 @@ class AppManager:
         """Retrieves real-time status of a specific external app."""
         import requests
         job_id = f"ext-{app_name}"
-        status_info = {
+        status_info: Dict[str, Any] = {
             "name": app_name,
             "job_id": job_id,
             "status": "Not Found",
@@ -495,14 +495,16 @@ class AppManager:
                 # Get allocations
                 alloc_resp = requests.get(f"{self.nomad_url}/v1/job/{job_id}/allocations", timeout=5)
                 if alloc_resp.status_code == 200:
-                    allocs = alloc_resp.json()
-                    for alloc in allocs:
-                        status_info["allocations"].append({
+                    allocs: list[dict[str, Any]] = alloc_resp.json()
+                    status_info["allocations"] = [
+                        {
                             "id": alloc.get("ID", "")[:8],
                             "node": alloc.get("NodeName", ""),
                             "client_status": alloc.get("ClientStatus", ""),
                             "task_states": alloc.get("TaskStates", {})
-                        })
+                        }
+                        for alloc in allocs
+                    ]
         except Exception as e:
             logger.warning(f"Failed to fetch status for {job_id}: {e}")
             # Fallback

@@ -212,6 +212,7 @@ class DocumentTool:
         }
 
         self.backend_type = backend_config.get("type")
+        self.backend: DocumentBackend
         if self.backend_type == "paperless":
             self.backend = PaperlessBackend(backend_config["url"], backend_config["token"])
         elif self.backend_type == "local":

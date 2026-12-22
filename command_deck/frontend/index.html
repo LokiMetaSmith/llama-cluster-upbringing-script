@@ -211,6 +211,31 @@
                             <!-- Accent ruler decoration -->
                             <div class="ruler-ticks"></div>
                         </div>
+
+                        <!-- NODE SELF-ASSESSMENT: boot / update / stay-in-RAM verdict -->
+                        <div class="diag-action-card" style="margin-top: 20px;">
+                            <div class="diag-info">
+                                <div class="diag-title">NODE SELF-ASSESSMENT (自己診断)</div>
+                                <div class="diag-desc">Hardware, driver and golden-image audit. Decides whether to boot the core OS, re-image it, or stay resident in RAM.</div>
+                            </div>
+                            <button class="btn-diag-action" id="run-audit-btn">RUN AUDIT</button>
+                        </div>
+
+                        <div class="audit-verdict" id="audit-verdict">
+                            <span class="audit-verdict-badge" id="audit-verdict-badge">—</span>
+                            <span class="audit-verdict-reason" id="audit-verdict-reason">Awaiting audit…</span>
+                        </div>
+
+                        <div class="audit-grid" id="audit-grid"></div>
+
+                        <div class="audit-table-wrap" id="audit-table-wrap" hidden>
+                            <table class="audit-table">
+                                <thead>
+                                    <tr><th>SECTION</th><th>FIELD</th><th>VALUE</th></tr>
+                                </thead>
+                                <tbody id="audit-table-body"></tbody>
+                            </table>
+                        </div>
                     </div>
 
                     <!-- TAB 4: INFO -->

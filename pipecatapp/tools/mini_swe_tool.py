@@ -4,6 +4,7 @@ Tool wrapper around mini-swe-agent for task delegation.
 
 import os
 from typing import Dict, Any, Optional
+MiniSWEService: Any
 try:
     from pipecatapp.services.mini_swe_service import MiniSWEService
 except ImportError:

@@ -2,7 +2,7 @@ from mcp.server.fastmcp import FastMCP
 import os
 import asyncio
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional
 
 mcp = FastMCP("rag_server")
 
@@ -182,7 +182,7 @@ class RAG_Tool:
         self.base_dir = abs_path
         self.is_ready = False
         self.index = None
-        self.documents: list[Any] = []
+        self.documents = []
 
         if self.pmm_memory:
             threading.Thread(target=self._build_knowledge_base, daemon=True).start()
@@ -415,7 +415,7 @@ class RAG_Tool:
                     current_batch_ids.append(doc_id)
                     current_batch_metadatas.append({"source": filepath})
 
-            if current_batch_docs:
+            if current_batch_docs and self.model is not None:
                 embeddings = self.model.encode(current_batch_docs, show_progress_bar=False)
                 collection = self.chroma_client.get_collection(name=self.collection_name)
                 collection.add(
@@ -478,6 +478,8 @@ class RAG_Tool:
         except Exception as e:
             return f"Error connecting to ChromaDB: {e}"
 
+        if self.model is None:
+            return "RAG Tool unavailable: embedding model not loaded."
         logging.info(f"RAG tool received query: {query}")
         query_embedding = self.model.encode([query])
         query_embedding_np = np.array(query_embedding, dtype=np.float32)

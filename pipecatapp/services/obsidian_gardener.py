@@ -21,7 +21,7 @@ class ObsidianGardener(FileSystemEventHandler):
         self.workflow_runner_class = workflow_runner_class
 
         # Prevent processing the same file multiple times in quick succession
-        self._last_processed = {}
+        self._last_processed: dict[str, float] = {}
         self._debounce_seconds = 2.0
 
     def _should_process(self, filepath: str) -> bool:

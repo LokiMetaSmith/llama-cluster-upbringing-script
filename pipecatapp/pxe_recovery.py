@@ -209,7 +209,7 @@ class PXERecoveryManager:
         status = node.get("status", "UNKNOWN") if node else "UNKNOWN"
 
         if status == "QUARANTINED":
-            reason = node.get("quarantine_reason", "Hardware / SMART failure detected")
+            reason = (node or {}).get("quarantine_reason", "Hardware / SMART failure detected")
             return f"""#!ipxe
 echo ==============================================================================
 echo  NODE QUARANTINED (Hardware Failure Protection)
