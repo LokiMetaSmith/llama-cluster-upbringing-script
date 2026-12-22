@@ -18,9 +18,23 @@ fi
 
 SOURCE_DIR=""
 MNT_DIR=""
+DECRYPT_DIR=""
+
+cleanup_imprint_tmp() {
+    if [ -n "$DECRYPT_DIR" ] && [ -d "$DECRYPT_DIR" ]; then
+        rm -rf "$DECRYPT_DIR"
+    fi
+    if [ -n "$MNT_DIR" ] && [ -d "$MNT_DIR" ]; then
+        if mountpoint -q "$MNT_DIR" 2>/dev/null; then
+            umount "$MNT_DIR" 2>/dev/null || true
+        fi
+        rm -rf "$MNT_DIR"
+    fi
+}
+trap cleanup_imprint_tmp EXIT
 
 # 1. Check for pre-bundled ISO keys
-if [ -d "/opt/cluster_keys" ] && [ -f "/opt/cluster_keys/mesh_auth_key" ]; then
+if [ -d "/opt/cluster_keys" ] && { [ -f "/opt/cluster_keys/mesh_auth_key" ] || [ -f "/opt/cluster_keys/keychain_bundle.tar.gz.fido2.enc" ]; }; then
     echo "[INFO] Found pre-bundled credentials in /opt/cluster_keys"
     SOURCE_DIR="/opt/cluster_keys"
 fi
@@ -40,7 +54,62 @@ if [ -z "$SOURCE_DIR" ]; then
     fi
 fi
 
+# 2b. If the source contains an encrypted hardware-key bundle, decrypt it ONLY
+# into tmpfs (/run/cluster_keys, 0700). Never write plaintext keys back to USB.
+if [ -n "$SOURCE_DIR" ] && [ -f "$SOURCE_DIR/keychain_bundle.tar.gz.fido2.enc" ]; then
+    ENC_BUNDLE="$SOURCE_DIR/keychain_bundle.tar.gz.fido2.enc"
+    echo "[INFO] Encrypted credential bundle detected: $ENC_BUNDLE"
+    if [ -d /run ]; then
+        DECRYPT_DIR="/run/cluster_keys"
+        rm -rf "$DECRYPT_DIR"
+        mkdir -p "$DECRYPT_DIR"
+    else
+        DECRYPT_DIR=$(mktemp -d)
+    fi
+    chmod 700 "$DECRYPT_DIR"
+    BUNDLE_TAR="${DECRYPT_DIR}/keychain_bundle.tar.gz"
+    DECRYPTED=false
+
+    if command -v gpg &>/dev/null && gpg --card-status &>/dev/null 2>&1; then
+        echo "[INFO] Decrypting bundle with GPG hardware key (touch may be required)..."
+        if gpg --decrypt --batch --yes --output "$BUNDLE_TAR" "$ENC_BUNDLE"; then
+            DECRYPTED=true
+        fi
+    elif [ -t 0 ] && command -v openssl &>/dev/null; then
+        echo "[INFO] Interactive TTY detected; prompting for break-glass bundle passphrase..."
+        if openssl enc -d -aes-256-cbc -pbkdf2 -in "$ENC_BUNDLE" -out "$BUNDLE_TAR"; then
+            DECRYPTED=true
+        fi
+    fi
+
+    if [ "$DECRYPTED" != "true" ] || [ ! -s "$BUNDLE_TAR" ]; then
+        echo "[WARN] Could not unlock encrypted bundle (no hardware key/TTY). Failing closed to manual provisioning."
+        SOURCE_DIR=""
+    else
+        tar -xzf "$BUNDLE_TAR" -C "$DECRYPT_DIR"
+        rm -f "$BUNDLE_TAR"
+        SOURCE_DIR="$DECRYPT_DIR"
+    fi
+fi
+
 if [ -n "$SOURCE_DIR" ]; then
+    # Enforce swarm_id binding: never cross-enroll an already-bound node into a different swarm.
+    if [ -f "$SOURCE_DIR/swarm_id" ]; then
+        BUNDLE_SWARM_ID=$(tr -d ' \n\r' < "$SOURCE_DIR/swarm_id")
+        if [ -f /etc/pipecat_swarm_id ]; then
+            EXISTING_SWARM_ID=$(tr -d ' \n\r' < /etc/pipecat_swarm_id)
+            if [ -n "$EXISTING_SWARM_ID" ] && [ -n "$BUNDLE_SWARM_ID" ] && [ "$EXISTING_SWARM_ID" != "$BUNDLE_SWARM_ID" ]; then
+                echo "[ERROR] Swarm ID mismatch: node=${EXISTING_SWARM_ID} bundle=${BUNDLE_SWARM_ID}. Refusing to cross-enroll." >&2
+                exit 1
+            fi
+        fi
+        if [ -n "$BUNDLE_SWARM_ID" ]; then
+            printf '%s\n' "$BUNDLE_SWARM_ID" > /etc/pipecat_swarm_id
+            chmod 644 /etc/pipecat_swarm_id
+            echo "[INFO] Bound node to swarm_id: ${BUNDLE_SWARM_ID}"
+        fi
+    fi
+
     echo "[INFO] Importing cluster credentials from $SOURCE_DIR..."
 
     # 1. Controller IP & Headscale Endpoint
@@ -119,7 +188,7 @@ if [ -n "$SOURCE_DIR" ]; then
         fi
         if [ -f "$SOURCE_DIR/nomad_cli.key.pem" ]; then
             cp "$SOURCE_DIR/nomad_cli.key.pem" /etc/nomad.d/tls/cli.key.pem
-            chmod 644 /etc/nomad.d/tls/cli.key.pem
+            chmod 640 /etc/nomad.d/tls/cli.key.pem
         fi
         if [ -f "$SOURCE_DIR/nomad_node.cert.pem" ]; then
             cp "$SOURCE_DIR/nomad_node.cert.pem" /etc/nomad.d/tls/cert.pem
@@ -160,11 +229,8 @@ EOF
         chmod 600 /etc/consul.d/consul.env
     fi
 
-    # Unmount if we mounted a USB partition
-    if [ -n "$MNT_DIR" ]; then
-        umount "$MNT_DIR" 2>/dev/null || true
-        rm -rf "$MNT_DIR"
-    fi
+    # Cleanup tmpfs decrypted bundle and unmount USB if mounted
+    cleanup_imprint_tmp
 
     echo "[INFO] Credential auto-enrollment completed successfully."
 else

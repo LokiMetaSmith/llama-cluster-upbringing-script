@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# ramos-enroll-gate - Physical-Key Enrollment Gate for Console-Only RAMOS
+# ==============================================================================
+# Decides whether a RAMOS-booted node is authorized for automated enrollment
+# into a specific swarm or must stay parked for manual provisioning (human
+# console or SSH agent).
+#
+# Never mutates disk or enrolls blindly:
+#   - No key / no CONFIGS bundle  -> MANUAL_REQUIRED (exit 0, warning banner)
+#   - Encrypted bundle, no token  -> MANUAL_REQUIRED (exit 0, warning banner)
+#   - swarm_id mismatch           -> MISMATCH        (exit 1, red error banner)
+#   - Key + valid matching bundle -> ENROLL          (exit 0, ok banner)
+#
+# Environment overrides (used for unit testing):
+#   RAMOS_KEYS_DIR         directory to inspect instead of /opt/cluster_keys
+#   RAMOS_NODE_SWARM_FILE  existing node swarm_id path (/etc/pipecat_swarm_id)
+#   RAMOS_TOKEN_PRESENT    "true" | "false" override hardware token detection
+#   RAMOS_SKIP_BLKID       "true" to skip USB blkid probing
+# ==============================================================================
+set -uo pipefail
+
+KEYS_DIR="${RAMOS_KEYS_DIR:-/opt/cluster_keys}"
+NODE_SWARM_FILE="${RAMOS_NODE_SWARM_FILE:-/etc/pipecat_swarm_id}"
+SKIP_BLKID="${RAMOS_SKIP_BLKID:-false}"
+
+ramos_status_set() {
+    local stage="$1" status="$2" message="${3:-}"
+    if command -v ramos-status >/dev/null 2>&1; then
+        ramos-status set "${stage}" "${status}" "${message}" >/dev/null 2>&1 || true
+    fi
+}
+
+detect_token() {
+    if [ -n "${RAMOS_TOKEN_PRESENT:-}" ]; then
+        [ "${RAMOS_TOKEN_PRESENT}" = "true" ]
+        return $?
+    fi
+    if command -v gpg >/dev/null 2>&1 && gpg --card-status >/dev/null 2>&1; then
+        return 0
+    fi
+    if command -v systemd-cryptenroll >/dev/null 2>&1 && \
+       systemd-cryptenroll --fido2-device=list 2>/dev/null | grep -qE '/dev/hidraw|/dev/fido'; then
+        return 0
+    fi
+    if command -v ykman >/dev/null 2>&1 && ykman info >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+CONFIGS_PART=""
+if [ "${SKIP_BLKID}" != "true" ] && command -v blkid >/dev/null 2>&1; then
+    CONFIGS_PART=$(blkid -L CONFIGS 2>/dev/null || true)
+fi
+
+SOURCE_KIND=""
+BUNDLE_SWARM_ID=""
+ENCRYPTED=false
+
+if [ -d "${KEYS_DIR}" ] && [ -f "${KEYS_DIR}/keychain_bundle.tar.gz.fido2.enc" ]; then
+    SOURCE_KIND="encrypted_bundle"
+    ENCRYPTED=true
+    [ -f "${KEYS_DIR}/swarm_id" ] && BUNDLE_SWARM_ID=$(tr -d ' \n\r' < "${KEYS_DIR}/swarm_id")
+elif [ -d "${KEYS_DIR}" ] && [ -f "${KEYS_DIR}/mesh_auth_key" ]; then
+    SOURCE_KIND="plaintext_bundle"
+    [ -f "${KEYS_DIR}/swarm_id" ] && BUNDLE_SWARM_ID=$(tr -d ' \n\r' < "${KEYS_DIR}/swarm_id")
+elif [ -n "${CONFIGS_PART}" ]; then
+    SOURCE_KIND="usb_configs"
+    ENCRYPTED=true
+fi
+
+# 1. No enrollment bundle anywhere -> park safely for manual provisioning
+if [ -z "${SOURCE_KIND}" ]; then
+    MSG="MANUAL_REQUIRED: No physical swarm key detected. Log in via console or SSH to provision."
+    ramos_status_set "VERDICT" "warning" "${MSG}"
+    echo "DECISION=MANUAL_REQUIRED"
+    echo "REASON=no_bundle"
+    echo "MESSAGE=${MSG}"
+    exit 0
+fi
+
+# 2. Encrypted bundle requires a physical hardware token
+if [ "${ENCRYPTED}" = "true" ] && ! detect_token; then
+    MSG="MANUAL_REQUIRED: Encrypted swarm bundle found but no physical key (YubiKey/FIDO2) attached."
+    ramos_status_set "VERDICT" "warning" "${MSG}"
+    echo "DECISION=MANUAL_REQUIRED"
+    echo "REASON=no_hardware_token"
+    echo "MESSAGE=${MSG}"
+    exit 0
+fi
+
+# 3. Enforce swarm_id binding against existing node identity
+if [ -n "${BUNDLE_SWARM_ID}" ] && [ -f "${NODE_SWARM_FILE}" ]; then
+    EXISTING_SWARM_ID=$(tr -d ' \n\r' < "${NODE_SWARM_FILE}")
+    if [ -n "${EXISTING_SWARM_ID}" ] && [ "${EXISTING_SWARM_ID}" != "${BUNDLE_SWARM_ID}" ]; then
+        MSG="MISMATCH: Node belongs to ${EXISTING_SWARM_ID} but key is bound to ${BUNDLE_SWARM_ID}. Refusing enrollment."
+        ramos_status_set "VERDICT" "error" "${MSG}"
+        echo "DECISION=MISMATCH"
+        echo "NODE_SWARM_ID=${EXISTING_SWARM_ID}"
+        echo "BUNDLE_SWARM_ID=${BUNDLE_SWARM_ID}"
+        echo "MESSAGE=${MSG}"
+        exit 1
+    fi
+fi
+
+# 4. Authorized to proceed with enrollment
+SWARM_LABEL="${BUNDLE_SWARM_ID:-default}"
+MSG="ENROLL: Authorized via ${SOURCE_KIND} for swarm ${SWARM_LABEL}."
+ramos_status_set "VERDICT" "ok" "${MSG}"
+echo "DECISION=ENROLL"
+echo "SOURCE=${SOURCE_KIND}"
+echo "SWARM_ID=${SWARM_LABEL}"
+echo "MESSAGE=${MSG}"
+exit 0

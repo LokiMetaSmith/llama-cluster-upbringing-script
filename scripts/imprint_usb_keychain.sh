@@ -20,7 +20,25 @@ NC='\033[0m'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 
-CONTROLLER_SSH="${1:-}"
+CONTROLLER_SSH=""
+SWARM_ID=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --swarm-id)
+            SWARM_ID="${2:-}"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--swarm-id <id>] [controller-ssh-host]"
+            exit 0
+            ;;
+        *)
+            CONTROLLER_SSH="$1"
+            shift
+            ;;
+    esac
+done
 
 echo -e "\n${BOLD}${CYAN}============================================================${NC}"
 echo -e "${BOLD}${CYAN} 🔐 Hardware-Backed USB Keychain Imprinting${NC}"
@@ -68,6 +86,19 @@ ENCRYPTED_DIR=$(mktemp -d /tmp/pipecat_keychain_enc_XXXXXX)
 
 echo -e "\n${BOLD}[1/3] Extracting cluster credentials from ${CONTROLLER_SSH}...${NC}"
 "${REPO_ROOT}/scripts/extract_cluster_keys.sh" --controller "$CONTROLLER_SSH" --output "$STAGING_DIR"
+
+# Bind the encrypted bundle to an explicit swarm identity so multi-swarm LANs
+# cannot accidentally cross-enroll a node into the wrong cluster.
+if [ -z "$SWARM_ID" ]; then
+    if [ -f "$STAGING_DIR/controller_ip" ]; then
+        SWARM_ID="swarm-$(tr -d '[:space:]' < "$STAGING_DIR/controller_ip" | tr '.:' '-')"
+    else
+        SWARM_ID="swarm-$(printf '%s' "$CONTROLLER_SSH" | tr -c 'a-zA-Z0-9_-' '-')"
+    fi
+fi
+printf '%s\n' "$SWARM_ID" > "$STAGING_DIR/swarm_id"
+chmod 644 "$STAGING_DIR/swarm_id"
+echo -e "Bound bundle to swarm_id: ${GREEN}${SWARM_ID}${NC}"
 
 echo -e "\n${BOLD}[2/3] Encrypting payload with Hardware Challenge / FIDO2 Touch Requirement...${NC}"
 # Archive and encrypt staging bundle

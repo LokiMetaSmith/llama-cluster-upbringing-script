@@ -1,0 +1,13 @@
+[Unit]
+Description=RAMOS read-only hardware audit and physical-key enrollment gate
+After=local-fs.target network-online.target ramos-status.service
+Wants=network-online.target
+ConditionPathExists=/usr/local/bin/ramos-enroll-gate
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'if [ -x /usr/local/bin/node-audit-report ]; then /usr/local/bin/node-audit-report --json-only >/run/ramos-status/audit.json || true; fi; /usr/local/bin/ramos-enroll-gate >/run/ramos-status/enroll-gate.env || true'
+
+[Install]
+WantedBy=multi-user.target

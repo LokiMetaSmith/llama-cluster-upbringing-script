@@ -142,3 +142,12 @@ Run `scripts/migrate_fido_keys.sh` to:
 1. Remove your old FIDO public key and append the new key to `group_vars/all.yaml`.
 2. Push the new key directly to the Consul KV store (e.g., `ssh-keys/admin-fido`).
 3. The cluster's built-in synchronization cron job will detect the new key in Consul and distribute it to all node `authorized_keys` files within 5 minutes, ensuring immediate access without requiring a full Ansible playbook run.
+
+### 5.4. Multi-Swarm Physical-Key Enrollment Gate (RAMOS)
+
+A single generic, swarm-agnostic console-only RAMOS image can serve multiple independent swarms on the same LAN without baking secrets into the PXE image or risking "first DHCP/PXE responder wins" cross-enrollment:
+
+1. **Read-only audit runs at boot (`ramos-audit.service`):** Executes `node-audit-report` and `ramos-enroll-gate`, updating the `tty1` status banner via `ramos-status`.
+2. **No physical key / no `CONFIGS` bundle (`MANUAL_REQUIRED`):** The node refuses to auto-install or auto-join either swarm. It displays its IP, MAC, and host state on `tty1` and waits for manual provisioning by a human (console keyboard/mouse) or an agent over SSH.
+3. **Physical key + encrypted bundle (`ENROLL`):** `imprint_usb_keychain.sh` embeds `swarm_id` into the credential bundle before encrypting it as `keychain_bundle.tar.gz.fido2.enc`. During enrollment, `00-usb-imprint.sh` decrypts the bundle exclusively into **tmpfs** (`/run/cluster_keys`, mode `0700`) — using a GPG YubiKey/smartcard when present or an interactive TTY passphrase fallback — and removes the tmpfs directory immediately on exit.
+4. **Swarm-identity binding (`MISMATCH`):** If `/etc/pipecat_swarm_id` already exists on the target node and differs from the bundle's `swarm_id`, enrollment **fails closed** with a red error banner on `tty1` rather than silently moving the node to another swarm.
