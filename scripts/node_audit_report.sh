@@ -34,6 +34,15 @@ done
 # --------------------------------------------------------------------------
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Update the console-only RAMOS visual status indicator when present.
+# Writes to /run/ramos-status/state (never stdout), so --json-only stays clean.
+ramos_status_set() {
+    local stage="$1" status="$2" message="${3:-}"
+    if have ramos-status; then
+        ramos-status set "${stage}" "${status}" "${message}" >/dev/null 2>&1 || true
+    fi
+}
+
 # --------------------------------------------------------------------------
 # Identity & control-plane discovery (no hardcoded IPs)
 # --------------------------------------------------------------------------
@@ -143,6 +152,7 @@ json_string_array() {
 # --------------------------------------------------------------------------
 # 1. Target disk discovery (read-only: never partition, never write)
 # --------------------------------------------------------------------------
+ramos_status_set AUDIT working "Discovering target disk and hardware..."
 TARGET_DISK=""
 if have lsblk; then
     # Prefer the disk that already carries the live root filesystem (the one we
@@ -368,6 +378,14 @@ elif [ "${FIRMWARE_OK}" -eq 0 ]; then
 else
     VERDICT="BOOT_CORE"
     VERDICT_REASON="Hardware, drivers and core version ${INSTALLED_VERSION} all verified current."
+fi
+
+if [ -n "${ROOT_PART_UNMOUNTABLE:-}" ]; then
+    ramos_status_set VERDICT error "${VERDICT_REASON}"
+elif [ "${VERDICT}" = "BOOT_CORE" ]; then
+    ramos_status_set VERDICT ok "${VERDICT_REASON}"
+else
+    ramos_status_set VERDICT warning "${VERDICT_REASON}"
 fi
 
 # --------------------------------------------------------------------------

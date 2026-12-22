@@ -1,0 +1,17 @@
+# --- CommandDeck GUI kiosk and fallback desktop ---
+#
+# Desktop ISO / installed-node profile ONLY.
+#
+# The PXE RAMOS is deliberately console-only: it is fetched over the network on
+# every recovery boot, and its job is to audit hardware and report a verdict.
+# Nothing here is required for that, so `build_iso.sh --profile ramos` omits
+# this list. CommandDeck itself runs under `cage` on the desktop profile; the
+# RAMOS shows status via `ramos-status` on the plain Linux console instead.
+sddm
+kde-plasma-desktop
+plasma-workspace
+cage
+python3-webview
+gir1.2-webkit2-4.1
+python3-gi
+python3-gi-cairo

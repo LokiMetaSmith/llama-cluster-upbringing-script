@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""ramos-status - visual status indicator for the console-only RAMOS.
+
+The maintenance image is deliberately console-only: no X, no Wayland
+compositor, no desktop. That removes the easy way to *show* an operator that
+something went wrong, so this tool renders an ANSI status panel straight onto
+the Linux console (tty1). It is pure stdlib and degrades to plain text when
+stdout is not a terminal, which keeps it usable in tests and over serial.
+
+Other components record progress by writing a small state file; this tool
+turns that into an at-a-glance colour-coded display and switches to a
+persistent full-screen banner when something fails.
+
+State file: /run/ramos-status/state  (KEY=VALUE lines)
+    STAGE    current boot/audit stage (free text)
+    STATUS   ok | working | warning | error
+    MESSAGE  human readable detail
+
+Usage:
+    ramos-status set STAGE STATUS [MESSAGE]   record progress
+    ramos-status ok|working|warning|error MSG set stage+status+message
+    ramos-status render                       draw the panel once
+    ramos-status watch [INTERVAL]             redraw until told to stop
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import sys
+import time
+
+STATE_DIR = "/run/ramos-status"
+STATE_FILE = os.path.join(STATE_DIR, "state")
+
+# Stages a RAMOS boot is expected to pass through. A stage only advances, so a
+# stuck boot is visible as a stage that never completes.
+STAGES = ("FETCH", "VERIFY", "AUDIT", "VERDICT")
+
+STATUS_ORDER = ("ok", "working", "warning", "error")
+
+# Console fonts are not guaranteed to cover box-drawing or emoji glyphs, so the
+# panel is drawn with ASCII only.
+COLORS = {
+    "ok": "\033[1;32m",       # bold green
+    "working": "\033[1;33m",  # bold amber
+    "warning": "\033[1;33m",  # bold amber
+    "error": "\033[1;97;41m",  # white on bright red
+    "dim": "\033[2;37m",
+    "bold": "\033[1m",
+    "reset": "\033[0m",
+}
+
+
+def _use_color(stream) -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def _read_state() -> dict:
+    state = {"STAGE": "", "STATUS": "working", "MESSAGE": ""}
+    try:
+        with open(STATE_FILE, encoding="utf-8") as handle:
+            for line in handle:
+                if "=" in line:
+                    key, _, value = line.partition("=")
+                    state[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return state
+
+
+def _write_state(stage: str, status: str, message: str) -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = f"{STATE_FILE}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(f"STAGE={stage}\nSTATUS={status}\nMESSAGE={message}\n")
+    os.replace(tmp, STATE_FILE)
+
+
+def _kernel() -> str:
+    try:
+        with open("/proc/sys/kernel/osrelease", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return "unknown"
+
+
+def _rule(width: int, char: str = "=") -> str:
+    return char * width
+
+
+def _banner_line(text: str, width: int) -> str:
+    inner = max(width - 4, 1)
+    return f"| {text[:inner]:<{inner}} |"
+
+
+def render(out=None, color: bool | None = None) -> str:
+    """Draw the status panel and return it as a string."""
+    out = out or sys.stdout
+    state = _read_state()
+    status = state.get("STATUS", "working")
+    if status not in STATUS_ORDER:
+        status = "working"
+
+    if color is None:
+        color = _use_color(out)
+
+    def paint(text: str, key: str) -> str:
+        if not color:
+            return text
+        return f"{COLORS[key]}{text}{COLORS['reset']}"
+
+    width = min(shutil.get_terminal_size((80, 24)).columns, 100)
+
+    lines: list[str] = []
+
+    # An error is the one state that must be unmissable, so it replaces the
+    # panel entirely with a full-width banner and stays until cleared.
+    if status == "error":
+        bar = _rule(width, "#")
+        lines.append(paint(bar, "error"))
+        lines.append(paint(_banner_line("!!  RAMOS ERROR  !!", width), "error"))
+        lines.append(paint(bar, "error"))
+        lines.append("")
+        for chunk in _wrap(state.get("MESSAGE") or "Unknown failure.", width - 2):
+            lines.append(f"  {chunk}")
+        lines.append("")
+        lines.append(f"  Stage reached: {state.get('STAGE') or 'unknown'}")
+        lines.append(f"  Host:          {socket.gethostname()}")
+        lines.append(f"  Kernel:        {_kernel()}")
+        lines.append("")
+        lines.append("  The maintenance image could not complete. Capture this")
+        lines.append("  screen before rebooting - it is not retained after restart.")
+        text = "\n".join(lines)
+        out.write(f"\033[H\033[2J{text}\n")
+        out.flush()
+        return text
+
+    lines.append(paint(_rule(width), "dim"))
+    lines.append(paint(_banner_line("PIPECAT RAMOS - MAINTENANCE ENVIRONMENT", width), "bold"))
+    lines.append(paint(_rule(width), "dim"))
+    lines.append("")
+    lines.append(f"  HOST    {socket.gethostname()}")
+    lines.append(f"  KERNEL  {_kernel()}")
+    lines.append(f"  STAGE   {state.get('STAGE') or '-'}")
+    lines.append("")
+
+    # Stage checklist: completed stages keep their tick, the active one is
+    # marked in progress, the rest are pending.
+    current = state.get("STAGE", "").upper()
+    reached = STAGES.index(current) if current in STAGES else len(STAGES)
+    # A completed run has passed every stage, including the final one.
+    done_all = status == "ok"
+    for index, stage in enumerate(STAGES):
+        if done_all or index < reached:
+            mark, label = "[x]", stage
+        elif index == reached:
+            mark, label = "[>]", f"{stage} ..."
+        else:
+            mark, label = "[ ]", stage
+        if index == reached and status != "ok":
+            line = f"  {mark} {label}"
+        else:
+            line = f"  {paint(mark, 'dim')} {label}"
+        lines.append(line)
+    lines.append("")
+
+    label = {
+        "ok": "STATUS: OK",
+        "working": "STATUS: WORKING",
+        "warning": "STATUS: WARNING",
+    }[status]
+    lines.append(paint(f"  {label}", status))
+    if state.get("MESSAGE"):
+        for chunk in _wrap(state["MESSAGE"], width - 2):
+            lines.append(f"    {chunk}")
+
+    text = "\n".join(lines)
+    out.write(f"\033[H\033[2J{text}\n")
+    out.flush()
+    return text
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    if width < 10:
+        width = 10
+    words = text.split()
+    if not words:
+        return [""]
+    chunks: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        if len(current) + 1 + len(word) <= width:
+            current = f"{current} {word}"
+        else:
+            chunks.append(current)
+            current = word
+    chunks.append(current)
+    return chunks
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+
+    command = argv[1]
+
+    if command == "set":
+        if len(argv) < 3:
+            print("usage: ramos-status set STAGE STATUS [MESSAGE]", file=sys.stderr)
+            return 2
+        stage = argv[2].upper()
+        status = argv[3].lower() if len(argv) > 3 else "working"
+        message = argv[4] if len(argv) > 4 else ""
+        _write_state(stage, status, message)
+        return 0
+
+    if command in ("ok", "working", "warning", "error"):
+        stage = os.environ.get("RAMOS_STAGE", "")
+        message = " ".join(argv[2:]) if len(argv) > 2 else ""
+        _write_state(stage, command, message)
+        return 0
+
+    if command == "render":
+        render()
+        return 0
+
+    if command == "watch":
+        interval = 1.0
+        if len(argv) > 2:
+            try:
+                interval = max(float(argv[2]), 0.2)
+            except ValueError:
+                pass
+        last = None
+        while True:
+            state = _read_state()
+            # An error is terminal for the display: keep the banner up so an
+            # operator who walks up to the machine sees it.
+            if state.get("STATUS") == "error" and last == "error":
+                time.sleep(interval)
+                continue
+            render()
+            last = state.get("STATUS")
+            time.sleep(interval)
+
+    print(f"unknown command: {command}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        sys.exit(0)

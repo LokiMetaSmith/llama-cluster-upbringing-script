@@ -1,0 +1,23 @@
+[Unit]
+Description=RAMOS visual status indicator (console-only)
+Documentation=file:///opt/pipecat-cluster/os-image/config/includes.chroot/usr/local/bin/ramos-status
+# Starting the display releases tty1; stopping it hands the console back to a
+# login prompt, so an operator is never locked out of the machine.
+Conflicts=getty@tty1.service
+After=local-fs.target network.target
+ConditionPathExists=/usr/local/bin/ramos-status
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ramos-status watch 1
+Restart=always
+RestartSec=2
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+# Never let a crashed display take the maintenance environment down with it.
+SuccessExitStatus=0 130
+
+[Install]
+WantedBy=multi-user.target

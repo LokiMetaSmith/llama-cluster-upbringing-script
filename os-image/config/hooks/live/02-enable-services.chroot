@@ -1,2 +1,5 @@
 #!/bin/sh
 systemctl enable pipecat-hostname.service
+if [ -f /etc/systemd/system/ramos-status.service ] && [ ! -f /etc/systemd/system/sddm.service ]; then
+    systemctl enable ramos-status.service
+fi

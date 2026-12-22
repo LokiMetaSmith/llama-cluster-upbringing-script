@@ -6,19 +6,21 @@ set -euo pipefail
 # --- Arguments ---
 KEEP_CACHE=0
 FLASH=0
+WITH_DESKTOP=0
 INJECT_DIR=""
 KEYS_BUNDLE=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -h|--help)
-            echo "Usage: ./build_iso.sh [--keep-cache] [--flash] [--inject <dir>] [--keys-bundle <dir>]"
+            echo "Usage: ./build_iso.sh [--keep-cache] [--with-desktop] [--flash] [--inject <dir>] [--keys-bundle <dir>]"
             echo ""
             echo "Builds a custom, bootable, headless Debian ISO for the Pipecat agent cluster."
             echo "Automatically spins up a Debian Trixie Docker container to ensure native live-build compatibility."
             echo ""
             echo "Options:"
             echo "  --keep-cache         Preserve the package cache and build artifacts to speed up subsequent runs"
+            echo "  --with-desktop       Include optional KDE Plasma / SDDM / CommandDeck kiosk desktop packages"
             echo "  --flash              Interactively select USB drives and flash the built ISO to them"
             echo "  --inject <dir>       Inject the contents of a directory into a new FAT32 CONFIGS partition on the USB drive (Linux only, implies --flash)"
             echo "  --keys-bundle <dir>  Pre-bundle cluster credential directory into /opt/cluster_keys inside the ISO for zero-touch auto-joining"
@@ -26,6 +28,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --keep-cache)
             KEEP_CACHE=1
+            shift
+            ;;
+        --with-desktop)
+            WITH_DESKTOP=1
             shift
             ;;
         --flash)
@@ -88,7 +94,22 @@ if [ ! -f /.dockerenv ]; then
 
     DOCKER_ARGS=""
     if [ "$KEEP_CACHE" -eq 1 ]; then
-        DOCKER_ARGS="--keep-cache"
+        DOCKER_ARGS="$DOCKER_ARGS --keep-cache"
+    fi
+    if [ "$WITH_DESKTOP" -eq 1 ]; then
+        DOCKER_ARGS="$DOCKER_ARGS --with-desktop"
+    fi
+
+    # Avoid sudo when the caller can already talk to the Docker daemon (e.g. docker group)
+    DOCKER_CMD=(docker)
+    if ! docker info >/dev/null 2>&1; then
+        DOCKER_CMD=(sudo docker)
+    fi
+
+    # Only allocate a pseudo-TTY when stdin is interactive
+    DOCKER_TTY=(-i)
+    if [ -t 0 ]; then
+        DOCKER_TTY=(-it)
     fi
 
     if [ -n "$KEYS_BUNDLE" ]; then
@@ -101,7 +122,7 @@ if [ ! -f /.dockerenv ]; then
     # Pass along DOCKER_ARGS ensuring we don't pass host-specific flashing args to the inner container build loop
     # Run this script inside a privileged container
     echo "Executing build inside debian:${DISTRIBUTION} container..."
-    sudo docker run --rm -it --privileged \
+    "${DOCKER_CMD[@]}" run --rm "${DOCKER_TTY[@]}" --privileged \
         -v "$BUILD_DIR/..:/opt/pipecat-cluster" \
         -w "/opt/pipecat-cluster/os-image" \
         "debian:${DISTRIBUTION}" \
@@ -321,11 +342,25 @@ echo "=== Injecting project files ==="
 # Explicitly install live-config inside the chroot so autologin functions correctly
 mkdir -p config/package-lists
 echo "live-boot live-config live-config-systemd ssh-import-id" > config/package-lists/live.list.chroot
+if [ "$WITH_DESKTOP" -eq 1 ] && [ -f "profiles/desktop.list.chroot" ]; then
+    echo "=== Including optional desktop profile (KDE Plasma / CommandDeck kiosk) ==="
+    cp profiles/desktop.list.chroot config/package-lists/desktop.list.chroot
+else
+    rm -f config/package-lists/desktop.list.chroot
+fi
 
 # Ensure the root of the repo is copied to /opt/pipecat-cluster
 # The `lb build` command automatically includes files placed in `config/includes.chroot/`
 mkdir -p config/includes.chroot/opt/pipecat-cluster
-rsync -a --exclude 'os-image' --exclude '.git' ../ config/includes.chroot/opt/pipecat-cluster/
+rsync -a \
+  --exclude 'os-image' \
+  --exclude '.git' \
+  --exclude '.venv' \
+  --exclude 'node_modules' \
+  --exclude '__pycache__' \
+  --exclude '.pytest_cache' \
+  --exclude 'pi-session-*.html' \
+  ../ config/includes.chroot/opt/pipecat-cluster/
 
 echo "=== Building the ISO (requires root privileges) ==="
 # Ensure user has sudo permissions, as live-build strictly requires root
@@ -356,13 +391,13 @@ if [ "$KEEP_CACHE" -eq 1 ]; then
         sudo rm -rf chroot binary .build \
             *.contents *.files *.packages *.modified_timestamps *.zsync.xz *.headers || true
         sudo rm -rf config/includes.chroot/opt/pipecat-cluster config/includes.chroot/opt/cluster_keys
-        sudo rm -f config/package-lists/live.list.chroot
+        sudo rm -f config/package-lists/live.list.chroot config/package-lists/desktop.list.chroot
     else
         lb clean || true
         rm -rf chroot binary .build \
             *.contents *.files *.packages *.modified_timestamps *.zsync.xz *.headers || true
         rm -rf config/includes.chroot/opt/pipecat-cluster config/includes.chroot/opt/cluster_keys
-        rm -f config/package-lists/live.list.chroot
+        rm -f config/package-lists/live.list.chroot config/package-lists/desktop.list.chroot
     fi
 else
     if [ "$(id -u)" -ne 0 ]; then
@@ -370,13 +405,13 @@ else
         sudo rm -rf chroot cache binary .build \
             *.contents *.files *.packages *.modified_timestamps *.zsync.xz *.headers || true
         sudo rm -rf config/includes.chroot/opt/pipecat-cluster config/includes.chroot/opt/cluster_keys
-        sudo rm -f config/package-lists/live.list.chroot
+        sudo rm -f config/package-lists/live.list.chroot config/package-lists/desktop.list.chroot
     else
         lb clean --purge || true
         rm -rf chroot cache binary .build \
             *.contents *.files *.packages *.modified_timestamps *.zsync.xz *.headers || true
         rm -rf config/includes.chroot/opt/pipecat-cluster config/includes.chroot/opt/cluster_keys
-        rm -f config/package-lists/live.list.chroot
+        rm -f config/package-lists/live.list.chroot config/package-lists/desktop.list.chroot
     fi
 fi
 
