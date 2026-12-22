@@ -83,6 +83,7 @@ telemetry {
 
 client {
   enabled = true
+  network_interface = "{{ nomad_network_interface | default('tailscale0') }}"
   servers = [
     {% for host in groups['controller_nodes'] %}
     "{% if hostvars[host]['cluster_ip'] is defined and hostvars[host]['cluster_ip'] %}{{ hostvars[host]['cluster_ip'] }}{% else %}127.0.0.1{% endif %}"{% if not loop.last %},{% endif %}
