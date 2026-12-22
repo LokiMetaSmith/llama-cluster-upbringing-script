@@ -76,6 +76,8 @@ show_help() {
     echo "  --ipmi-password <pass>       IPMI password for remote node recovery."
     echo "  --force-pxe                  Force the node to boot into PXE on reset during recovery."
     echo "  --pxe-server-ip <ip>         IP address of the PXE server to check before forcing PXE."
+    echo "  --build-ramos                Build and publish the console-only RAMOS PXE image to /var/www/html/live."
+    echo "  --ramos-with-desktop         Include optional Plasma/CommandDeck desktop packages when building RAMOS."
     echo ""
     echo "Autonomous Recovery Options (Opt-In):"
     echo "  By default, failures print diagnostics and run troubleshoot.py report without auto-editing."
@@ -112,6 +114,8 @@ IPMI_USER=""
 IPMI_PASSWORD=""
 FORCE_PXE=false
 PXE_SERVER_IP=""
+DO_BUILD_RAMOS=false
+RAMOS_WITH_DESKTOP=false
 CLI_AGENT_API_BASE=""
 CLI_AGENT_MODEL=""
 CLI_AGENT_API_KEY=""
@@ -527,6 +531,13 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
             ;;
         --force-pxe)
             FORCE_PXE=true
+            ;;
+        --build-ramos)
+            DO_BUILD_RAMOS=true
+            ;;
+        --ramos-with-desktop)
+            DO_BUILD_RAMOS=true
+            RAMOS_WITH_DESKTOP=true
             ;;
         --pxe-server-ip)
             NEXT_ARG="${ARGS[$((i+1))]}"
@@ -1070,6 +1081,83 @@ if [ "$DO_RECOVER_NODE" = true ]; then
     exit $?
 fi
 
+# --- RAMOS PXE Asset Helper ---
+ensure_ramos_pxe_assets() {
+    local force="${1:-false}"
+    local live_dir="/var/www/html/live"
+    local tftp_live_dir="/srv/tftp/live"
+    local iso_path="os-image/pipecat-installer-amd64.iso"
+
+    if [ ! -x "os-image/build_iso.sh" ]; then
+        echo "⚠️  os-image/build_iso.sh not found; skipping RAMOS build."
+        return 0
+    fi
+
+    local has_liveboot=false
+    if [ -f "${live_dir}/filesystem.squashfs" ] && [ -f "${live_dir}/initrd.img" ]; then
+        if (command -v lsinitramfs >/dev/null 2>&1 && lsinitramfs "${live_dir}/initrd.img" 2>/dev/null || \
+            (zcat "${live_dir}/initrd.img" 2>/dev/null || cat "${live_dir}/initrd.img") | cpio -t 2>/dev/null) \
+            | grep -qE 'scripts/live-boot|usr/lib/live'; then
+            has_liveboot=true
+        fi
+    fi
+
+    if [ "$force" != "true" ] && [ "$has_liveboot" = "true" ]; then
+        echo "✅ RAMOS PXE assets already present and live-boot capable (${live_dir})."
+        return 0
+    fi
+
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "⚠️  Docker not installed; skipping automatic RAMOS ISO build."
+        return 0
+    fi
+
+    echo -e "\n${BOLD}${CYAN}💿 Building RAMOS PXE image (console-only=$([ "$RAMOS_WITH_DESKTOP" = true ] && echo false || echo true))...${NC}"
+    local build_args=()
+    if [ "$RAMOS_WITH_DESKTOP" = true ]; then
+        build_args+=(--with-desktop)
+    fi
+    ./os-image/build_iso.sh "${build_args[@]}"
+
+    if [ ! -f "$iso_path" ]; then
+        echo "❌ Expected ISO not found at ${iso_path}"
+        return 1
+    fi
+
+    local mnt
+    mnt=$(mktemp -d)
+    sudo mkdir -p "$live_dir" "$tftp_live_dir"
+    sudo mount -o loop,ro "$iso_path" "$mnt"
+    local rc=0
+    sudo cp -f "$mnt/live/filesystem.squashfs" "${live_dir}/filesystem.squashfs.new" || rc=$?
+    sudo cp -f "$mnt/live/vmlinuz" "${live_dir}/vmlinuz.new" || rc=$?
+    sudo cp -f "$mnt/live/initrd.img" "${live_dir}/initrd.img.new" || rc=$?
+    if mountpoint -q "$mnt" 2>/dev/null; then
+        sudo umount "$mnt" || sudo umount -l "$mnt" || true
+    fi
+    if ! mountpoint -q "$mnt" 2>/dev/null; then
+        rmdir "$mnt" || true
+    fi
+    [ $rc -eq 0 ] || return $rc
+
+    if [ -f "${live_dir}/filesystem.squashfs" ]; then
+        sudo mv -f "${live_dir}/filesystem.squashfs" "${live_dir}/filesystem.squashfs.prev"
+    fi
+    sudo mv -f "${live_dir}/filesystem.squashfs.new" "${live_dir}/filesystem.squashfs"
+    sudo mv -f "${live_dir}/vmlinuz.new" "${live_dir}/vmlinuz"
+    sudo mv -f "${live_dir}/initrd.img.new" "${live_dir}/initrd.img"
+    sudo chmod 644 "${live_dir}/filesystem.squashfs" "${live_dir}/vmlinuz" "${live_dir}/initrd.img"
+    sudo cp -f "${live_dir}/vmlinuz" "${tftp_live_dir}/vmlinuz"
+    sudo cp -f "${live_dir}/initrd.img" "${tftp_live_dir}/initrd.img"
+    sudo chmod 644 "${tftp_live_dir}/vmlinuz" "${tftp_live_dir}/initrd.img"
+    echo "✅ Published RAMOS PXE assets to ${live_dir} and ${tftp_live_dir}."
+}
+
+if [ "$DO_BUILD_RAMOS" = true ]; then
+    ensure_ramos_pxe_assets true
+    exit $?
+fi
+
 # --- Execute Cleanup Actions ---
 # We execute these BEFORE everything else to ensure a clean slate if requested.
 
@@ -1219,6 +1307,11 @@ if [ $EXIT_CODE -eq 0 ]; then
     if [ "$DO_DRY_RUN" != true ] && [ -f "scripts/troubleshoot.py" ]; then
         echo -e "\n${BOLD}${CYAN}🩺 Running automated post-provisioning cluster health probe & self-healing...${NC}"
         python3 scripts/troubleshoot.py heal || true
+    fi
+
+    # Ensure console-only RAMOS PXE assets are present and live-boot capable on controllers
+    if [ "$DO_DRY_RUN" != true ] && [ -d "/srv/tftp" ] && [ -d "/var/www/html" ]; then
+        ensure_ramos_pxe_assets false || true
     fi
 
     # Mark the system as bootstrapped to prevent re-running the systemd service
