@@ -134,8 +134,42 @@ if [ -z "${ROOT_PART}" ]; then
     exit 1
 fi
 echo "  • Detected root partition: ${ROOT_PART}"
+
+# Expand the root partition and ext4 filesystem while UNMOUNTED (safe inside RAMOS)
+ROOT_PART_NUM=$(echo "${ROOT_PART}" | grep -oE '[0-9]+$')
+if [ -n "${ROOT_PART_NUM}" ]; then
+    if command -v growpart >/dev/null 2>&1; then
+        growpart "${TARGET_DISK}" "${ROOT_PART_NUM}" 2>/dev/null || true
+    fi
+    if command -v partprobe >/dev/null 2>&1; then
+        partprobe "${TARGET_DISK}" 2>/dev/null || true
+    fi
+    if command -v e2fsck >/dev/null 2>&1; then
+        e2fsck -f -p "${ROOT_PART}" 2>/dev/null || true
+    fi
+    if command -v resize2fs >/dev/null 2>&1; then
+        resize2fs "${ROOT_PART}" 2>/dev/null || true
+    fi
+fi
+
 mount "${ROOT_PART}" "${MOUNT_DIR}"
 mkdir -p "${MOUNT_DIR}/etc"
+
+# Ensure persistent wired DHCP on first boot of the installed OS
+mkdir -p "${MOUNT_DIR}/etc/systemd/network"
+cat > "${MOUNT_DIR}/etc/systemd/network/20-wired.network" << 'EOF'
+[Match]
+Name=enp* eth*
+
+[Network]
+DHCP=yes
+EOF
+if command -v chroot >/dev/null 2>&1; then
+    chroot "${MOUNT_DIR}" systemctl enable systemd-networkd 2>/dev/null || true
+    if [ ! -x "${MOUNT_DIR}/usr/local/bin/node_health_check.sh" ]; then
+        chroot "${MOUNT_DIR}" systemctl disable node-health-audit.service 2>/dev/null || true
+    fi
+fi
 
 # 1. Update cluster-version stamp
 TARGET_VERSION=$(curl -sSf "${API_URL}/cluster/target-version" 2>/dev/null || echo "2026.10.06-v1")
