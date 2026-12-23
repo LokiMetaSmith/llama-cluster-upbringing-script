@@ -116,14 +116,26 @@ fi
 # 5. Post-Flash Machine Identity & Secrets Injection
 # ------------------------------------------------------------------------------
 echo "[5/6] Injecting unique machine identity, hostname, and keys..."
-if echo "${TARGET_DISK}" | grep -qE "nvme|mmcblk"; then
-    ROOT_PART="${TARGET_DISK}p2"
-else
-    ROOT_PART="${TARGET_DISK}2"
-fi
-
 MOUNT_DIR=$(mktemp -d)
+ROOT_PART=""
+for p in $(lsblk -lpno NAME,TYPE "${TARGET_DISK}" 2>/dev/null | awk '$2=="part" {print $1}'); do
+    if mount -o ro "${p}" "${MOUNT_DIR}" 2>/dev/null; then
+        if [ -f "${MOUNT_DIR}/etc/os-release" ] || [ -d "${MOUNT_DIR}/etc" ]; then
+            ROOT_PART="${p}"
+            umount "${MOUNT_DIR}"
+            break
+        fi
+        umount "${MOUNT_DIR}"
+    fi
+done
+if [ -z "${ROOT_PART}" ]; then
+    echo "[!] FATAL: Could not locate root partition containing /etc on ${TARGET_DISK}."
+    rmdir "${MOUNT_DIR}" 2>/dev/null || true
+    exit 1
+fi
+echo "  • Detected root partition: ${ROOT_PART}"
 mount "${ROOT_PART}" "${MOUNT_DIR}"
+mkdir -p "${MOUNT_DIR}/etc"
 
 # 1. Update cluster-version stamp
 TARGET_VERSION=$(curl -sSf "${API_URL}/cluster/target-version" 2>/dev/null || echo "2026.10.06-v1")
