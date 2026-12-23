@@ -319,6 +319,15 @@ profile_system() {
         echo -e "Role explicitly set to: ${CYAN}${ROLE}${NC}"
     fi
 
+    # Honor controller IP staged by physical-key enrollment (/etc/pipecat_controller_ip)
+    if [ -z "$CONTROLLER_IP" ] && [ -f /etc/pipecat_controller_ip ]; then
+        CONTROLLER_IP=$(tr -d ' \n\r' < /etc/pipecat_controller_ip)
+        if [ -n "$CONTROLLER_IP" ]; then
+            echo -e "${GREEN}✅ Using controller IP from /etc/pipecat_controller_ip: ${CONTROLLER_IP}${NC}"
+            PROCESSED_ARGS+=("--controller-ip" "$CONTROLLER_IP")
+        fi
+    fi
+
     # Network Discovery & Role Fallback
     if [ "$ROLE" = "worker" ] && [ -z "$CONTROLLER_IP" ] && [ "$DO_STATUS" != true ]; then
         if find_controller; then
@@ -538,6 +547,14 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
         --ramos-with-desktop)
             DO_BUILD_RAMOS=true
             RAMOS_WITH_DESKTOP=true
+            ;;
+        --controller-ip)
+            NEXT_ARG="${ARGS[$((i+1))]}"
+            if [[ -n "$NEXT_ARG" && ! "$NEXT_ARG" =~ ^- ]]; then
+                CONTROLLER_IP="$NEXT_ARG"
+                PROCESSED_ARGS+=("--controller-ip" "$CONTROLLER_IP")
+                SKIP_NEXT=true
+            fi
             ;;
         --pxe-server-ip)
             NEXT_ARG="${ARGS[$((i+1))]}"
