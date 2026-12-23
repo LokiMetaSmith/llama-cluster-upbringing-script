@@ -129,11 +129,197 @@
             text-shadow: 0 0 10px #238636;
         }
 
+        /* --- Machine Grid & Resource Treemap Overlay --- */
+        #cluster-view-tabs {
+            position: fixed;
+            top: 14px;
+            right: 20px;
+            z-index: 40;
+            display: flex;
+            gap: 6px;
+            background: rgba(13, 17, 23, 0.92);
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 4px;
+            font-family: monospace;
+        }
+        #cluster-view-tabs button {
+            background: transparent;
+            border: 1px solid transparent;
+            color: #c9d1d9;
+            padding: 5px 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            cursor: pointer;
+            font-family: monospace;
+        }
+        #cluster-view-tabs button.active {
+            background: #238636;
+            color: #ffffff;
+            border-color: #2ea043;
+        }
+        #machine-grid-panel {
+            position: fixed;
+            inset: 0;
+            z-index: 30;
+            display: none;
+            background: #0d1117;
+            color: #c9d1d9;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            overflow-y: auto;
+            padding: 58px 24px 28px;
+            box-sizing: border-box;
+        }
+        #machine-grid-panel.active { display: block; }
+        .mg-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 16px;
+            padding: 10px 14px;
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            font-size: 12px;
+        }
+        .mg-toolbar button, .mg-toolbar a {
+            background: #21262d;
+            color: #c9d1d9;
+            border: 1px solid #30363d;
+            border-radius: 4px;
+            padding: 4px 10px;
+            font-size: 11px;
+            cursor: pointer;
+            text-decoration: none;
+            font-family: inherit;
+        }
+        .mg-toolbar button.active {
+            background: #1f6feb;
+            border-color: #388bfd;
+            color: #fff;
+        }
+        .mg-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+            gap: 16px;
+        }
+        .mg-card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 14px;
+            position: relative;
+        }
+        .mg-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 8px;
+            gap: 8px;
+        }
+        .mg-badge {
+            font-size: 10px;
+            padding: 2px 6px;
+            border-radius: 10px;
+            border: 1px solid #30363d;
+            margin-left: 4px;
+        }
+        .mg-badge-ok { background: rgba(35, 134, 54, 0.25); color: #7ee787; border-color: #238636; }
+        .mg-badge-leader { background: rgba(31, 111, 235, 0.25); color: #79c0ff; border-color: #388bfd; }
+        .mg-badge-warn { background: rgba(210, 153, 34, 0.25); color: #d29922; border-color: #9e6a03; }
+        .mg-bar {
+            height: 6px;
+            background: #21262d;
+            border-radius: 3px;
+            overflow: hidden;
+            margin: 3px 0 6px;
+        }
+        .mg-bar-fill { height: 100%; background: #3fb950; }
+        .mg-treemap {
+            position: relative;
+            width: 100%;
+            height: 220px;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-top: 8px;
+        }
+        .mg-tile {
+            position: absolute;
+            box-sizing: border-box;
+            border: 1px solid #0d1117;
+            padding: 3px 5px;
+            overflow: hidden;
+            font-size: 10px;
+            line-height: 1.25;
+            color: #ffffff;
+            cursor: default;
+            transition: opacity 0.2s ease, outline-color 0.2s ease;
+        }
+        .mg-tile-running { background: #238636; }
+        .mg-tile-pending, .mg-tile-starting { background: #9e6a03; }
+        .mg-tile-failed { background: #da3633; }
+        .mg-tile-free { background: #21262d; color: #8b949e; }
+        .mg-tile.spider-ping {
+            outline: 2px solid #58a6ff;
+            outline-offset: -2px;
+            z-index: 5;
+            filter: brightness(1.35);
+        }
+        .mg-sparks {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-top: 8px;
+            font-size: 10px;
+            color: #8b949e;
+        }
+        .mg-spark-box {
+            background: #0d1117;
+            border: 1px solid #21262d;
+            border-radius: 4px;
+            padding: 4px 6px;
+        }
+
     </style>
 </head>
 <body>
 
     <canvas id="canvas"></canvas>
+
+    <!-- View Switcher: Mesh Graph vs Machine Grid & Resource Treemap -->
+    <div id="cluster-view-tabs" role="tablist" aria-label="Cluster visualization views">
+        <button id="tab-mesh" type="button" class="active" role="tab" aria-selected="true" onclick="switchClusterView('mesh')">Mesh Graph</button>
+        <button id="tab-machines" type="button" role="tab" aria-selected="false" onclick="switchClusterView('machines')">Machine Grid</button>
+    </div>
+
+    <!-- Machine Grid & SpaceMonger-style Resource Map -->
+    <div id="machine-grid-panel" aria-label="Machine Grid and Resource Allocation Map">
+        <div class="mg-toolbar">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="color:#58a6ff; font-size:13px;">CLUSTER MACHINE GRID</strong>
+                <span id="mg-summary" style="color:#8b949e;">Loading machines...</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="color:#8b949e;">Tile by:</span>
+                <button id="mg-metric-mem" type="button" class="active" onclick="setTreemapMetric('mem_mb')">RAM (MB)</button>
+                <button id="mg-metric-cpu" type="button" onclick="setTreemapMetric('cpu_mhz')">CPU (MHz)</button>
+                <span style="color:#8b949e; margin-left:6px;">Window:</span>
+                <button type="button" data-win="15m" onclick="setHistoryWindow('15m')">15m</button>
+                <button type="button" data-win="1h" class="active" onclick="setHistoryWindow('1h')">1h</button>
+                <button type="button" data-win="6h" onclick="setHistoryWindow('6h')">6h</button>
+                <button type="button" data-win="24h" onclick="setHistoryWindow('24h')">24h</button>
+                <button type="button" onclick="spiderPingAll()" style="margin-left:6px; border-color:#388bfd; color:#79c0ff;">Spider Ping All</button>
+                <a id="mg-prom-link" href="http://100.64.0.1:9090" target="_blank" rel="noopener noreferrer">Prometheus ↗</a>
+                <a id="mg-graf-link" href="http://100.64.0.1:3000" target="_blank" rel="noopener noreferrer">Grafana ↗</a>
+                <a href="/monitor">Monitor</a>
+            </div>
+        </div>
+        <div id="mg-grid" class="mg-grid"></div>
+    </div>
 
     <!-- Accessible shadow container for keyboard-only users to discover and navigate nodes -->
     <div id="accessible-nodes-list" role="listbox" aria-label="Active Cluster Nodes list" style="position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden;"></div>
@@ -1300,6 +1486,210 @@
         window.addEventListener('resize', resize);
         resize();
         animate();
+
+        // --- Machine Grid, SpaceMonger Treemap, Spider Ping & Prometheus Sparklines ---
+        let mgActiveView = 'mesh';
+        let mgMetric = 'mem_mb';
+        let mgWindow = '1h';
+        let mgMachinesData = null;
+        let mgHistoryData = null;
+        let mgRefreshTimer = null;
+
+        function switchClusterView(view) {
+            mgActiveView = view;
+            document.getElementById('tab-mesh').classList.toggle('active', view === 'mesh');
+            document.getElementById('tab-machines').classList.toggle('active', view === 'machines');
+            document.getElementById('tab-mesh').setAttribute('aria-selected', String(view === 'mesh'));
+            document.getElementById('tab-machines').setAttribute('aria-selected', String(view === 'machines'));
+            document.getElementById('machine-grid-panel').classList.toggle('active', view === 'machines');
+            if (view === 'machines') {
+                loadMachineGrid();
+                if (!mgRefreshTimer) mgRefreshTimer = setInterval(() => {
+                    if (mgActiveView === 'machines' && !document.hidden) loadMachineGrid();
+                }, 10000);
+            }
+        }
+
+        function setTreemapMetric(metric) {
+            mgMetric = metric;
+            document.getElementById('mg-metric-mem').classList.toggle('active', metric === 'mem_mb');
+            document.getElementById('mg-metric-cpu').classList.toggle('active', metric === 'cpu_mhz');
+            if (mgMachinesData) renderMachineGrid(mgMachinesData);
+        }
+
+        function setHistoryWindow(win) {
+            mgWindow = win;
+            document.querySelectorAll('#machine-grid-panel [data-win]').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.win === win);
+            });
+            loadMachineHistory();
+        }
+
+        async function loadMachineGrid() {
+            try {
+                const apiKey = localStorage.getItem('api_key') || '';
+                const headers = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+                const res = await fetch('/api/cluster/machines', { headers });
+                if (!res.ok) return;
+                mgMachinesData = await res.json();
+                if (mgMachinesData.prometheus_url) document.getElementById('mg-prom-link').href = mgMachinesData.prometheus_url;
+                if (mgMachinesData.grafana_url) document.getElementById('mg-graf-link').href = mgMachinesData.grafana_url;
+                renderMachineGrid(mgMachinesData);
+                loadMachineHistory();
+            } catch (err) {
+                console.warn('Machine grid fetch failed:', err);
+            }
+        }
+
+        async function loadMachineHistory() {
+            try {
+                const apiKey = localStorage.getItem('api_key') || '';
+                const headers = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+                const res = await fetch(`/api/cluster/machines/history?window=${encodeURIComponent(mgWindow)}`, { headers });
+                if (!res.ok) return;
+                mgHistoryData = await res.json();
+                if (mgMachinesData) renderSparklines(mgMachinesData);
+            } catch (err) {
+                console.warn('Prometheus history fetch failed:', err);
+            }
+        }
+
+        // Binary-split proportional treemap layout (SpaceMonger-style)
+        function layoutTreemap(items, x, y, w, h) {
+            const total = items.reduce((sum, it) => sum + it.value, 0);
+            if (!items.length || total <= 0 || w <= 0 || h <= 0) return [];
+            if (items.length === 1) return [{ ...items[0], x, y, w, h }];
+            let acc = 0;
+            let split = 0;
+            for (let i = 0; i < items.length; i++) {
+                acc += items[i].value;
+                if (acc >= total / 2 || i === items.length - 2) {
+                    split = i + 1;
+                    break;
+                }
+            }
+            const left = items.slice(0, split);
+            const right = items.slice(split);
+            const ratio = left.reduce((s, it) => s + it.value, 0) / total;
+            if (w >= h) {
+                const lw = w * ratio;
+                return layoutTreemap(left, x, y, lw, h).concat(layoutTreemap(right, x + lw, y, w - lw, h));
+            } else {
+                const lh = h * ratio;
+                return layoutTreemap(left, x, y, w, lh).concat(layoutTreemap(right, x, y + lh, w, h - lh));
+            }
+        }
+
+        function renderMachineGrid(payload) {
+            const machines = payload.machines || [];
+            const grid = document.getElementById('mg-grid');
+            const summary = document.getElementById('mg-summary');
+            const totalSvcs = machines.reduce((s, m) => s + (m.services || []).length, 0);
+            const controllers = machines.filter(m => m.raft).length;
+            summary.textContent = `${machines.length} machines (${controllers} controllers) · ${totalSvcs} active allocations`;
+
+            grid.innerHTML = machines.map(m => {
+                const memCap = Math.max(m.capacity.mem_mb || 0, 1);
+                const cpuCap = Math.max(m.capacity.cpu_mhz || 0, 1);
+                const memPct = Math.min(100, Math.round(((m.allocated.mem_mb || 0) / memCap) * 100));
+                const cpuPct = Math.min(100, Math.round(((m.allocated.cpu_mhz || 0) / cpuCap) * 100));
+                const raftBadge = m.raft
+                    ? `<span class="mg-badge ${m.raft === 'leader' ? 'mg-badge-leader' : 'mg-badge-ok'}">${escapeHtmlCluster(m.role)} · ${escapeHtmlCluster(m.raft)}</span>`
+                    : `<span class="mg-badge">${escapeHtmlCluster(m.role)}</span>`;
+                const statusBadge = `<span class="mg-badge ${m.status === 'ready' ? 'mg-badge-ok' : 'mg-badge-warn'}">${escapeHtmlCluster(m.status)}</span>`;
+
+                const cap = mgMetric === 'mem_mb' ? memCap : cpuCap;
+                const used = mgMetric === 'mem_mb' ? (m.allocated.mem_mb || 0) : (m.allocated.cpu_mhz || 0);
+                const unit = mgMetric === 'mem_mb' ? 'MB' : 'MHz';
+                const items = (m.services || []).map(s => ({
+                    ...s,
+                    value: Math.max(s[mgMetric] || 0, Math.round(cap * 0.008)),
+                    isFree: false,
+                })).sort((a, b) => b.value - a.value);
+                const freeVal = Math.max(cap - used, 0);
+                if (freeVal > 0) {
+                    items.push({ id: 'free headroom', status: 'free', mem_mb: memCap - (m.allocated.mem_mb || 0), cpu_mhz: cpuCap - (m.allocated.cpu_mhz || 0), value: freeVal, isFree: true });
+                }
+                const rects = layoutTreemap(items, 0, 0, 100, 100);
+                const tilesHtml = rects.map(r => {
+                    const cls = r.isFree ? 'mg-tile-free' : `mg-tile-${r.status}`;
+                    const showText = r.w > 10 && r.h > 10;
+                    const title = r.isFree
+                        ? `Free headroom: ${r.mem_mb} MB RAM / ${r.cpu_mhz} MHz CPU`
+                        : `${r.id} [${r.status}] · ${r.mem_mb} MB · ${r.cpu_mhz} MHz (${Math.round(((r[mgMetric] || 0) / cap) * 100)}%)`;
+                    return `<div class="mg-tile ${cls}" data-node="${escapeHtmlCluster(m.id)}" data-svc="${escapeHtmlCluster(r.id)}" title="${escapeHtmlCluster(title)}" style="left:${r.x}%;top:${r.y}%;width:${r.w}%;height:${r.h}%;">${showText ? `<div><strong>${escapeHtmlCluster(r.id)}</strong></div><div style="opacity:.85">${r[mgMetric] || 0} ${unit}</div>` : ''}</div>`;
+                }).join('');
+
+                return `<div class="mg-card" id="mg-card-${escapeHtmlCluster(m.id)}">
+                    <div class="mg-card-header">
+                        <div>
+                            <strong style="font-size:14px;color:#f0f6fc;">${escapeHtmlCluster(m.name)}</strong>${raftBadge}${statusBadge}
+                            <div style="font-size:11px;color:#8b949e;margin-top:2px;">${escapeHtmlCluster(m.ip || 'no-ip')} · ${escapeHtmlCluster(m.id)} · ${(m.services || []).length} allocations</div>
+                        </div>
+                        <button type="button" onclick="spiderPingNode('${escapeHtmlCluster(m.id)}')" style="background:#21262d;border:1px solid #30363d;color:#79c0ff;border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;font-family:inherit;">Ping</button>
+                    </div>
+                    <div style="font-size:11px;color:#8b949e;">RAM ${m.allocated.mem_mb || 0} / ${m.capacity.mem_mb || 0} MB (${memPct}%)</div>
+                    <div class="mg-bar"><div class="mg-bar-fill" style="width:${memPct}%;background:${memPct > 85 ? '#f85149' : (memPct > 65 ? '#d29922' : '#3fb950')};"></div></div>
+                    <div style="font-size:11px;color:#8b949e;">CPU ${m.allocated.cpu_mhz || 0} / ${m.capacity.cpu_mhz || 0} MHz (${cpuPct}%)</div>
+                    <div class="mg-bar"><div class="mg-bar-fill" style="width:${cpuPct}%;background:${cpuPct > 85 ? '#f85149' : (cpuPct > 65 ? '#d29922' : '#58a6ff')};"></div></div>
+                    <div class="mg-treemap">${tilesHtml}</div>
+                    <div class="mg-sparks">
+                        <div class="mg-spark-box"><div>CPU % (${mgWindow})</div><div id="spark-cpu-${escapeHtmlCluster(m.id)}">loading...</div></div>
+                        <div class="mg-spark-box"><div>RAM % (${mgWindow})</div><div id="spark-mem-${escapeHtmlCluster(m.id)}">loading...</div></div>
+                    </div>
+                </div>`;
+            }).join('');
+
+            if (mgHistoryData) renderSparklines(mgMachinesData);
+        }
+
+        function buildSparklineSvg(values, color) {
+            if (!values || !values.length) return '<span style="color:#484f58;">no Prometheus data</span>';
+            const w = 180, h = 28;
+            const pts = values.map((v, i) => {
+                const x = values.length === 1 ? w / 2 : (i / (values.length - 1)) * w;
+                const y = h - (Math.max(0, Math.min(100, v)) / 100) * (h - 2) - 1;
+                return `${x.toFixed(1)},${y.toFixed(1)}`;
+            }).join(' ');
+            const last = values[values.length - 1].toFixed(1);
+            return `<div style="display:flex;align-items:center;gap:6px;"><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex:1;max-width:180px;"><polyline fill="none" stroke="${color}" stroke-width="1.5" points="${pts}"/></svg><strong style="color:${color};">${last}%</strong></div>`;
+        }
+
+        function matchSeriesForMachine(seriesList, machine) {
+            if (!Array.isArray(seriesList)) return [];
+            const found = seriesList.find(s => {
+                const inst = String((s.metric && s.metric.instance) || '');
+                return (machine.ip && inst.startsWith(machine.ip)) || (machine.name && inst.includes(machine.name));
+            });
+            if (!found || !Array.isArray(found.values)) return [];
+            return found.values.map(pair => parseFloat(pair[1])).filter(n => Number.isFinite(n));
+        }
+
+        function renderSparklines(payload) {
+            (payload.machines || []).forEach(m => {
+                const cpuEl = document.getElementById(`spark-cpu-${m.id}`);
+                const memEl = document.getElementById(`spark-mem-${m.id}`);
+                if (cpuEl) cpuEl.innerHTML = buildSparklineSvg(matchSeriesForMachine(mgHistoryData && mgHistoryData.cpu, m), '#58a6ff');
+                if (memEl) memEl.innerHTML = buildSparklineSvg(matchSeriesForMachine(mgHistoryData && mgHistoryData.mem, m), '#3fb950');
+            });
+        }
+
+        function spiderPingNode(nodeId) {
+            const tiles = Array.from(document.querySelectorAll(`.mg-tile[data-node="${nodeId}"]:not(.mg-tile-free)`));
+            tiles.forEach((tile, idx) => {
+                setTimeout(() => {
+                    tile.classList.add('spider-ping');
+                    setTimeout(() => tile.classList.remove('spider-ping'), 380);
+                }, idx * 140);
+            });
+        }
+
+        function spiderPingAll() {
+            if (!mgMachinesData) return;
+            (mgMachinesData.machines || []).forEach((m, idx) => {
+                setTimeout(() => spiderPingNode(m.id), idx * 260);
+            });
+        }
 
         // Global Context Switching via Ctrl+1..5
         document.addEventListener('keydown', (e) => {

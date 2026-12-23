@@ -1184,6 +1184,208 @@ async def get_cluster_topology(
     return JSONResponse(content=topology)
 
 
+_MACHINES_CACHE_TTL = 5.0
+_machines_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _build_machines_payload(
+    nomad_nodes: List[Dict[str, Any]],
+    nomad_allocs: List[Dict[str, Any]],
+    nomad_raft: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Assemble per-machine capacity, allocation, and tiled service entries."""
+    raft_by_ip: Dict[str, str] = {}
+    if isinstance(nomad_raft, dict):
+        for srv in nomad_raft.get("Servers") or []:
+            if not isinstance(srv, dict):
+                continue
+            addr = str(srv.get("Address") or "").split(":")[0]
+            if not addr:
+                continue
+            if srv.get("Leader"):
+                raft_by_ip[addr] = "leader"
+            elif srv.get("Voter"):
+                raft_by_ip[addr] = "voter"
+            else:
+                raft_by_ip[addr] = "follower"
+
+    allocs_by_node: Dict[str, List[Dict[str, Any]]] = {}
+    for alloc in nomad_allocs:
+        if not isinstance(alloc, dict):
+            continue
+        nid = str(alloc.get("NodeID") or "")
+        if not nid:
+            continue
+        cstatus = str(alloc.get("ClientStatus") or "unknown").lower()
+        if cstatus not in ("running", "pending", "starting"):
+            continue
+        res = alloc.get("AllocatedResources") or {}
+        shared = res.get("Shared") or {}
+        tasks = res.get("Tasks") or {}
+        cpu_mhz = 0
+        mem_mb = 0
+        if isinstance(tasks, dict) and tasks:
+            for t_res in tasks.values():
+                if not isinstance(t_res, dict):
+                    continue
+                cpu_cfg = t_res.get("Cpu") or {}
+                mem_cfg = t_res.get("Memory") or {}
+                cpu_mhz += int(cpu_cfg.get("CpuShares") or 0)
+                mem_mb += int(mem_cfg.get("MemoryMB") or 0)
+        else:
+            legacy = alloc.get("Resources") or {}
+            cpu_mhz = int(legacy.get("CPU") or 0)
+            mem_mb = int(legacy.get("MemoryMB") or 0)
+        disk_mb = int(shared.get("DiskMB") or 0)
+        allocs_by_node.setdefault(nid, []).append(
+            {
+                "id": str(alloc.get("JobID") or alloc.get("Name") or "unknown"),
+                "group": str(alloc.get("TaskGroup") or ""),
+                "alloc_id": str(alloc.get("ID") or "")[:8],
+                "status": cstatus,
+                "cpu_mhz": cpu_mhz,
+                "mem_mb": mem_mb,
+                "disk_mb": disk_mb,
+            }
+        )
+
+    machines: List[Dict[str, Any]] = []
+    for node in nomad_nodes:
+        if not isinstance(node, dict):
+            continue
+        nid = str(node.get("ID") or "")
+        name = str(node.get("Name") or nid[:8])
+        status = str(node.get("Status") or "unknown").lower()
+        ip = str(node.get("Address") or "")
+        meta = node.get("Meta") or {}
+        node_res = node.get("NodeResources") or {}
+        cpu_cap = int(((node_res.get("Cpu") or {}).get("CpuShares")) or 0)
+        mem_cap = int(((node_res.get("Memory") or {}).get("MemoryMB")) or 0)
+        disk_cap = int(((node_res.get("Disk") or {}).get("DiskMB")) or 0)
+        if not cpu_cap and not mem_cap:
+            legacy_res = node.get("Resources") or {}
+            cpu_cap = int(legacy_res.get("CPU") or 0)
+            mem_cap = int(legacy_res.get("MemoryMB") or 0)
+            disk_cap = int(legacy_res.get("DiskMB") or 0)
+
+        services = sorted(
+            allocs_by_node.get(nid, []),
+            key=lambda s: (s.get("mem_mb", 0), s.get("cpu_mhz", 0)),
+            reverse=True,
+        )
+        alloc_cpu = sum(int(s.get("cpu_mhz") or 0) for s in services)
+        alloc_mem = sum(int(s.get("mem_mb") or 0) for s in services)
+        raft_role = raft_by_ip.get(ip)
+        node_role = "controller" if raft_role else str(meta.get("node_role") or "client")
+
+        machines.append(
+            {
+                "id": nid[:8],
+                "full_id": nid,
+                "name": name,
+                "ip": ip,
+                "status": status,
+                "eligibility": str(node.get("SchedulingEligibility") or "eligible"),
+                "role": node_role,
+                "raft": raft_role,
+                "capacity": {"cpu_mhz": cpu_cap, "mem_mb": mem_cap, "disk_mb": disk_cap},
+                "allocated": {"cpu_mhz": alloc_cpu, "mem_mb": alloc_mem},
+                "services": services,
+            }
+        )
+
+    machines.sort(key=lambda m: (0 if m.get("raft") == "leader" else (1 if m.get("raft") else 2), m["name"]))
+    prom_host = os.getenv("PROMETHEUS_HOST", os.getenv("CLUSTER_IP", "100.64.0.1"))
+    return {
+        "machines": machines,
+        "prometheus_url": format_url("http", prom_host, int(os.getenv("PROMETHEUS_PORT", "9090"))),
+        "grafana_url": format_url("http", prom_host, int(os.getenv("GRAFANA_PORT", "3000"))),
+        "timestamp": time.time(),
+    }
+
+
+@app.get(
+    "/api/cluster/machines",
+    summary="Get Per-Machine Resource Allocation and Service Tiles",
+    tags=["System"],
+)
+async def get_cluster_machines(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Return physical/virtual cluster machines with CPU/RAM capacity and allocated services."""
+    now = time.time()
+    if _machines_cache["data"] is not None and (now - _machines_cache["ts"]) < _MACHINES_CACHE_TTL:
+        return JSONResponse(content=_machines_cache["data"])
+
+    nodes_res, allocs_res, raft_res = await asyncio.gather(
+        _nomad_api_get("/v1/nodes?resources=true"),
+        _nomad_api_get("/v1/allocations?resources=true"),
+        _nomad_api_get("/v1/operator/raft/configuration"),
+        return_exceptions=True,
+    )
+    payload = _build_machines_payload(
+        nomad_nodes=nodes_res if isinstance(nodes_res, list) else [],
+        nomad_allocs=allocs_res if isinstance(allocs_res, list) else [],
+        nomad_raft=raft_res if isinstance(raft_res, dict) else None,
+    )
+    _machines_cache["ts"] = now
+    _machines_cache["data"] = payload
+    return JSONResponse(content=payload)
+
+
+@app.get(
+    "/api/cluster/machines/history",
+    summary="Get Prometheus CPU/Memory History per Machine",
+    tags=["System"],
+)
+async def get_cluster_machines_history(
+    window: str = "1h",
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Query Prometheus for CPU and memory utilization series over a selectable window."""
+    windows = {
+        "15m": (900, "15s"),
+        "1h": (3600, "60s"),
+        "6h": (21600, "300s"),
+        "24h": (86400, "900s"),
+    }
+    seconds, step = windows.get(window, windows["1h"])
+    end_ts = int(time.time())
+    start_ts = end_ts - seconds
+    prom_host = os.getenv("PROMETHEUS_HOST", os.getenv("CLUSTER_IP", "100.64.0.1"))
+    prom_port = int(os.getenv("PROMETHEUS_PORT", "9090"))
+    base = format_url("http", prom_host, prom_port)
+
+    cpu_q = '100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)'
+    mem_q = '(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100'
+
+    async def _query(expr: str) -> List[Dict[str, Any]]:
+        try:
+            resp = await service_discovery_client.get(
+                f"{base}/api/v1/query_range",
+                params={"query": expr, "start": start_ts, "end": end_ts, "step": step},
+                timeout=4.0,
+            )
+            if resp.status_code == 200:
+                body = resp.json()
+                return (body.get("data") or {}).get("result") or []
+        except Exception as exc:
+            logging.debug(f"Prometheus history query failed: {exc}")
+        return []
+
+    cpu_series, mem_series = await asyncio.gather(_query(cpu_q), _query(mem_q))
+    return JSONResponse(
+        content={
+            "window": window if window in windows else "1h",
+            "prometheus_url": base,
+            "cpu": cpu_series,
+            "mem": mem_series,
+        }
+    )
+
+
 @app.get(
     "/api/self-improve/status",
     summary="Get Self-Improve Loops Status",
