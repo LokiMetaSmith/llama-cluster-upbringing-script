@@ -20,3 +20,6 @@ all:
         pipecat-18n693:
           ansible_host: 100.64.0.3
           lan_ip: 192.168.1.227
+        pipecat-jawhaw:
+          ansible_host: 100.64.0.4
+          lan_ip: 192.168.1.223
