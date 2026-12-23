@@ -118,6 +118,15 @@ def test_node_audit_script_is_read_only():
     assert "mount -o ro" in text
 
 
+def test_node_audit_distinguishes_missing_disk_from_blank_disk():
+    """A present target disk with no root partition must report UPDATE_CORE,
+    not 'No non-removable target disk detected'."""
+    text = AUDIT_SCRIPT.read_text()
+    assert 'elif [ -z "${TARGET_DISK}" ]; then' in text
+    assert 'elif [ -z "${ROOT_PART}" ]; then' in text
+    assert "no root partition found; install required." in text
+
+
 def test_node_audit_script_derives_addresses_dynamically():
     """No hardcoded controller IPs: the agent discovers the control plane and
     must not fall back to a baked-in LAN address."""

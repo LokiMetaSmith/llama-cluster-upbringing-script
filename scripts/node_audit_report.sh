@@ -357,9 +357,12 @@ fi
 if [ ${RUNNING_IN_RAM} -eq 0 ]; then
     VERDICT="BOOT_CORE"
     VERDICT_REASON="Already running from the installed core OS; no recovery needed."
-elif [ -z "${ROOT_PART}" ]; then
+elif [ -z "${TARGET_DISK}" ]; then
     VERDICT="STAY_IN_RAM"
     VERDICT_REASON="No non-removable target disk detected; nothing to boot into."
+elif [ -z "${ROOT_PART}" ]; then
+    VERDICT="UPDATE_CORE"
+    VERDICT_REASON="Target disk ${TARGET_DISK} detected, but no root partition found; install required."
 elif [ -n "${ROOT_PART_UNMOUNTABLE:-}" ]; then
     VERDICT="UPDATE_CORE"
     VERDICT_REASON="Root filesystem on ${ROOT_PART} could not be mounted read-only; re-image required."
