@@ -558,6 +558,23 @@ def run_playbook(playbook_path, extra_vars, tags, verbose_level, dry_run=False):
         sys.exit(return_code)
 
     print(f"{Colors.OKGREEN}✅ Task '{playbook_path}' completed successfully.{Colors.ENDC}")
+    # Guard against silent no-ops where Ansible matched zero tasks (e.g. stale --tags)
+    if captured_lines:
+        recap_seen = False
+        recap_has_hosts = False
+        for raw_line in captured_lines:
+            stripped = raw_line.strip()
+            if stripped.startswith("PLAY RECAP"):
+                recap_seen = True
+                continue
+            if recap_seen and stripped and ":" in stripped and "ok=" in stripped:
+                recap_has_hosts = True
+                break
+        if recap_seen and not recap_has_hosts:
+            print_warning(
+                f"Task '{playbook_path}' matched zero hosts/tasks in PLAY RECAP "
+                "(check --tags or inventory)."
+            )
 
 def wait_for_async_tasks():
     """Waits for any background Ansible async tasks to complete."""

@@ -387,7 +387,7 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
             DO_STATUS=true
             ;;
         --cluster-only)
-            PROCESSED_ARGS+=("--tags" "upbringing,nomad,consul,system")
+            PROCESSED_ARGS+=("--tags" "common,core-infra,docker,nomad,consul,nomad-client,system,system_deps,gpu_setup,tpm_ssh,rsync,sudo,user")
             ;;
         --build-only)
             PROCESSED_ARGS+=("--tags" "build,images,models")
@@ -1310,13 +1310,22 @@ python3 scripts/provisioning.py "${PROCESSED_ARGS[@]}"
 EXIT_CODE=$?
 
 if [ $EXIT_CODE -eq 0 ]; then
-    # Pre-deployment verification for pipecatapp Nomad job
-    if [ "$DO_DRY_RUN" != true ] && [ -x "scripts/test_nomad_deploy.sh" ]; then
+    # Pre-deployment verification for pipecatapp Nomad job (controller only)
+    IS_WORKER=false
+    for ((i=0; i<${#PROCESSED_ARGS[@]}; i++)); do
+        if [ "${PROCESSED_ARGS[$i]}" = "worker" ] && [ $i -gt 0 ] && [ "${PROCESSED_ARGS[$((i-1))]}" = "--role" ]; then
+            IS_WORKER=true
+            break
+        fi
+    done
+    if [ "$DO_DRY_RUN" != true ] && [ "$IS_WORKER" != true ] && [ -x "scripts/test_nomad_deploy.sh" ] && command -v nomad >/dev/null 2>&1; then
         echo -e "\n${BOLD}${CYAN}🩺 Running pre-deployment verification for Nomad job...${NC}"
         ./scripts/test_nomad_deploy.sh || {
             echo -e "\n${RED}❌ Pre-deployment verification failed. Aborting bootstrap.${NC}"
             exit 1
         }
+    elif [ "$IS_WORKER" = true ]; then
+        echo -e "\n${CYAN}ℹ️  Skipping controller Nomad job pre-deployment check on worker node.${NC}"
     fi
     echo -e "\n${GREEN}✨ Bootstrap complete.${NC}"
 
