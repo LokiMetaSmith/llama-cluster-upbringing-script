@@ -57,15 +57,24 @@
         cache_valid_time: 3600
       become: yes
 
-    - name: Add NVIDIA Container Toolkit GPG Key
-      ansible.builtin.apt_key:
+    - name: Ensure /etc/apt/keyrings directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+      become: yes
+
+    - name: Download NVIDIA Container Toolkit GPG Key (signed-by keyring)
+      ansible.builtin.get_url:
         url: https://nvidia.github.io/libnvidia-container/gpgkey
-        state: present
+        dest: /etc/apt/keyrings/nvidia-container-toolkit.asc
+        mode: '0644'
       become: yes
 
     - name: Add NVIDIA Container Toolkit Repository
       ansible.builtin.apt_repository:
-        repo: "deb https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /"
+        repo: "deb [signed-by=/etc/apt/keyrings/nvidia-container-toolkit.asc] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /"
+        filename: nvidia-container-toolkit
         state: present
       become: yes
 
