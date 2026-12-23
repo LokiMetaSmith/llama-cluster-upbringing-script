@@ -6,6 +6,11 @@ label local
   menu label ^Boot from Local Hard Drive (Default)
   localboot 0
 
+label live-audit
+  menu label ^Autonomous Health Audit & Recovery (RAMOS)
+  kernel live/vmlinuz
+  append initrd=live/initrd.img boot=live components live-config.username=pipecatapp live-config.user-fullname=PipecatApp fetch=http://{{ pxe_server_ip | default(ansible_facts.default_ipv4.address | default(ansible_default_ipv4.address | default('192.168.1.148'))) }}:{{ pxe_http_port | default(8093) }}/live/filesystem.squashfs quiet net.ifnames=0
+
 label debian-auto
   menu label ^Automated Debian 12 Netboot Installer (Hands-Free)
   kernel debian-installer/amd64/linux
