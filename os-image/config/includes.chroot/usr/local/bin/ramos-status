@@ -26,8 +26,10 @@ Usage:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
+import subprocess
 import sys
 import time
 
@@ -86,6 +88,154 @@ def _kernel() -> str:
             return handle.read().strip()
     except OSError:
         return "unknown"
+
+
+def _run_cmd(args: list[str], timeout: float = 2.0) -> str:
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _read_first_line(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.readline().strip()
+    except OSError:
+        return ""
+
+
+def _read_kv_file(path: str) -> dict[str, str]:
+    data: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                data[key.strip()] = value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return data
+
+
+def _network_info() -> list[str]:
+    """Summarize non-loopback IPv4 addresses, default route, and controller."""
+    lines: list[str] = []
+    addr_out = _run_cmd(["ip", "-4", "-o", "addr", "show"])
+    ifaces: list[str] = []
+    for row in addr_out.splitlines():
+        parts = row.split()
+        if len(parts) >= 4 and parts[1] != "lo":
+            ifaces.append(f"{parts[1]}={parts[3]}")
+    lines.append(f"    ifaces:     {', '.join(ifaces) if ifaces else 'none (no IPv4)'}")
+
+    gw_out = _run_cmd(["ip", "-4", "route", "show", "default"])
+    gw = "none"
+    if gw_out:
+        match = re.search(r"\bvia\s+(\S+)", gw_out)
+        if match:
+            gw = match.group(1)
+    lines.append(f"    gateway:    {gw}")
+
+    controller = _read_first_line("/etc/pipecat_controller_ip")
+    if not controller:
+        cmdline = _read_first_line("/proc/cmdline")
+        match = re.search(r"fetch=https?://([^:/\s]+)", cmdline)
+        if match:
+            controller = match.group(1)
+    lines.append(f"    controller: {controller or 'unknown'}")
+    return lines
+
+
+def _swarm_info() -> list[str]:
+    """Summarize enrolled/staged swarm identities and enrollment gate verdict."""
+    lines: list[str] = []
+    enrolled = _read_first_line("/etc/pipecat_swarm_id")
+    staged = _read_first_line("/opt/cluster_keys/swarm_id")
+    lines.append(f"    enrolled:   {enrolled or 'none'}")
+    lines.append(f"    key bundle: {staged or 'none'}")
+
+    gate = _read_kv_file(os.path.join(STATE_DIR, "enroll-gate.env"))
+    if gate:
+        verdict = gate.get("ENROLL_DECISION") or gate.get("ENROLL_MODE") or "unknown"
+        swarm_id = gate.get("ENROLL_SWARM_ID") or ""
+        reason = gate.get("ENROLL_REASON") or ""
+        detail = " | ".join(part for part in (verdict, swarm_id, reason) if part)
+        lines.append(f"    gate:       {detail}")
+    else:
+        lines.append("    gate:       pending")
+    return lines
+
+
+def _ssh_config_effective() -> dict[str, str]:
+    """Read key sshd settings from sshd_config and sshd_config.d drop-ins."""
+    cfg = {"port": "22", "passwordauthentication": "default", "permitrootlogin": "default"}
+    paths = ["/etc/ssh/sshd_config"]
+    dropin = "/etc/ssh/sshd_config.d"
+    if os.path.isdir(dropin):
+        try:
+            for name in sorted(os.listdir(dropin)):
+                if name.endswith(".conf"):
+                    paths.append(os.path.join(dropin, name))
+        except OSError:
+            pass
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                for line in handle:
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    parts = stripped.split(None, 1)
+                    if len(parts) == 2:
+                        k = parts[0].lower()
+                        if k in cfg:
+                            cfg[k] = parts[1].strip()
+        except OSError:
+            continue
+    return cfg
+
+
+def _ssh_info() -> list[str]:
+    """Summarize sshd status, config, authorized_keys count, and host key."""
+    lines: list[str] = []
+    state = _run_cmd(["systemctl", "is-active", "ssh"]) or _run_cmd(["systemctl", "is-active", "sshd"]) or "unknown"
+    cfg = _ssh_config_effective()
+    lines.append(
+        f"    service:    {state} | port={cfg['port']} "
+        f"| pass_auth={cfg['passwordauthentication']} | root={cfg['permitrootlogin']}"
+    )
+
+    ak_counts: list[str] = []
+    for user, path in (
+        ("pipecatapp", "/home/pipecatapp/.ssh/authorized_keys"),
+        ("root", "/root/.ssh/authorized_keys"),
+    ):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                count = sum(
+                    1
+                    for row in handle
+                    if row.strip() and not row.strip().startswith("#")
+                )
+            ak_counts.append(f"{user}={count}")
+        except OSError:
+            continue
+    lines.append(f"    auth keys:  {', '.join(ak_counts) if ak_counts else 'none'}")
+
+    fp_out = _run_cmd(["ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub"])
+    fp = fp_out.split()[1] if len(fp_out.split()) >= 2 else "unavailable"
+    lines.append(f"    host key:   {fp}")
+    return lines
 
 
 def _rule(width: int, char: str = "=") -> str:
@@ -177,6 +327,14 @@ def render(out=None, color: bool | None = None) -> str:
     if state.get("MESSAGE"):
         for chunk in _wrap(state["MESSAGE"], width - 2):
             lines.append(f"    {chunk}")
+
+    lines.append("")
+    lines.append(paint("  NETWORK", "bold"))
+    lines.extend(_network_info())
+    lines.append(paint("  SWARM", "bold"))
+    lines.extend(_swarm_info())
+    lines.append(paint("  SSH", "bold"))
+    lines.extend(_ssh_info())
 
     text = "\n".join(lines)
     out.write(f"\033[H\033[2J{text}\n")

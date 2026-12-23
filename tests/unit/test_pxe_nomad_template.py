@@ -79,7 +79,7 @@ def test_pxe_boot_ipxe_and_dhcp_templates():
         }
     })
     assert 'http://10.0.0.1:8093/boot.ipxe' in dhcp_result, "DHCP config must serve iPXE URL with pxe_http_port"
-    assert 'filename "undionly.kpxe";' in dhcp_result, "DHCP config must default BIOS clients to undionly.kpxe"
+    assert 'filename "pxelinux.0";' in dhcp_result, "DHCP config must default Legacy BIOS clients to pxelinux.0"
 
     ipxe_template = j2_env.get_template('boot.ipxe.j2')
     ipxe_result = ipxe_template.render({
