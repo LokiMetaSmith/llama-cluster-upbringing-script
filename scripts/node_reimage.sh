@@ -21,10 +21,27 @@ if [ -z "${TARGET_DISK}" ]; then
     exit 1
 fi
 
-SERVER_IP=$(ip route show default | awk '/default/ {print $3}' | head -n1)
-if [ -z "${SERVER_IP}" ]; then
-    SERVER_IP="192.168.1.148"
+# Resolve PXE asset server IP and port: explicit env override > /proc/cmdline fetch= URL > default gateway.
+HTTP_PORT="${PXE_HTTP_PORT:-}"
+SERVER_IP="${PXE_SERVER_IP:-${CONTROL_PLANE_IP:-}}"
+if [ -r /proc/cmdline ]; then
+    FETCH_URL=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^fetch=//p' | head -n1)
+    if [ -n "${FETCH_URL}" ]; then
+        if [ -z "${SERVER_IP}" ]; then
+            SERVER_IP=$(echo "${FETCH_URL}" | sed -E 's|^https?://([^/:]+).*|\1|')
+        fi
+        if [ -z "${HTTP_PORT}" ] && echo "${FETCH_URL}" | grep -qE '^https?://[^/:]+:[0-9]+'; then
+            HTTP_PORT=$(echo "${FETCH_URL}" | sed -E 's|^https?://[^/:]+:([0-9]+).*|\1|')
+        fi
+    fi
 fi
+if [ -z "${SERVER_IP}" ]; then
+    SERVER_IP=$(ip route show default | awk '/default/ {print $3}' | head -n1)
+fi
+if [ -z "${SERVER_IP}" ]; then
+    SERVER_IP="192.168.1.216"
+fi
+HTTP_PORT="${HTTP_PORT:-8093}"
 API_URL="http://${SERVER_IP}:8007/api"
 
 DEFAULT_IFACE=$(ip route show default | awk '{print $5}' | head -n1)
@@ -62,7 +79,7 @@ curl -s -X POST "${API_URL}/cluster/evict" \
 echo "[3/6] Streaming image to target disk: ${TARGET_DISK}..."
 
 # First check if raw zstd stream image exists on controller
-GOLDEN_IMAGE_URL="http://${SERVER_IP}/images/debian-golden-node.img.zst"
+GOLDEN_IMAGE_URL="http://${SERVER_IP}:${HTTP_PORT}/images/debian-golden-node.img.zst"
 IMAGE_FOUND=false
 
 if curl -sI -f "${GOLDEN_IMAGE_URL}" >/dev/null 2>&1; then
@@ -81,7 +98,7 @@ else
     # Chainload the automated netboot preseed installer kernel
     exec /usr/bin/kexec -l "/var/www/html/debian/linux" \
         --initrd="/var/www/html/debian/initrd.gz" \
-        --command-line="auto=true priority=critical url=http://${SERVER_IP}/preseed.cfg netcfg/choose_interface=auto net.ifnames=0 biosdevname=0 --" 2>/dev/null || reboot
+        --command-line="auto=true priority=critical url=http://${SERVER_IP}:${HTTP_PORT}/preseed.cfg netcfg/choose_interface=auto net.ifnames=0 biosdevname=0 --" 2>/dev/null || reboot
 fi
 
 # ------------------------------------------------------------------------------
