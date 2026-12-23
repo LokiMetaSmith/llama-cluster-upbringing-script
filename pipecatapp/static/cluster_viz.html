@@ -124,7 +124,7 @@
     <script>
         (async function() {
         // --- 1. State & Config ---
-        const SCENE_SCALE = 0.1; // Scale down d3 coordinates to VR space
+        const SCENE_SCALE = 0.22; // Scale d3 coordinates cleanly into VR space
         const GRAPH_CONTAINER = document.getElementById('graph-container');
         const LOG_TEXT = document.getElementById('log-panel-text');
         const STATS_TEXT = document.getElementById('stats-panel-text');
@@ -284,22 +284,26 @@
                 throw new Error("D3 library failed to load.");
             }
 
-            // D3 Init
-            simulation = d3.forceSimulation()
-                .numDimensions(3)
-                .force('link', d3.forceLink().id(d => d.id).distance(40)) // Default distance
-                .force('charge', d3.forceManyBody().strength(-100))      // Repulsion
-                .force('center', d3.forceCenter(0, 50, 0))               // Center slightly up
-                .force('y', d3.forceY(20).strength(0.1));                // Keep somewhat grounded
+            // D3 Init (with NaN-safe fallback to deterministic 3D group rings)
+            simulation = d3.forceSimulation();
+            if (typeof simulation.numDimensions === 'function') {
+                simulation.numDimensions(3);
+            }
+            simulation
+                .force('link', d3.forceLink().id(d => d.id).distance(75)) // Wide link distance
+                .force('charge', d3.forceManyBody().strength(-320))      // Strong repulsion
+                .force('center', d3.forceCenter(0, 18, 0))
+                .force('y', d3.forceY ? d3.forceY(18).strength(0.08) : null);
 
             simulation.on('tick', () => {
-                // Update A-Frame Entities positions
+                // Update A-Frame Entities positions (skip non-finite coords so cubes never collapse at 0,0,0)
                 nodes.forEach(node => {
                     const el = nodeEntities[node.id];
-                    if (el) {
+                    if (el && Number.isFinite(node.x) && Number.isFinite(node.y)) {
+                        const zVal = Number.isFinite(node.z) ? node.z : (node._ringZ || 0);
                         const x = node.x * SCENE_SCALE;
-                        const y = Math.max(0.5, node.y * SCENE_SCALE);
-                        const z = node.z * SCENE_SCALE;
+                        const y = Math.max(1.0, node.y * SCENE_SCALE);
+                        const z = zVal * SCENE_SCALE;
 
                         el.object3D.position.set(x, y, z);
 
@@ -312,9 +316,12 @@
 
                 links.forEach(link => {
                     const line = link._entity;
-                    if (line) {
-                        const start = { x: link.source.x * SCENE_SCALE, y: link.source.y * SCENE_SCALE, z: link.source.z * SCENE_SCALE };
-                        const end = { x: link.target.x * SCENE_SCALE, y: link.target.y * SCENE_SCALE, z: link.target.z * SCENE_SCALE };
+                    if (line && link.source && link.target &&
+                        Number.isFinite(link.source.x) && Number.isFinite(link.target.x)) {
+                        const sz = Number.isFinite(link.source.z) ? link.source.z : (link.source._ringZ || 0);
+                        const tz = Number.isFinite(link.target.z) ? link.target.z : (link.target._ringZ || 0);
+                        const start = { x: link.source.x * SCENE_SCALE, y: Math.max(1.0, link.source.y * SCENE_SCALE), z: sz * SCENE_SCALE };
+                        const end = { x: link.target.x * SCENE_SCALE, y: Math.max(1.0, link.target.y * SCENE_SCALE), z: tz * SCENE_SCALE };
 
                         line.setAttribute('line', {
                             start: start,
@@ -472,10 +479,36 @@
                     });
                 }
 
+                // Spread nodes deterministically on 3D group rings first so nothing stacks at (0,0,0)
+                const groupOrder = Object.keys(GROUPS);
+                const byGroup = {};
+                nodes.forEach(n => {
+                    const g = byGroup[n.group] || (byGroup[n.group] = []);
+                    g.push(n);
+                });
+                groupOrder.forEach((gName, gIdx) => {
+                    const list = byGroup[gName] || [];
+                    const ringRadius = 10 + gIdx * 3.8; // meters in A-Frame space
+                    const yMeters = 1.6 + (gIdx % 3) * 2.8;
+                    list.forEach((n, idx) => {
+                        const angle = (idx / Math.max(list.length, 1)) * Math.PI * 2 + gIdx * 0.4;
+                        const wx = Math.cos(angle) * ringRadius;
+                        const wz = Math.sin(angle) * ringRadius - 6;
+                        if (!Number.isFinite(n._ringZ)) {
+                            n.x = wx / SCENE_SCALE;
+                            n.y = yMeters / SCENE_SCALE;
+                            n.z = wz / SCENE_SCALE;
+                            n._ringZ = n.z;
+                        }
+                        const el = nodeEntities[n.id];
+                        if (el) el.object3D.position.set(wx, yMeters, wz);
+                    });
+                });
+
                 // Restart simulation with new data
                 simulation.nodes(nodes);
                 simulation.force('link').links(links);
-                simulation.alpha(0.3).restart();
+                simulation.alpha(0.18).restart();
 
                 updateStatsPanel(metrics);
                 LOADING.style.display = 'none';
@@ -513,9 +546,9 @@
             const text = document.createElement('a-text');
             text.setAttribute('value', node.id);
             text.setAttribute('align', 'center');
-            text.setAttribute('position', '0 1.2 0');
+            text.setAttribute('position', '0 1.25 0');
             text.setAttribute('side', 'double');
-            text.setAttribute('scale', '2 2 2');
+            text.setAttribute('scale', '0.9 0.9 0.9');
             el.appendChild(text);
 
             GRAPH_CONTAINER.appendChild(el);
