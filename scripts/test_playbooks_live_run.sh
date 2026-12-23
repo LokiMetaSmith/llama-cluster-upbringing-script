@@ -5,7 +5,7 @@ set -e
 PLAYBOOKS=(
     "tests/playbooks/e2e-tests.yaml"
     "playbooks/heal_job.yaml"
-    "playbooks/promote_controller.yaml"
+    "playbooks/promote_to_controller.yaml"
 )
 
 # Find the ansible-playbook executable

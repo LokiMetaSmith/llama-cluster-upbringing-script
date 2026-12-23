@@ -78,7 +78,7 @@ run_playbook_checks() {
           # Each argument is a separate element in the array
           extra_args=("-e" "target_user=jules")
           ;;
-        "promote_controller.yaml")
+        "promote_to_controller.yaml")
           extra_args=("-e" "worker_hostname=worker1")
           ;;
         "deploy_app.yaml")
