@@ -309,12 +309,23 @@ class CommandDeckAPIHandler(BaseHTTPRequestHandler):
                 if action == "bootstrap":
                     role = params.get("role", "all")
                     user = params.get("user", "pipecatapp")
-                    controller_ip = params.get("controller_ip", "")
+                    controller_ip = params.get("controller_ip", "").strip()
+                    if not controller_ip and os.path.isfile("/etc/pipecat_controller_ip"):
+                        try:
+                            with open("/etc/pipecat_controller_ip", encoding="utf-8") as cf:
+                                controller_ip = cf.read().strip()
+                        except OSError:
+                            pass
                     tags = params.get("tags", "")
 
                     cmd = ["./bootstrap.sh", "--role", role, "--user", user, "--yes"]
-                    if role == "worker" and controller_ip:
+                    if controller_ip:
                         cmd.extend(["--controller-ip", controller_ip])
+                    agent_api_base = params.get("agent_api_base") or os.environ.get("AGENT_API_BASE", "").strip()
+                    if not agent_api_base and controller_ip:
+                        agent_api_base = f"http://{controller_ip}:8081/v1"
+                    if agent_api_base:
+                        cmd.extend(["--agent-api-base", agent_api_base])
                     if tags:
                         cmd.extend(["--tags", tags])
 

@@ -885,15 +885,19 @@ body {
 @keyframes pulse-dot {
     0% {
         opacity: 0.4;
-        box-shadow: 0 0 2px currentColor;
     }
     50% {
         opacity: 1;
-        box-shadow: 0 0 10px currentColor;
     }
     100% {
         opacity: 0.4;
-        box-shadow: 0 0 2px currentColor;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
     }
 }
 

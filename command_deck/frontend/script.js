@@ -207,7 +207,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- 7. Real-Time Logs Polling ---
     function startLogPolling() {
         if (pollInterval) clearInterval(pollInterval);
-        pollInterval = setInterval(pollLogsAndStatus, 500);
+        pollInterval = setInterval(pollLogsAndStatus, 2000);
     }
 
     function stopLogPolling() {
