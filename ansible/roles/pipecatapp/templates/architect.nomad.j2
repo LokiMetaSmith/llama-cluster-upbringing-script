@@ -37,16 +37,32 @@ job "architect" {
       EXTERNAL_EXPERTS_CONFIG = "{{ external_experts_config | to_json | replace('\"', '\\\"') }}"
       OPENAI_API_KEY         = "{{ openai_api_key }}"
       OPENROUTER_API_KEY     = "{{ openrouter_api_key }}"
-      MEMORY_SERVICE_URL     = "http://{{ cluster_ip }}:{{ memory_service_port | default(8000) }}"
       CONSUL_HOST            = "{{ cluster_ip }}"
       CONSUL_PORT            = "{{ consul_http_port }}"
       CONSUL_HTTP_TOKEN      = "{{ consul_bootstrap_token | default('') }}"
       ROUTER_PORT            = "{{ router_port }}"
-      LLAMA_API_URL          = "http://{{ cluster_ip }}:{{ router_port }}/v1"
       MAIN_API_SERVICE_NAME = "llama-api-main"
       WORKFLOW_FILE         = "/app/workflows/architect_loop.yaml"
       PRIMARY_MODEL         = "gemma"
       FALLBACK_MODEL        = "olmo"
+    }
+
+    template {
+      destination = "local/service_urls.env"
+      env         = true
+      change_mode = "restart"
+      data        = <<EOT
+{% raw %}{{- with service "memory-service" }}{{- with index . 0 }}
+MEMORY_SERVICE_URL=http://{{ .Address }}:{{ .Port }}
+{{- end }}{{- else }}
+{% endraw %}MEMORY_SERVICE_URL=http://{{ cluster_ip }}:{{ memory_service_port | default(8000) }}
+{% raw %}{{- end }}
+{{- with service "moe-gateway" }}{{- with index . 0 }}
+LLAMA_API_URL=http://{{ .Address }}:{{ .Port }}/v1
+{{- end }}{{- else }}
+{% endraw %}LLAMA_API_URL=http://{{ cluster_ip }}:{{ router_port }}/v1
+{% raw %}{{- end }}{% endraw %}
+EOT
     }
     {% endset %}
 

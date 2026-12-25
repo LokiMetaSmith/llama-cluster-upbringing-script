@@ -45,6 +45,7 @@ nomad_version: "1.7.7"
 nomad_namespace: "default"
 nomad_jobs_dir: "/opt/nomad/jobs"
 nomad_volumes_dir: "/opt/nomad/volumes"
+nomad_stateful_host: "pipecat"
 nomad_tls_dir: "/etc/nomad.d/tls"
 # Standard environment for ALL unprivileged Nomad CLI tasks (Ansible command/shell tasks
 # running the nomad binary). Uses the dedicated CLI credentials (cli.cert.pem/cli.key.pem),

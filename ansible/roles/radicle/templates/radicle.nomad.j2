@@ -2,6 +2,11 @@ job "radicle" {
   datacenters = ["dc1"]
   type        = "service"
 
+  constraint {
+    attribute = "${attr.unique.hostname}"
+    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  }
+
   group "radicle-seed" {
     count = 1
 

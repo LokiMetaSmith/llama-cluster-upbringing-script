@@ -18,7 +18,7 @@ advertise {
 {% if is_controller is defined and is_controller %}
 server {
   default_scheduler_config {
-    scheduler_algorithm             = "binpack"
+    scheduler_algorithm             = "spread"
     memory_oversubscription_enabled = true
     preemption_config {
       batch_scheduler_enabled    = true
@@ -91,8 +91,9 @@ client {
   ]
 
   meta {
-    node_type = "controller"
-    zigbee_coordinator = "true"
+    node_type          = "controller"
+    zigbee_coordinator = "{{ zigbee_coordinator | default('false') }}"
+    has_audio          = "{% if snd_device_stat.stat.exists %}true{% else %}false{% endif %}"
   }
 
   gc_disk_usage_threshold = 95

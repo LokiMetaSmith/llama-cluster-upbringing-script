@@ -2,6 +2,11 @@ job "authentik" {
   datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
   type        = "service"
 
+  constraint {
+    attribute = "${attr.unique.hostname}"
+    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  }
+
 update {
   max_parallel      = 1
   min_healthy_time  = "60s"

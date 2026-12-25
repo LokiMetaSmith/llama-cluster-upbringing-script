@@ -2,6 +2,10 @@ job "smol-agent-server" {
   datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
   type = "service"
 
+  spread {
+    attribute = "${node.unique.id}"
+  }
+
   group "server" {
     count = 1
 

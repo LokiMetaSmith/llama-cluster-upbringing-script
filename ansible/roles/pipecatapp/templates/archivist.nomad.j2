@@ -3,6 +3,10 @@ job "archivist" {
   type        = "service"
   priority    = 80
 
+  spread {
+    attribute = "${node.unique.id}"
+  }
+
   group "archivist-group" {
     count = 1
 

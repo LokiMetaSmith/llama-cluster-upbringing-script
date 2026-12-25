@@ -48,15 +48,12 @@ job "{{ job_name | default('pipecat-app') }}" {
       EXTERNAL_EXPERTS_CONFIG = "{{ external_experts_config | to_json | replace('\"', '\\\"') }}"
       OPENAI_API_KEY         = "{{ openai_api_key }}"
       OPENROUTER_API_KEY     = "{{ openrouter_api_key }}"
-      MEMORY_SERVICE_URL     = "http://{{ cluster_ip }}:{{ memory_service_port | default(8000) }}"
-      TOOL_SERVER_URL        = "http://{{ cluster_ip }}:{{ tool_server_port | default(8006) }}"
       TOOL_SERVER_API_KEY    = "{{ tool_server_api_key | default('internal-dev-key') }}"
       CONSUL_HOST            = "{{ cluster_ip }}"
       CONSUL_PORT            = "{{ consul_http_port | default(8500) }}"
       CONSUL_HTTP_ADDR      = "http://{{ cluster_ip }}:{{ consul_http_port | default(8500) }}"
       CONSUL_HTTP_TOKEN      = "{{ consul_bootstrap_token | default('') }}"
       ROUTER_PORT            = "{{ router_port | default(8081) }}"
-      LLAMA_API_URL          = "http://{{ cluster_ip }}:{{ router_port | default(8081) }}/v1"
       WEB_PORT               = "${NOMAD_PORT_http}"
       YOLO_MODEL_PATH        = "{{ nomad_models_dir }}/vision/yolov8n.pt"
       MAIN_API_SERVICE_NAME = "llama-api-main"
@@ -66,6 +63,29 @@ job "{{ job_name | default('pipecat-app') }}" {
       SSL_KEYFILE            = "${NOMAD_SECRETS_DIR}/internal-key.pem"
       SSL_CERTFILE           = "${NOMAD_SECRETS_DIR}/internal-cert.pem"
       PLAYWRIGHT_REMOTE_URL = "ws://${NOMAD_ADDR_cdp}"
+    }
+
+    template {
+      destination = "local/service_urls.env"
+      env         = true
+      change_mode = "restart"
+      data        = <<EOT
+{% raw %}{{- with service "memory-service" }}{{- with index . 0 }}
+MEMORY_SERVICE_URL=http://{{ .Address }}:{{ .Port }}
+{{- end }}{{- else }}
+{% endraw %}MEMORY_SERVICE_URL=http://{{ cluster_ip }}:{{ memory_service_port | default(8000) }}
+{% raw %}{{- end }}
+{{- with service "tool-server-api" }}{{- with index . 0 }}
+TOOL_SERVER_URL=http://{{ .Address }}:{{ .Port }}
+{{- end }}{{- else }}
+{% endraw %}TOOL_SERVER_URL=http://{{ cluster_ip }}:{{ tool_server_port | default(8006) }}
+{% raw %}{{- end }}
+{{- with service "moe-gateway" }}{{- with index . 0 }}
+LLAMA_API_URL=http://{{ .Address }}:{{ .Port }}/v1
+{{- end }}{{- else }}
+{% endraw %}LLAMA_API_URL=http://{{ cluster_ip }}:{{ router_port | default(8081) }}/v1
+{% raw %}{{- end }}{% endraw %}
+EOT
     }
     {% endset %}
 

@@ -3,6 +3,10 @@ job "tool-server" {
   type        = "service"
   priority    = 80
 
+  spread {
+    attribute = "${node.unique.id}"
+  }
+
   # ==========================================
   # CORE GROUP
   # ==========================================

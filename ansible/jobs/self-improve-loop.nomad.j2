@@ -3,6 +3,11 @@ job "self-improve-loop" {
   namespace   = "{{ nomad_namespace | default('default') }}"
   type        = "batch"
 
+  constraint {
+    attribute = "${attr.unique.hostname}"
+    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  }
+
   periodic {
     crons            = ["{{ self_improve_cron | default('0 3 * * *') }}"]
     prohibit_overlap = true

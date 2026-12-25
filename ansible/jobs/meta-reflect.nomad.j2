@@ -3,6 +3,11 @@ job "meta-reflect" {
   namespace   = "{{ nomad_namespace | default('default') }}"
   type        = "batch"
 
+  constraint {
+    attribute = "${attr.unique.hostname}"
+    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  }
+
   periodic {
     crons            = ["{{ meta_reflect_cron | default('0 4 * * 0') }}"]
     prohibit_overlap = true

@@ -2,6 +2,11 @@ job "beszel-hub" {
   datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
   type        = "service"
 
+  constraint {
+    attribute = "${attr.unique.hostname}"
+    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  }
+
   group "beszel-hub" {
     network {
       port "http" {

@@ -2,6 +2,11 @@ job "prometheus" {
   datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
   type        = "service"
 
+  constraint {
+    attribute = "${attr.unique.hostname}"
+    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  }
+
   # Update stanza for reliability
   update {
     max_parallel      = 1
