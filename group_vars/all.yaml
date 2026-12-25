@@ -192,6 +192,10 @@ enable_traceway: true
 enable_homebox: true
 
 # Service Ports
+# MinIO is a count=1 service that lives on the controller; celld is a system
+# job deployed from every host, so its S3 endpoint must be this stable
+# controller Tailscale IP -- never the per-host cluster_ip.
+minio_host: "100.64.0.1"
 minio_api_port: 9002
 minio_console_port: 9091
 celld_port: 8084
