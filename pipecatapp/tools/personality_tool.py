@@ -10,8 +10,16 @@ class PersonalityTool:
     PersonaPlex voice/role conditioning embeddings (e.g., NATF2, VARM1, AAMF1).
     """
     def __init__(self, api_url: str | None = None):
-        cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
-        self.api_url = (api_url or f"http://{cluster_ip}:8080").rstrip("/")
+        resolved_url = api_url or os.getenv("LLAMA_API_URL")
+        if resolved_url:
+            resolved_url = resolved_url.rstrip("/")
+            if resolved_url.endswith("/v1"):
+                resolved_url = resolved_url[:-3]
+        else:
+            host = os.getenv("CLUSTER_IP") or os.getenv("CONSUL_HOST") or "127.0.0.1"
+            port = os.getenv("ROUTER_PORT", "8080")
+            resolved_url = f"http://{host}:{port}"
+        self.api_url = resolved_url.rstrip("/")
         self.vectors_dir = "/opt/nomad/models/vectors"
         self.voice_embeddings = {
             "NATF2": {"gender": "female", "accent": "neutral", "tone": "authoritative"},

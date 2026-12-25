@@ -49,3 +49,15 @@ def test_get_current_personality(mock_get):
     assert "Current configuration" in result
     assert "assistant.gguf" in result
     mock_get.assert_called_once_with("http://fake-api/control-vectors")
+
+
+def test_personality_tool_url_resolution(monkeypatch):
+    monkeypatch.setenv("LLAMA_API_URL", "http://100.64.0.1:8081/v1")
+    monkeypatch.delenv("CLUSTER_IP", raising=False)
+    monkeypatch.delenv("CONSUL_HOST", raising=False)
+    assert PersonalityTool().api_url == "http://100.64.0.1:8081"
+
+    monkeypatch.delenv("LLAMA_API_URL", raising=False)
+    monkeypatch.setenv("CONSUL_HOST", "100.64.0.1")
+    monkeypatch.setenv("ROUTER_PORT", "8081")
+    assert PersonalityTool().api_url == "http://100.64.0.1:8081"
