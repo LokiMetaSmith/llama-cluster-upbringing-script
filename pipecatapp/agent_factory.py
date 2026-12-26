@@ -17,6 +17,29 @@ REMOTE_SUPPORTED_TOOLS = [
 # Heavy tools that should ideally be offloaded to the Tool Server for microservice de-monolithization
 HEAVY_TOOLS = ["rag", "code_runner", "ansible", "ocr", "wasm", "heretic", "code_graph", "keyless_web_researcher"]
 
+# Tools that can change system state outside the repo (power, network,
+# provisioning, remote shells, desktop input). Excluded from the
+# "standard" profile; only "full" (the default, preserving existing
+# behaviour) or an explicit allowlist grants them.
+DESTRUCTIVE_TOOLS = {
+    "ssh", "ansible", "power", "scale_compute", "desktop_control", "term_everything",
+}
+
+# Read-only / conversational tools safe for any agent. Everything else
+# is excluded from the "minimal" profile.
+MINIMAL_TOOLS = {
+    "goal", "final_answer", "search", "project_mapper",
+    "lightweight_project_mapper", "schema_harness", "schema_mapper",
+    "field_guide", "design_docs", "git_coordination", "unit_reasoning",
+    "project_overview", "spec_loader", "cluster_status", "search_skills",
+    "holographic_memory", "substrate_visualizer", "ssd_streaming",
+    "hello_world_agent", "rag", "rag_mcp", "code_graph", "memory_candidate",
+}
+
+# "full" (default) = every tool, as before. "standard" = full minus
+# DESTRUCTIVE_TOOLS. "minimal" = MINIMAL_TOOLS only.
+TOOL_PROFILES = ("minimal", "standard", "full")
+
 TOOL_CLASS_MAP = {
     "SSH_Tool": ("pipecatapp.tools.ssh_tool", "SSH_Tool"),
     "MCP_Tool": ("pipecatapp.tools.mcp_tool", "MCP_Tool"),
@@ -144,7 +167,11 @@ def __getattr__(name: str):
                     self.available = False
                     self.load_error = load_err
                 def __call__(self, *args, **kwargs):
-                    return self
+                    # Fail loudly: silently returning the stub made
+                    # unloadable tools look like successful no-ops.
+                    raise RuntimeError(
+                        f"Tool {cls_name} is unavailable: {load_err}"
+                    )
             _UnavailableTool.__name__ = cls_name
             _loaded_classes[name] = _UnavailableTool
             return _UnavailableTool
@@ -429,4 +456,24 @@ def create_tools(config: dict | None = None, twin_service=None, runner=None, age
             logging.warning(f"Failed to load dynamic skills: {e}")
 
     # Filter out None values
-    return {k: v for k, v in tools.items() if v is not None}
+    tools = {k: v for k, v in tools.items() if v is not None}
+
+    # Apply the tool profile. Default "full" preserves existing
+    # behaviour; "standard" drops destructive tools and "minimal"
+    # keeps only read-only ones. Explicit allowlist/denylist config
+    # wins over the profile.
+    profile = config.get("tool_profile", "full")
+    if profile not in TOOL_PROFILES:
+        logging.warning(f"Unknown tool_profile {profile!r}; falling back to 'full'.")
+        profile = "full"
+    if profile == "standard":
+        tools = {k: v for k, v in tools.items() if k not in DESTRUCTIVE_TOOLS}
+    elif profile == "minimal":
+        tools = {k: v for k, v in tools.items() if k in MINIMAL_TOOLS}
+    allowlist = config.get("tool_allowlist")
+    if allowlist is not None:
+        tools = {k: v for k, v in tools.items() if k in allowlist}
+    denylist = config.get("tool_denylist")
+    if denylist:
+        tools = {k: v for k, v in tools.items() if k not in denylist}
+    return tools

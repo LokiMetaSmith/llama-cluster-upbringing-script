@@ -146,6 +146,42 @@ async def log_request(request_id: str, timestamp: float, user_input: str, respon
     """Async wrapper for DB write."""
     await asyncio.to_thread(_log_request_sync, request_id, timestamp, user_input, response, status_code, latency, expert_name)
 
+# Model-family intelligence priors (mirrors pipecatapp.routing.intel_score;
+# gateway.py is deployed standalone, so it cannot import that module).
+_INTEL_FAMILIES = (
+    ("claude", 0.95), ("gpt-5", 0.95), ("gpt-4o", 0.9), ("gpt-4", 0.9),
+    ("deepseek", 0.9), ("qwen3", 0.85), ("qwen", 0.8), ("llama-3", 0.8),
+    ("llama", 0.75), ("gpt-oss", 0.8), ("ternary", 0.8), ("1bit", 0.75),
+    ("bonsai", 0.75), ("flash", 0.4), ("mini", 0.4), ("haiku", 0.4),
+    ("lfm", 0.55), ("phi", 0.5),
+)
+
+
+def intel_score(expert_name: str, meta: dict | None = None) -> float:
+    """Intelligence prior: explicit ``intel`` field wins, else family heuristic."""
+    meta = meta or {}
+    if isinstance(meta.get("intel"), (int, float)):
+        return max(0.0, min(1.0, float(meta["intel"])))
+    haystack = f"{meta.get('model', '')} {expert_name}".lower()
+    for needle, score in _INTEL_FAMILIES:
+        if needle in haystack:
+            return score
+    return 0.5
+
+
+def vram_multiplier(vram_free) -> float:
+    """Unknown telemetry (None/0) is neutral, not a penalty."""
+    if not vram_free:
+        return 1.0
+    if vram_free < 4000:
+        return 0.2
+    if vram_free < 8000:
+        return 0.7
+    if vram_free > 12000:
+        return 1.2
+    return 1.0
+
+
 # --- Thompson Sampling Scorer (Marsaglia-Tsang) ---
 def random_normal() -> float:
     u1 = random.random() or 1e-15
@@ -184,11 +220,11 @@ except Exception:
 
 if not EXTERNAL_EXPERTS:
     EXTERNAL_EXPERTS = {
-        "openai_gpt4": {"model": "gpt-4-turbo", "tier": "complex"},
-        "openrouter_claude_sonnet": {"model": "anthropic/claude-3.5-sonnet", "tier": "complex"},
-        "openrouter_gemini_flash": {"model": "google/gemini-2.0-flash-001", "tier": "complex"},
-        "together_ternary_bonsai_27b": {"model": "prism-ml/ternary-bonsai-27b", "tier": "trivial"},
-        "together_1bit_bonsai_27b": {"model": "prism-ml/1bit-bonsai-27b", "tier": "trivial"}
+        "openai_gpt4": {"model": "gpt-4-turbo", "tier": "complex", "intel": 0.9},
+        "openrouter_claude_sonnet": {"model": "anthropic/claude-3.5-sonnet", "tier": "complex", "intel": 0.95},
+        "openrouter_gemini_flash": {"model": "google/gemini-2.0-flash-001", "tier": "complex", "intel": 0.4},
+        "together_ternary_bonsai_27b": {"model": "prism-ml/ternary-bonsai-27b", "tier": "trivial", "intel": 0.8},
+        "together_1bit_bonsai_27b": {"model": "prism-ml/1bit-bonsai-27b", "tier": "trivial", "intel": 0.75}
     }
 
 # Ensure external llama.cpp provider is always registered as an available route
@@ -206,12 +242,20 @@ def get_all_experts() -> dict:
     experts.update(DYNAMIC_EXPERTS)
     return experts
 
+# Thompson samples are random draws; recomputing them (and re-querying
+# SQLite) on every chat request makes routing jittery. Cache briefly.
+_SCORES_CACHE: dict = {"expires": 0.0, "scores": {}}
+_SCORES_CACHE_TTL = 30.0
+
+
 def get_expert_scores(db_path: str, external_experts: dict) -> dict:
     """
     Calculates decay-weighted successes and failures for each expert,
-    and draws a Thompson Sample for reliability.
+    and draws a Thompson Sample for reliability. Cached for 30s.
     """
     now = time.time()
+    if now < _SCORES_CACHE["expires"] and _SCORES_CACHE["scores"]:
+        return _SCORES_CACHE["scores"]
     # Decay parameters: half-life of 2 days (172800 seconds)
     HALF_LIFE = 2.0 * 24.0 * 60.0 * 60.0
 
@@ -264,67 +308,60 @@ def get_expert_scores(db_path: str, external_experts: dict) -> dict:
         avg_lat = sum(metric["latencies"]) / len(metric["latencies"]) if metric["latencies"] else 1.0
         speed = 1.0 - min(1.0, max(0.0, (avg_lat - 0.1) / (5.0 - 0.1)))
 
-        # Intelligence score normalized
-        intel = 0.5
-        if name == "openai_gpt4":
-            intel = 0.9
-        elif "claude" in name or "r1" in name or "o1" in name or "gpt-5" in name:
-            intel = 0.95
-        elif "qwen_72b" in name:
-            intel = 0.8
-        elif "qwen" in name or "llama_cpp" in name or "external" in name:
-            intel = 0.85
-        elif "ternary_bonsai_27b" in name:
-            intel = 0.8
-        elif "1bit_bonsai_27b" in name:
-            intel = 0.75
-        elif "flash" in name or "mini" in name:
-            intel = 0.4
+        # Data-driven intelligence prior (explicit field, else family heuristic).
+        intel = intel_score(name, external_experts.get(name))
 
-        # VRAM score normalization (penalize if under 4GB, boost if > 12GB)
-        vram_multiplier = 1.0
-        if name in external_experts and "vram_free" in external_experts[name]:
-            vram = external_experts[name]["vram_free"]
-            if vram < 4000:
-                vram_multiplier = 0.2  # Severe penalty, out of VRAM
-            elif vram < 8000:
-                vram_multiplier = 0.7  # Mild penalty
-            elif vram > 12000:
-                vram_multiplier = 1.2  # Bonus for lots of VRAM
-
-        score = (0.5 * reliability + 0.25 * speed + 0.25 * intel) * vram_multiplier
+        # VRAM penalty only when telemetry actually reports low free VRAM;
+        # missing telemetry (Consul-discovered experts) must stay neutral.
+        score = (0.5 * reliability + 0.25 * speed + 0.25 * intel) * vram_multiplier(
+            external_experts.get(name, {}).get("vram_free")
+        )
         scores[name] = score
 
+    _SCORES_CACHE["expires"] = now + _SCORES_CACHE_TTL
+    _SCORES_CACHE["scores"] = scores
     return scores
 
-def select_best_expert(tier_filter: str = None) -> str:
-    """Selects the highest scoring expert based on Thompson Sampling scores, optionally filtered by tier."""
+def select_best_expert(tier_filter: str = None):
+    """Highest-scoring routable expert for the tier, or ``None``.
+
+    Only experts with a ``base_url`` are candidates, and a tier filter
+    is strict: if nothing matches, return ``None`` so the caller falls
+    back to a routable default instead of the non-existent ``default``
+    pseudo-expert.
+    """
     try:
         all_experts = get_all_experts()
         scores = get_expert_scores(DB_PATH, all_experts)
-
-        candidate_scores = {}
-        for k, v in scores.items():
-            if k == 'default':
+        candidates = {}
+        for name, score in scores.items():
+            if name == "default":
                 continue
-
-            # If a tier filter is provided, skip experts that don't match
-            if tier_filter and k in all_experts:
-                expert_tier = all_experts[k].get("tier")
-                if expert_tier and expert_tier != tier_filter:
-                    continue
-
-            candidate_scores[k] = v
-
-        if not candidate_scores:
-            candidate_scores = scores
-
-        best_expert = max(candidate_scores, key=candidate_scores.get)
-        logger.info(f"Thompson-sampling bandit chose expert: {best_expert} (score={candidate_scores[best_expert]:.4f}, tier_filter={tier_filter})")
-        return best_expert
+            meta = all_experts.get(name) or {}
+            if not meta.get("base_url"):
+                continue
+            if tier_filter and meta.get("tier") and meta["tier"] != tier_filter:
+                continue
+            candidates[name] = score
+        if not candidates:
+            return None
+        best = max(candidates, key=candidates.get)
+        logger.info(f"Thompson-sampling bandit chose expert: {best} (score={candidates[best]:.4f}, tier_filter={tier_filter})")
+        return best
     except Exception as e:
         logger.error(f"Error selecting best expert: {e}")
-        return "default"
+        return None
+
+
+def fallback_expert(experts: dict):
+    """Best-effort routable expert: local llama.cpp first, then any with a base_url."""
+    for preferred in ("external_llama_cpp", "expert-api-external", "llama-api-external"):
+        if preferred in experts and experts[preferred].get("base_url"):
+            return preferred
+    for name, meta in experts.items():
+        if meta.get("base_url"):
+            return name
+    return None
 
 def _get_recent_requests_sync(limit: int) -> List[Dict]:
     """Synchronous DB read."""
@@ -690,6 +727,12 @@ async def chat_completions(request: Request, payload: Dict = Body(...)):
     # 3. If still no expert selected, fallback to dynamic expert selection using Thompson-sampling convex combination filtered by tier
     if not selected_expert:
         selected_expert = select_best_expert(tier_filter=tier)
+    if not selected_expert:
+        # No tier-matching routable expert: use the best routable fallback
+        # (local llama.cpp first) rather than a non-existent "default".
+        selected_expert = fallback_expert(all_experts)
+    if not selected_expert:
+        return JSONResponse(status_code=503, content={"error": "no routable expert available"})
 
     request_id = str(uuid.uuid4())
     event = asyncio.Event()

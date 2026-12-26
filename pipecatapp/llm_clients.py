@@ -6,38 +6,26 @@ from typing import Optional
 
 OUTPUT_RESERVE_CAP = 2000
 
-# Global configuration for Model Tiers (Meta-Harness Pattern - Cost Lever #1)
-MODEL_TIERS = {
-    "planner": "anthropic/claude-3.7-sonnet:thinking",
-    "executor": "anthropic/claude-3.7-sonnet",
-    "fast": "meta-llama/llama-3.3-70b-instruct",
-    "opusplan": "anthropic/claude-3.7-sonnet:thinking",
-    "best": "anthropic/claude-3.7-sonnet:thinking",
-    "fable": "anthropic/claude-3.7-sonnet:thinking",
-    "opus": "anthropic/claude-3.7-sonnet:thinking",
-    "reasoning": "anthropic/claude-3.7-sonnet:thinking",
-    "sonnet": "anthropic/claude-3.7-sonnet",
-    "standard": "anthropic/claude-3.7-sonnet",
-    "haiku": "meta-llama/llama-3.3-70b-instruct",
-    "default": "anthropic/claude-3.7-sonnet",
-    # Legacy fallbacks
-    "high-reasoning": "gpt-4",
-    "fast-worker": "gpt-3.5-turbo",
-    "cheap-fallback": "claude-3-haiku"
-}
+# Tier -> model resolution lives in pipecatapp.routing (local-first).
+from pipecatapp.routing import MODEL_TIERS, resolve_tier_model  # noqa: E402
 
 class CostTracker:
     """Tracks token usage and estimates costs for LLM API calls."""
     def __init__(self):
         self.total_cost = 0.0
         self.usage_by_model = {}
-        # Example rates per 1M tokens (input, output)
+        # Rates per 1M tokens (input, output). Local models are free.
         self.rates = {
             "gpt-4": (30.0, 60.0),
             "gpt-3.5-turbo": (0.50, 1.50),
             "claude-3-opus": (15.0, 75.0),
             "claude-3-sonnet": (3.0, 15.0),
             "claude-3-haiku": (0.25, 1.25),
+            "anthropic/claude-3.7-sonnet": (3.0, 15.0),
+            "anthropic/claude-3.7-sonnet:thinking": (3.0, 15.0),
+            "meta-llama/llama-3.3-70b-instruct": (1.0, 2.0),
+            "LFM2.5-1.2B": (0.0, 0.0),
+            "LFM2.5-1.2B-Instruct": (0.0, 0.0),
         }
 
     def record_usage(self, model: str, prompt_tokens: int, completion_tokens: int):
@@ -112,14 +100,13 @@ class ExternalLLMClient:
 
         self.model = model
         if tier:
-            if tier in MODEL_TIERS:
-                self.model = MODEL_TIERS[tier]
-                logging.info(f"Resolved tier '{tier}' to model '{self.model}'")
-            else:
-                logging.warning(f"Tier '{tier}' not found in MODEL_TIERS configuration. Falling back to default model.")
-                self.model = model or "gpt-3.5-turbo"
+            # Local-first resolution: with LOCAL_LLM_BASE_URL set, tiers
+            # resolve to the local model; unknown tiers fall back to the
+            # default tier, never to a dead model id.
+            self.model = resolve_tier_model(tier)
+            logging.info(f"Resolved tier '{tier}' to model '{self.model}'")
         elif not model:
-            self.model = "gpt-3.5-turbo" # Safe default if neither provided
+            self.model = resolve_tier_model("default")
 
         self.budget_limit = budget_limit
         self.fallback_model = fallback_model
@@ -174,7 +161,7 @@ class ExternalLLMClient:
             logging.error(f"API key is missing for expert {self.model}. Cannot make request.")
             return f"Error: API key not configured for model {self.model}."
 
-        current_model: str = self.model or "gpt-3.5-turbo"
+        current_model: str = self.model or resolve_tier_model("default")
         prompt_to_send = self._compact_prompt(prompt)
         estimated_input_tokens = len(prompt_to_send) // 4
 
