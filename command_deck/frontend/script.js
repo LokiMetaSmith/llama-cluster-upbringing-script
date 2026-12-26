@@ -63,6 +63,56 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(updateClock, 1000);
     updateClock();
 
+    // --- Idle screensaver (burn-in prevention) ---
+    // After inactivity, cover the deck with a slowly panning, rotating
+    // overlay. Suppressed while a task is polling (pollInterval set) so
+    // live progress is never hidden. Override with ?saver=<seconds>
+    // (0 disables).
+    const screensaverEl = document.getElementById('screensaver');
+    const saverParam = Number(new URLSearchParams(window.location.search).get('saver'));
+    const screensaverIdleMs = Number.isFinite(saverParam) && saverParam >= 0
+        ? saverParam * 1000
+        : 180000;
+    let lastActivity = Date.now();
+    let screensaverActive = false;
+    let screensaverSlideTimer = null;
+
+    function showScreensaver() {
+        if (screensaverActive || screensaverIdleMs === 0 || pollInterval) return;
+        screensaverActive = true;
+        screensaverEl.dataset.slide = '0';
+        screensaverEl.classList.remove('hidden');
+        screensaverEl.setAttribute('aria-hidden', 'false');
+        let slide = 0;
+        screensaverSlideTimer = setInterval(() => {
+            slide = (slide + 1) % 3;
+            screensaverEl.dataset.slide = String(slide);
+        }, 30000);
+    }
+
+    function hideScreensaver() {
+        if (!screensaverActive) return;
+        screensaverActive = false;
+        screensaverEl.classList.add('hidden');
+        screensaverEl.setAttribute('aria-hidden', 'true');
+        clearInterval(screensaverSlideTimer);
+        screensaverSlideTimer = null;
+    }
+
+    function noteActivity() {
+        lastActivity = Date.now();
+        hideScreensaver();
+    }
+
+    if (screensaverIdleMs > 0) {
+        ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((evt) => {
+            document.addEventListener(evt, noteActivity, { passive: true });
+        });
+        setInterval(() => {
+            if (Date.now() - lastActivity >= screensaverIdleMs) showScreensaver();
+        }, 5000);
+    }
+
     // --- 2. Inner Panel Tabs Switching ---
     tabBtns.forEach(btn => {
         btn.addEventListener('click', () => {

@@ -25,6 +25,7 @@ Usage:
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
@@ -342,6 +343,38 @@ def render(out=None, color: bool | None = None) -> str:
     return text
 
 
+def _screensaver_idle_secs() -> float:
+    """Idle seconds before the watch loop switches to the screensaver.
+
+    RAMOS_SCREENSAVER_IDLE_SECS overrides the 120s default; 0 disables
+    the screensaver entirely."""
+    try:
+        value = float(os.environ.get("RAMOS_SCREENSAVER_IDLE_SECS", "120"))
+    except ValueError:
+        return 120.0
+    return max(value, 0.0)
+
+
+def _render_saver_frame(frame: int, out=None) -> None:
+    """Draw one burn-in-avoidance frame instead of the static panel.
+
+    The panel is dimmed and drifted horizontally so no pixel stays lit,
+    and every sixth frame blanks the screen entirely. The error banner
+    never reaches here: errors must stay visible until cleared.
+    """
+    out = out or sys.stdout
+    if frame % 6 == 5:
+        out.write("\033[H\033[2J\n")
+        out.flush()
+        return
+    buffer = io.StringIO()
+    render(out=buffer, color=False)
+    offset = (frame * 3) % 12
+    dimmed = "\n".join(" " * offset + line for line in buffer.getvalue().rstrip("\n").splitlines())
+    out.write(f"\033[2m\033[H\033[2J{dimmed}\n\033[0m")
+    out.flush()
+
+
 def _wrap(text: str, width: int) -> list[str]:
     if width < 10:
         width = 10
@@ -394,15 +427,35 @@ def main(argv: list[str]) -> int:
                 interval = max(float(argv[2]), 0.2)
             except ValueError:
                 pass
+        idle_secs = _screensaver_idle_secs()
         last = None
+        last_signature = None
+        last_change = time.monotonic()
+        saver_frame = 0
         while True:
             state = _read_state()
             # An error is terminal for the display: keep the banner up so an
-            # operator who walks up to the machine sees it.
-            if state.get("STATUS") == "error" and last == "error":
+            # operator who walks up to the machine sees it. Never sleep.
+            if state.get("STATUS") == "error":
+                if last == "error":
+                    time.sleep(interval)
+                    continue
+                render()
+                last = "error"
+                last_signature = (state.get("STAGE"), "error", state.get("MESSAGE"))
+                last_change = time.monotonic()
                 time.sleep(interval)
                 continue
-            render()
+            signature = (state.get("STAGE"), state.get("STATUS"), state.get("MESSAGE"))
+            if signature != last_signature:
+                last_signature = signature
+                last_change = time.monotonic()
+            if idle_secs > 0 and time.monotonic() - last_change >= idle_secs:
+                _render_saver_frame(saver_frame)
+                saver_frame += 1
+            else:
+                render()
+                saver_frame = 0
             last = state.get("STATUS")
             time.sleep(interval)
 

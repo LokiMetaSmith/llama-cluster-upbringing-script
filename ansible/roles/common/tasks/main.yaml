@@ -84,6 +84,16 @@
     line: 'IdleAction=lock'
   notify: restart systemd-logind
 
+# Lock (and blank) idle sessions after 5 minutes so unattended kiosk /
+# terminal displays do not burn in. Pairs with the CommandDeck screensaver
+# and the Plasma kscreenlockerrc skeleton config.
+- name: Blank idle sessions after 5 minutes
+  lineinfile:
+    path: /etc/systemd/logind.conf
+    regexp: '^#?IdleActionSec=.*'
+    line: 'IdleActionSec=300'
+  notify: restart systemd-logind
+
 - name: Create parent directory for all models
   ansible.builtin.file:
     path: "{{ nomad_models_dir }}"

@@ -1100,3 +1100,76 @@ body {
     color: var(--nerv-text-secondary);
     white-space: nowrap;
 }
+
+/* --- Idle screensaver (burn-in prevention) --- */
+/* No static pixels: the stage pans and the ring rotates continuously, and
+   JS cycles data-slide hues. Pure CSS, no image assets. */
+.screensaver {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.screensaver.hidden {
+    display: none;
+}
+
+.screensaver-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.5rem;
+    animation: screensaver-pan 60s ease-in-out infinite alternate;
+}
+
+.screensaver-ring {
+    width: 220px;
+    height: 220px;
+    border-radius: 50%;
+    border: 2px solid var(--nerv-primary, #00ff88);
+    box-shadow: 0 0 40px rgba(0, 255, 136, 0.35), inset 0 0 40px rgba(0, 255, 136, 0.2);
+    animation: screensaver-spin 90s linear infinite;
+}
+
+.screensaver[data-slide="1"] .screensaver-ring {
+    border-color: #00d4ff;
+    box-shadow: 0 0 40px rgba(0, 212, 255, 0.35), inset 0 0 40px rgba(0, 212, 255, 0.2);
+}
+
+.screensaver[data-slide="2"] .screensaver-ring {
+    border-color: #ffaa00;
+    box-shadow: 0 0 40px rgba(255, 170, 0, 0.35), inset 0 0 40px rgba(255, 170, 0, 0.2);
+}
+
+.screensaver-word {
+    font-family: 'Archivo Black', sans-serif;
+    font-size: clamp(2rem, 6vw, 4rem);
+    letter-spacing: 0.35em;
+    color: var(--nerv-text-primary, #e8e8e8);
+    animation: screensaver-breathe 8s ease-in-out infinite alternate;
+}
+
+.screensaver-sub {
+    font-family: 'Share Tech Mono', monospace;
+    letter-spacing: 0.4em;
+    color: var(--nerv-text-secondary, #888);
+}
+
+@keyframes screensaver-pan {
+    from { transform: translate(-4vw, -3vh) scale(1.04); }
+    to   { transform: translate(4vw, 3vh) scale(1.08); }
+}
+
+@keyframes screensaver-spin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes screensaver-breathe {
+    from { opacity: 0.55; }
+    to   { opacity: 1; }
+}
