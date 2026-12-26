@@ -36,6 +36,19 @@ def test_unknown_profile_falls_back_to_full(dummy_tools, caplog):
     assert "ssh" in tools
 
 
+def test_agent_name_defaults(dummy_tools):
+    assert "ssh" not in dummy_tools.create_tools(agent_name="main_app")
+    assert "ssh" not in dummy_tools.create_tools(agent_name="judge_agent")
+    assert set(dummy_tools.create_tools(agent_name="judge_agent")) <= dummy_tools.MINIMAL_TOOLS
+    assert "ssh" in dummy_tools.create_tools(agent_name="worker_agent")
+    assert "ssh" in dummy_tools.create_tools(agent_name="workflow_tool_node")
+
+
+def test_explicit_config_profile_beats_agent_default(dummy_tools):
+    tools = dummy_tools.create_tools({"tool_profile": "full"}, agent_name="judge_agent")
+    assert "ssh" in tools
+
+
 def test_allowlist_and_denylist_override_profile(dummy_tools):
     tools = dummy_tools.create_tools(
         {"tool_profile": "full", "tool_allowlist": ["search", "goal"], "tool_denylist": ["goal"]}

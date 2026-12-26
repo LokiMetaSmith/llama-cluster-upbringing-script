@@ -40,6 +40,18 @@ MINIMAL_TOOLS = {
 # DESTRUCTIVE_TOOLS. "minimal" = MINIMAL_TOOLS only.
 TOOL_PROFILES = ("minimal", "standard", "full")
 
+# Per-agent defaults, resolved by create_tools when config does not set
+# "tool_profile". Autonomous agents get a least-privilege set; workflow
+# nodes (tool_executor_fallback, workflow_tool_node, research_node)
+# dispatch tools explicitly by name from workflow config, so they stay
+# "full" -- filtering them would break legitimate invocations.
+AGENT_TOOL_PROFILES = {
+    "main_app": "standard",      # conversational twin: no destructive tools
+    "judge_agent": "minimal",    # judges outputs, never acts
+    "worker_agent": "full",      # coding worker: ssh/ansible/file edits
+    "technician_agent": "full",  # ops/repair agent
+}
+
 TOOL_CLASS_MAP = {
     "SSH_Tool": ("pipecatapp.tools.ssh_tool", "SSH_Tool"),
     "MCP_Tool": ("pipecatapp.tools.mcp_tool", "MCP_Tool"),
@@ -462,7 +474,7 @@ def create_tools(config: dict | None = None, twin_service=None, runner=None, age
     # behaviour; "standard" drops destructive tools and "minimal"
     # keeps only read-only ones. Explicit allowlist/denylist config
     # wins over the profile.
-    profile = config.get("tool_profile", "full")
+    profile = config.get("tool_profile") or AGENT_TOOL_PROFILES.get(agent_name, "full")
     if profile not in TOOL_PROFILES:
         logging.warning(f"Unknown tool_profile {profile!r}; falling back to 'full'.")
         profile = "full"
