@@ -13,8 +13,15 @@ job "celld" {
     network {
       mode = "host"
       port "http" {
-        static = {{ celld_port | default(8080) }}
+        static = {{ celld_port | default(8084) }}
       }
+    }
+
+    restart {
+      attempts = 5
+      interval = "5m"
+      delay    = "15s"
+      mode     = "delay"
     }
 
     task "celld" {
@@ -26,10 +33,10 @@ job "celld" {
 
         args = [
           "--bucket", "s3://{{ celld_bucket | default('celld-cells') }}",
-          "--endpoint", "http://{{ cluster_ip | default('100.64.0.1') }}:{{ minio_api_port | default(9002) }}",
-          "--listen", "0.0.0.0:{{ celld_port | default(8080) }}",
+          "--endpoint", "http://{{ minio_host | default('100.64.0.1') }}:{{ minio_api_port | default(9002) }}",
+          "--listen", "0.0.0.0:{{ celld_port | default(8084) }}",
           "--internal-listen", "127.0.0.1:{{ celld_internal_port | default(8087) }}",
-          "--advertise", "${attr.unique.network.ip-address}:{{ celld_port | default(8080) }}"
+          "--advertise", "${attr.unique.network.ip-address}:{{ celld_port | default(8084) }}"
         ]
       }
 
@@ -51,7 +58,13 @@ job "celld" {
           name     = "celld-alive"
           type     = "tcp"
           interval = "10s"
-          timeout  = "2s"
+          timeout  = "5s"
+
+          check_restart {
+            limit           = 3
+            grace           = "60s"
+            ignore_warnings = false
+          }
         }
       }
     }
