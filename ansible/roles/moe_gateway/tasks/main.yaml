@@ -101,15 +101,20 @@
       become: no
       register: moe_gateway_job_run
 
+    # Use cluster_ip (Tailscale), not 127.0.0.1: the Consul server cert
+    # has no loopback SAN, so verification fails and every attempt
+    # burns the 30s uri timeout. Mirrors pipecatapp's health wait.
     - name: Wait for the moe-gateway service to be healthy in Consul
       ansible.builtin.uri:
-        url: "https://127.0.0.1:{{ consul_https_port }}/v1/health/service/moe-gateway"
+        url: "https://{{ cluster_ip | default('100.64.0.1') }}:{{ consul_https_port }}/v1/health/service/moe-gateway"
         client_cert: "{{ consul_client_cert_path | default('/etc/consul.d/cert.pem') }}"
         client_key: "{{ consul_client_key_path | default('/etc/consul.d/key.pem') }}"
-        ca_path: "/etc/consul.d/ca.pem"
+        ca_path: "{{ consul_ca_path | default('/etc/consul.d/ca.pem') }}"
+        validate_certs: yes
+        timeout: 10
         method: GET
         headers:
-          X-Consul-Token: "{{ consul_bootstrap_token }}"
+          X-Consul-Token: "{{ consul_bootstrap_token | default(omit) }}"
         return_content: yes
         status_code: [200, 500, 502, 503, 504, -1]
       register: moe_gateway_health
@@ -117,7 +122,7 @@
         moe_gateway_health.json is defined and
         moe_gateway_health.json | map(attribute='Checks') | flatten | selectattr('Status', 'equalto', 'passing') | list | length > 0
       retries: 60
-      delay: 2
+      delay: 10
       failed_when: false
       changed_when: false
 

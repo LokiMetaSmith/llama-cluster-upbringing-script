@@ -152,7 +152,11 @@
         - desktop_extras
         - power_manager
         - world_model_service
+        - term_everything
         - tool_server
+        - llxprt_code
+        - moe_gateway
+        - llmfit
         - forgejo
         - radicle
         - paperless
