@@ -85,6 +85,7 @@ LLAMA_API_URL=http://{{ .Address }}:{{ .Port }}/v1
 {{- end }}{{- else }}
 {% endraw %}LLAMA_API_URL=http://{{ cluster_ip }}:{{ router_port | default(8081) }}/v1
 {% raw %}{{- end }}{% endraw %}
+{{ "" }}
 EOT
     }
     {% endset %}
