@@ -582,7 +582,7 @@
     current_expert_tags:
       - "expert={{ current_expert }}"
       - "avg_tps={{ avg_tokens | float | round(2) }}"
-      - "memory_mb={{ ansible_facts['memtotal_mb'] }}"
+      - "memory_mb={{ ansible_facts.get('memtotal_mb', 0) }}"
       - "models={{ model_list | map(attribute='filename') | join(',') }}"
 
 - name: Fallback and warn if no verified experts found
