@@ -15,8 +15,12 @@ variable "rpc_pool_job_name" {
 }
 
 # --- DYNAMIC MODEL SELECTION & TPS CALCULATION ---
+# Use .get() with a fallback: a missing memtotal_mb fact must not abort
+# the whole pipecatapp role (the job run comes after this template).
+# Unknown RAM -> treat every model as fitting and pick the largest.
+{% set total_mb = (ansible_facts.get('memtotal_mb', 0) | int) %}
 {% set memory_buffer_mb = 2048 %}
-{% set available_memory_mb = (ansible_facts['memtotal_mb'] | int) - memory_buffer_mb %}
+{% set available_memory_mb = (total_mb - memory_buffer_mb) if total_mb > 0 else 999999 %}
 {% set model_list = expert_models[current_expert] %}
 {% set models_with_memory = model_list | selectattr('memory_mb', 'defined') | list %}
 {% set suitable_models_unsorted = models_with_memory | selectattr('memory_mb', 'le', available_memory_mb) %}
