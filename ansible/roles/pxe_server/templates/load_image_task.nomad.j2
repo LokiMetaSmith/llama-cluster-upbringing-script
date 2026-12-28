@@ -31,41 +31,27 @@
             exit 0
           fi
 
-          # Try loading from local disk cache first if available and non-empty
-          if [ -s "$TAR_PATH" ]; then
+          # Try loading from local disk cache first if available
+          if [ -f "$TAR_PATH" ]; then
             echo "Loading image from local path $TAR_PATH..."
-            if docker load -i "$TAR_PATH"; then
-              docker tag "localhost/pipecat/{{ image_tar_name }}:local" "pipecat/{{ image_tar_name }}:local" 2>/dev/null || true
-              ctr -n nomad.slice images import "$TAR_PATH" 2>/dev/null || true
-              ctr -n nomad.slice images tag "docker.io/library/{{ image_tar_name | replace('_', '-') }}:local" "{{ image_tar_name | replace('_', '-') }}:local" 2>/dev/null || true
-              exit 0
-            fi
-            echo "WARN: Local tarball $TAR_PATH failed to load; removing."
-            rm -f "$TAR_PATH"
-          elif [ -f "$TAR_PATH" ]; then
-            echo "WARN: Removing empty tarball $TAR_PATH."
-            rm -f "$TAR_PATH"
+            docker load -i "$TAR_PATH" || true
+            docker tag "localhost/pipecat/{{ image_tar_name }}:local" "pipecat/{{ image_tar_name }}:local" 2>/dev/null || true
+            ctr -n nomad.slice images import "$TAR_PATH" 2>/dev/null || true
+            ctr -n nomad.slice images tag "docker.io/library/{{ image_tar_name | replace('_', '-') }}:local" "{{ image_tar_name | replace('_', '-') }}:local" 2>/dev/null || true
+            exit 0
           fi
 
           # Pull resiliently from local IPFS gateway with retries (bypassing go-getter 504 limits)
           echo "Fetching CID {{ image_cid }} from IPFS gateway..."
           for i in 1 2 3 4 5; do
-            rm -f "$TAR_PATH.tmp"
-            if curl -sSf --retry 3 --retry-delay 5 --max-time 120 "http://127.0.0.1:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH.tmp" || curl -sSf --retry 3 --retry-delay 5 --max-time 120 "http://{{ cluster_ip | default('100.64.0.1') }}:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH.tmp"; then
-              if [ -s "$TAR_PATH.tmp" ]; then
-                mv -f "$TAR_PATH.tmp" "$TAR_PATH"
-                echo "Successfully downloaded tarball."
-                if docker load -i "$TAR_PATH"; then
-                  docker tag "localhost/pipecat/{{ image_tar_name }}:local" "pipecat/{{ image_tar_name }}:local" 2>/dev/null || true
-                  ctr -n nomad.slice images import "$TAR_PATH" 2>/dev/null || true
-                  ctr -n nomad.slice images tag "docker.io/library/{{ image_tar_name | replace('_', '-') }}:local" "{{ image_tar_name | replace('_', '-') }}:local" 2>/dev/null || true
-                  exit 0
-                fi
-                echo "WARN: Downloaded tarball failed docker load; retrying."
-                rm -f "$TAR_PATH"
-              fi
+            if curl -sSf --retry 3 --retry-delay 5 --max-time 120 "http://{{ cluster_ip | default('100.64.0.1') }}:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH"; then
+              echo "Successfully downloaded tarball."
+              docker load -i "$TAR_PATH" || true
+              docker tag "localhost/pipecat/{{ image_tar_name }}:local" "pipecat/{{ image_tar_name }}:local" 2>/dev/null || true
+              ctr -n nomad.slice images import "$TAR_PATH" 2>/dev/null || true
+              ctr -n nomad.slice images tag "docker.io/library/{{ image_tar_name | replace('_', '-') }}:local" "{{ image_tar_name | replace('_', '-') }}:local" 2>/dev/null || true
+              exit 0
             fi
-            rm -f "$TAR_PATH.tmp"
             echo "Attempt $i failed. Retrying IPFS fetch in 10 seconds..."
             sleep 10
           done

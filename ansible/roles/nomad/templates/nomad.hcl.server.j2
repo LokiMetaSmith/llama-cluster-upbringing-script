@@ -28,8 +28,6 @@ server {
   }
   enabled = true
   bootstrap_expect = {{ groups['controller_nodes'] | length }}
-  heartbeat_grace = "120s"
-  min_heartbeat_ttl = "10s"
   server_join {
     retry_join = [
       {% for host in groups['controller_nodes'] %}
