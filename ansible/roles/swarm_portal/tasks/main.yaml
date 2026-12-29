@@ -1,0 +1,62 @@
+- name: Ensure avahi-daemon is installed for *.local mDNS discovery
+  ansible.builtin.apt:
+    name: avahi-daemon
+    state: present
+  become: yes
+
+- name: Ensure avahi-daemon is enabled and running
+  ansible.builtin.systemd:
+    name: avahi-daemon
+    enabled: yes
+    state: started
+  become: yes
+  when: not ansible_check_mode
+
+- name: Determine LAN IPv4 address for swarm.local portal
+  ansible.builtin.set_fact:
+    swarm_portal_lan_ip: "{{ ansible_default_ipv4.address | default(ansible_host | default('127.0.0.1')) }}"
+    swarm_portal_app_port: "{{ pipecat_port | default(8007) }}"
+
+- name: Publish swarm.local in /etc/avahi/hosts
+  ansible.builtin.lineinfile:
+    path: /etc/avahi/hosts
+    regexp: '\sswarm\.local$'
+    line: "{{ swarm_portal_lan_ip }} swarm.local"
+    create: yes
+    mode: '0644'
+  become: yes
+  notify: Restart avahi-daemon
+  when: swarm_portal_lan_ip != '127.0.0.1'
+
+- name: Publish _http._tcp Avahi service for swarm-portal
+  ansible.builtin.template:
+    src: swarm-portal-avahi.service.j2
+    dest: /etc/avahi/services/swarm-portal.service
+    mode: '0644'
+  become: yes
+  notify: Restart avahi-daemon
+
+- name: Install swarm-lan-portal.py bridge script
+  ansible.builtin.copy:
+    src: swarm-lan-portal.py
+    dest: /usr/local/bin/swarm-lan-portal.py
+    mode: '0755'
+  become: yes
+  when: swarm_portal_lan_ip != '127.0.0.1'
+
+- name: Deploy swarm-lan-portal.service on LAN port 80
+  ansible.builtin.template:
+    src: swarm-lan-portal.service.j2
+    dest: /etc/systemd/system/swarm-lan-portal.service
+    mode: '0644'
+  become: yes
+  when: swarm_portal_lan_ip != '127.0.0.1'
+
+- name: Enable and start swarm-lan-portal.service
+  ansible.builtin.systemd:
+    name: swarm-lan-portal
+    enabled: yes
+    state: started
+    daemon_reload: yes
+  become: yes
+  when: not ansible_check_mode and swarm_portal_lan_ip != '127.0.0.1'

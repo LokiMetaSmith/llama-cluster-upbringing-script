@@ -20,6 +20,8 @@ class MachineTier(str, Enum):
     AUTONOMOUS_SWARM = "autonomous_swarm"
     COMPANION_LAN = "companion_lan"
     COMPANION_MESH = "companion_mesh"
+    MCP_ONLY = "mcp_only"
+    STANDALONE = "standalone"
     SURGICAL_ASSISTED = "surgical_assisted"
 
 

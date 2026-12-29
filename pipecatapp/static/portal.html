@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Swarm Portal — PC Onboarding &amp; Self-Validation</title>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --panel: #161b22;
+            --border: #30363d;
+            --text: #c9d1d9;
+            --muted: #8b949e;
+            --accent: #58a6ff;
+            --green: #238636;
+            --red: #da3633;
+            --amber: #d29922;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            line-height: 1.5;
+        }
+        header {
+            background: var(--panel);
+            border-bottom: 1px solid var(--border);
+            padding: 14px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        h1 { margin: 0; font-size: 1.25rem; color: var(--accent); }
+        .nav-links { display: flex; gap: 10px; flex-wrap: wrap; }
+        .btn {
+            background: #21262d;
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 7px 14px;
+            font-size: 0.88rem;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn:hover { border-color: var(--accent); }
+        .btn-primary { background: var(--green); border-color: #2ea043; color: #fff; }
+        .btn-danger { background: #3b1818; border-color: var(--red); color: #ffb4b4; }
+        main { max-width: 1180px; margin: 22px auto; padding: 0 20px 40px; display: flex; flex-direction: column; gap: 20px; }
+        .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 18px; }
+        .card h2 { margin: 0 0 10px; font-size: 1.05rem; color: #f0f6fc; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+        .app-tile {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 12px;
+            text-decoration: none;
+            color: var(--text);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .app-tile:hover { border-color: var(--accent); }
+        .badge {
+            display: inline-block;
+            font-size: 0.75rem;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-family: monospace;
+            background: #21262d;
+            border: 1px solid var(--border);
+        }
+        .badge-pass { background: #132e1b; border-color: #2ea043; color: #7ee787; }
+        .badge-warn { background: #2d2107; border-color: var(--amber); color: #e3b341; }
+        .badge-fail { background: #3b1818; border-color: var(--red); color: #ff7b72; }
+        pre.cmd {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 12px;
+            overflow-x: auto;
+            font-size: 0.85rem;
+            color: #79c0ff;
+            margin: 10px 0;
+        }
+        input, select {
+            background: var(--bg);
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 7px 10px;
+            font-size: 0.9rem;
+        }
+        .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+        th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
+        .muted { color: var(--muted); font-size: 0.85rem; }
+    </style>
+</head>
+<body>
+    <header>
+        <div>
+            <h1>Swarm Portal (<code>swarm.local</code>)</h1>
+            <div id="identity-line" class="muted">Detecting network zone &amp; authenticated apps...</div>
+        </div>
+        <div class="nav-links">
+            <a href="/monitor" class="btn">Mission Control</a>
+            <a href="/cluster" class="btn">Cluster Grid</a>
+            <a href="/" class="btn">Voice / Chat</a>
+            <button type="button" class="btn" onclick="loadContext()">Refresh</button>
+        </div>
+    </header>
+
+    <main>
+        <section class="card">
+            <div class="row" style="justify-content: space-between;">
+                <h2>1. Accessible Swarm Services</h2>
+                <div class="row">
+                    <input type="password" id="api-key-input" placeholder="Optional API Key (Bearer)" style="width: 210px;">
+                    <button type="button" class="btn" onclick="saveApiKey()">Apply Key</button>
+                </div>
+            </div>
+            <div id="apps-grid" class="grid" style="margin-top: 12px;"></div>
+        </section>
+
+        <section class="card">
+            <div class="row" style="justify-content: space-between;">
+                <h2>2. Working PC Self-Validation &amp; Swarm Status</h2>
+                <div class="row">
+                    <button type="button" class="btn btn-primary" onclick="runBrowserCheck()">Run Browser Check</button>
+                    <button type="button" class="btn" onclick="copyText('validate-cmd')">Copy Terminal Self-Check</button>
+                </div>
+            </div>
+            <div id="browser-check-out" class="muted" style="margin-top: 8px;">Click "Run Browser Check" to measure live latency from this laptop, or run the 7-point host self-check:</div>
+            <pre id="validate-cmd" class="cmd"></pre>
+            <div id="companions-list" style="margin-top: 10px;"></div>
+        </section>
+
+        <section class="card">
+            <h2>3. HTTP Onboarding &amp; Tool Install Options</h2>
+            <p class="muted" style="margin-top: 0;">Pick how this PC/laptop should participate in the swarm, then run the 1-line installer in your terminal.</p>
+            <div class="row">
+                <label class="muted">Machine Name: <input type="text" id="machine-id-input" placeholder="my-laptop" oninput="refreshCommands()"></label>
+                <label class="muted">Participation Tier:
+                    <select id="tier-select" onchange="refreshCommands()">
+                        <option value="companion_mesh">Dev Laptop — Tailscale Mesh + Vault + MCP (companion_mesh)</option>
+                        <option value="companion_lan" selected>Desktop / LAN PC — User-space Vault + MCP (companion_lan)</option>
+                        <option value="mcp_only">CLI / Editor Tools Only — No Background Sync (mcp_only)</option>
+                        <option value="surgical_assisted">Temporary Repair Lease — 30m Surgical Access (surgical_assisted)</option>
+                        <option value="autonomous_swarm">Dedicated Worker Node — Full Nomad/Consul Join (autonomous_swarm)</option>
+                    </select>
+                </label>
+            </div>
+            <pre id="install-cmd" class="cmd"></pre>
+            <div class="row">
+                <button type="button" class="btn btn-primary" onclick="copyText('install-cmd')">Copy Install Command</button>
+                <a id="download-install-link" class="btn" href="/api/onboard/install.sh" download="onboard-swarm.sh">Download .sh</a>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>4. Graceful Downgrade &amp; Swarm Removal</h2>
+            <p class="muted" style="margin-top: 0;">Safely step down access (stops timers/FUSE, checks offloaded file stubs so nothing is stranded, removes <code>cluster-partner</code> MCP hooks, and deregisters from the swarm).</p>
+            <div class="row">
+                <label class="muted">Target Tier:
+                    <select id="downgrade-select" onchange="refreshCommands()">
+                        <option value="companion_lan">Step Down Mesh &rarr; LAN Only (companion_lan)</option>
+                        <option value="mcp_only">Step Down Sync &rarr; MCP Tools Only (mcp_only)</option>
+                        <option value="standalone" selected>Full Graceful Removal &rarr; Standalone PC (standalone)</option>
+                    </select>
+                </label>
+                <button type="button" class="btn btn-danger" onclick="deregisterNow()">Deregister Machine on Swarm</button>
+                <button type="button" class="btn" onclick="copyText('downgrade-cmd')">Copy Local Cleanup Command</button>
+            </div>
+            <pre id="downgrade-cmd" class="cmd"></pre>
+            <div id="downgrade-status" class="muted"></div>
+        </section>
+    </main>
+
+    <script>
+        function getHeaders() {
+            const k = localStorage.getItem('api_key');
+            return k ? { 'Authorization': `Bearer ${k}` } : {};
+        }
+
+        function saveApiKey() {
+            const v = (document.getElementById('api-key-input').value || '').trim();
+            if (v) localStorage.setItem('api_key', v);
+            else localStorage.removeItem('api_key');
+            loadContext();
+        }
+
+        function originBase() {
+            return window.location.origin;
+        }
+
+        function refreshCommands() {
+            const base = originBase();
+            const mid = encodeURIComponent((document.getElementById('machine-id-input').value || '').trim());
+            const tier = encodeURIComponent(document.getElementById('tier-select').value);
+            const dtier = encodeURIComponent(document.getElementById('downgrade-select').value);
+            const midParam = mid ? `&machine_id=${mid}` : '';
+            const installUrl = `${base}/api/onboard/install.sh?tier=${tier}${midParam}`;
+            document.getElementById('install-cmd').textContent = `curl -fsSL "${installUrl}" | bash`;
+            document.getElementById('download-install-link').href = installUrl;
+            document.getElementById('validate-cmd').textContent = `curl -fsSL "${base}/api/onboard/validate.sh${mid ? '?machine_id=' + mid : ''}" | bash`;
+            document.getElementById('downgrade-cmd').textContent = `curl -fsSL "${base}/api/onboard/downgrade.sh?target_tier=${dtier}${midParam}" | bash`;
+        }
+
+        async function copyText(elId) {
+            const text = document.getElementById(elId).textContent;
+            await navigator.clipboard.writeText(text);
+        }
+
+        async function runBrowserCheck() {
+            const out = document.getElementById('browser-check-out');
+            out.textContent = 'Testing live cluster endpoints from browser...';
+            const t0 = performance.now();
+            try {
+                const [h, wm] = await Promise.all([
+                    fetch('/health').then(r => r.ok),
+                    fetch('/api/world-model/state?refresh=false', { headers: getHeaders() }).then(r => r.ok),
+                ]);
+                const ms = Math.round(performance.now() - t0);
+                out.innerHTML = `<span class="badge ${h && wm ? 'badge-pass' : 'badge-warn'}">Browser Reachability: health=${h} world_model=${wm} (${ms} ms)</span>`;
+            } catch (e) {
+                out.innerHTML = `<span class="badge badge-fail">Browser check failed: ${e}</span>`;
+            }
+        }
+
+        async function deregisterNow() {
+            const mid = (document.getElementById('machine-id-input').value || '').trim();
+            const target_tier = document.getElementById('downgrade-select').value;
+            const out = document.getElementById('downgrade-status');
+            if (!mid) { out.textContent = 'Enter a Machine Name above to deregister it.'; return; }
+            const r = await fetch('/api/onboard/deregister', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getHeaders() },
+                body: JSON.stringify({ machine_id: mid, target_tier })
+            });
+            out.textContent = JSON.stringify(await r.json());
+            loadContext();
+        }
+
+        async function loadContext() {
+            refreshCommands();
+            try {
+                const data = await fetch('/api/onboard/context', { headers: getHeaders() }).then(r => r.json());
+                document.getElementById('identity-line').innerHTML =
+                    `Client IP: <code>${data.client_ip}</code> &bull; Zone: <span class="badge">${data.network_zone}</span> &bull; Auth: <span class="badge ${data.authenticated ? 'badge-pass' : 'badge-warn'}">${data.authenticated ? 'authorized' : 'limited'}</span>`;
+
+                document.getElementById('apps-grid').innerHTML = (data.apps || []).map(a => `
+                    <a class="app-tile" href="${a.url}" target="${a.url.startsWith('http') ? '_blank' : '_self'}">
+                        <div class="row" style="justify-content: space-between;">
+                            <strong>${a.name}</strong>
+                            <span class="badge ${a.accessible ? 'badge-pass' : 'badge-warn'}">${a.accessible ? 'Ready' : 'Mesh/Auth'}</span>
+                        </div>
+                        <span class="muted">${a.category} &bull; ${a.reason}</span>
+                    </a>
+                `).join('');
+
+                const comps = data.companions || [];
+                if (!comps.length) {
+                    document.getElementById('companions-list').innerHTML = '<div class="muted">No active companion validation reports yet. Run the self-check command above on your PC.</div>';
+                } else {
+                    document.getElementById('companions-list').innerHTML = '<table><thead><tr><th>Machine</th><th>Tier / Focus</th><th>Self-Validation</th></tr></thead><tbody>' +
+                        comps.map(c => {
+                            const st = c.state || {};
+                            const hb = st.heartbeat || {};
+                            const val = st.validation || {};
+                            const mid = hb.machine_id || val.machine_id || c.id;
+                            const vBadge = val.overall_status ? `<span class="badge ${val.overall_status === 'healthy' ? 'badge-pass' : 'badge-warn'}">${val.overall_status} (${val.passed_count}/${val.total_count})</span>` : '<span class="muted">pending check</span>';
+                            return `<tr><td><strong>${mid}</strong></td><td>${hb.tier || val.tier || '?'} / ${hb.focus || 'active'}</td><td>${vBadge}</td></tr>`;
+                        }).join('') + '</tbody></table>';
+                }
+            } catch (e) {
+                document.getElementById('identity-line').textContent = 'Error loading portal context: ' + e;
+            }
+        }
+
+        loadContext();
+    </script>
+</body>
+</html>

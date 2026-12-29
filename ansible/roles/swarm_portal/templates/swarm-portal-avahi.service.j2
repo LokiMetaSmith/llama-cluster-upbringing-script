@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">Pipecat Swarm Portal (%h)</name>
+  <service>
+    <type>_http._tcp</type>
+    <port>80</port>
+    <txt-record>path=/portal</txt-record>
+  </service>
+  <service>
+    <type>_http._tcp</type>
+    <port>{{ swarm_portal_app_port | default(8007) }}</port>
+    <txt-record>path=/portal</txt-record>
+  </service>
+</service-group>

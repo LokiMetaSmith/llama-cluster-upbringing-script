@@ -868,6 +868,15 @@ async def get_command_deck_ui(rate_limit: None = Depends(standard_limiter)):
     )
 
 
+@app.get("/portal", summary="Serve Swarm PC Onboarding Portal", tags=["UI"])
+@app.get("/onboard", summary="Serve Swarm PC Onboarding Portal", tags=["UI"])
+async def get_portal_ui(rate_limit: None = Depends(standard_limiter)):
+    """Serves the `portal.html` walk-up onboarding, self-validation, and downgrade UI."""
+    portal_html_path = os.path.join(static_dir, "portal.html")
+    with open(portal_html_path, "r", encoding="utf-8") as f:
+        return HTMLResponse(f.read())
+
+
 def _resolve_nomad_tls_config() -> tuple[str, Optional[str], Optional[tuple[str, str]]]:
     """Return ``(base_url, cacert_path, (cli_cert, cli_key))`` for Nomad API queries."""
     ca_path = os.getenv("NOMAD_CACERT", "/etc/nomad.d/tls/ca.pem")
@@ -2293,6 +2302,98 @@ async def api_partner_backlog(
         raise HTTPException(status_code=400, detail="title is required")
     res = await asyncio.to_thread(queue_core_capability_backlog, title, description or title, script_dir, "mission_control")
     return JSONResponse(content=res)
+
+
+def _portal_base_url(request: Request) -> str:
+    host = request.headers.get("host") or "swarm.local:8007"
+    scheme = request.url.scheme or "http"
+    return f"{scheme}://{host}"
+
+
+@app.get("/api/onboard/context", response_class=JSONResponse, tags=["Onboarding"])
+async def api_onboard_context(
+    request: Request,
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Returns network-zone and auth-filtered apps + companion self-validation status."""
+    try:
+        from pipecatapp.companion_onboarding import build_portal_context
+    except ImportError:
+        from companion_onboarding import build_portal_context  # type: ignore[no-redef]
+    wm = _get_or_create_world_model()
+    state = await asyncio.to_thread(wm.get_state)
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    ctx = build_portal_context(
+        client_ip=client_ip,
+        has_api_key=bool(api_key),
+        world_state=state,
+        host_header=request.headers.get("host") or "swarm.local",
+    )
+    return JSONResponse(content=ctx)
+
+
+@app.post("/api/onboard/report", response_class=JSONResponse, tags=["Onboarding"])
+async def api_onboard_report(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Receives a 7-point PC self-validation report and records it in the World Model."""
+    machine_id = str(payload.get("machine_id") or "").strip()
+    if not machine_id:
+        raise HTTPException(status_code=400, detail="machine_id is required")
+    wm = _get_or_create_world_model()
+    target_wm = wm._local_fallback if hasattr(wm, "_local_fallback") else wm
+    if hasattr(target_wm, "update_state"):
+        await asyncio.to_thread(target_wm.update_state, f"telemetry/federated/{machine_id}/validation", payload)
+    return JSONResponse(content={"ok": True, "machine_id": machine_id})
+
+
+@app.post("/api/onboard/deregister", response_class=JSONResponse, tags=["Onboarding"])
+async def api_onboard_deregister(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Gracefully downgrades or deregisters a companion PC in the World Model."""
+    machine_id = str(payload.get("machine_id") or "").strip()
+    target_tier = str(payload.get("target_tier") or "standalone").strip()
+    if not machine_id:
+        raise HTTPException(status_code=400, detail="machine_id is required")
+    wm = _get_or_create_world_model()
+    target_wm = wm._local_fallback if hasattr(wm, "_local_fallback") else wm
+    if hasattr(target_wm, "update_state"):
+        await asyncio.to_thread(
+            target_wm.update_state,
+            f"telemetry/federated/{machine_id}/heartbeat",
+            {"machine_id": machine_id, "tier": target_tier, "deregistered": target_tier == "standalone"},
+        )
+    return JSONResponse(content={"ok": True, "machine_id": machine_id, "target_tier": target_tier})
+
+
+@app.get("/api/onboard/install.sh", response_class=PlainTextResponse, tags=["Onboarding"])
+async def api_onboard_install_sh(request: Request, tier: str = "companion_lan", machine_id: str = ""):
+    try:
+        from pipecatapp.companion_onboarding import render_install_script
+    except ImportError:
+        from companion_onboarding import render_install_script  # type: ignore[no-redef]
+    return PlainTextResponse(render_install_script(_portal_base_url(request), tier=tier, machine_id=machine_id))
+
+
+@app.get("/api/onboard/validate.sh", response_class=PlainTextResponse, tags=["Onboarding"])
+async def api_onboard_validate_sh(request: Request, machine_id: str = ""):
+    try:
+        from pipecatapp.companion_onboarding import render_validate_script
+    except ImportError:
+        from companion_onboarding import render_validate_script  # type: ignore[no-redef]
+    return PlainTextResponse(render_validate_script(_portal_base_url(request), machine_id=machine_id))
+
+
+@app.get("/api/onboard/downgrade.sh", response_class=PlainTextResponse, tags=["Onboarding"])
+async def api_onboard_downgrade_sh(request: Request, target_tier: str = "standalone", machine_id: str = ""):
+    try:
+        from pipecatapp.companion_onboarding import render_downgrade_script
+    except ImportError:
+        from companion_onboarding import render_downgrade_script  # type: ignore[no-redef]
+    return PlainTextResponse(render_downgrade_script(_portal_base_url(request), target_tier=target_tier, machine_id=machine_id))
 
 
 @app.get("/api/workflows/definition/{workflow_name}", response_class=JSONResponse)

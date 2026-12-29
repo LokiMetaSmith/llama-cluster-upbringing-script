@@ -48,3 +48,8 @@ Registered as `"cluster-partner"` in `~/.pi/agent/mcp.json` and `~/.gemini/confi
 - **SQLite FTS5 Content Search & Idempotent Paperless Routing (`pipecatapp/household_vault.py`):** Indexes secret-redacted text/notes/code (`<= 512 KB`) into `vault_fts` (`search-content`) and routes tagged receipts/manuals once via `routed_destinations` (`route-paperless`).
 - **Distributed Swarm Dev Runner (`pipecatapp/swarm_dev_runner.py`):** Runs parallel cluster checks (`parallel_fanout`) and isolated remote worktree `pytest` (`remote_pytest`), with automatic backlog completion tracking in `scripts/self_improve_loop.py`.
 - **Mission Control `Household Partner` Tab (`pipecatapp/static/monitor.html`):** Live dashboard for federated companions, HouseholdVault CAS stats, Partner Digest, and capability backlog queueing (`POST /api/partner/backlog`).
+
+## 7. Walk-Up `http://swarm.local` Portal, PC Self-Validation & Graceful Downgrade
+
+- **`swarm.local` mDNS & LAN Port 80 Bridge (`ansible/roles/swarm_portal/`):** Publishes `swarm.local` via `avahi-daemon` and binds `swarm-lan-portal.service` strictly to the host's LAN IPv4 `:80` (forwarding `/` to `/portal` on `:8007` without colliding with Traefik on `100.64.0.1:80`).
+- **Walk-Up Portal (`pipecatapp/static/portal.html`, `/portal`, `/onboard`):** Shows network-zone and auth-filtered accessible cluster apps, live browser + 7-point host PC self-validation (`scripts/validate_companion_pc.py`, `POST /api/onboard/report`), 1-line HTTP installers (`/api/onboard/install.sh`) for `companion_mesh`, `companion_lan`, `mcp_only`, `surgical_assisted`, and `autonomous_swarm`, and graceful downgrade/removal (`/api/onboard/downgrade.sh`, `scripts/downgrade_companion.sh`, `POST /api/onboard/deregister`).
