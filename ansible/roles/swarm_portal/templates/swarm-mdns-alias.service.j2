@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish swarm.local mDNS A record without reverse PTR collision
+After=avahi-daemon.service network-online.target
+Requires=avahi-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/avahi-publish -a -R swarm.local {{ swarm_portal_lan_ip }}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

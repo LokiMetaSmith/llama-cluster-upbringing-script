@@ -868,8 +868,8 @@ async def get_command_deck_ui(rate_limit: None = Depends(standard_limiter)):
     )
 
 
-@app.get("/portal", summary="Serve Swarm PC Onboarding Portal", tags=["UI"])
-@app.get("/onboard", summary="Serve Swarm PC Onboarding Portal", tags=["UI"])
+@app.api_route("/portal", methods=["GET", "HEAD"], summary="Serve Swarm PC Onboarding Portal", tags=["UI"])
+@app.api_route("/onboard", methods=["GET", "HEAD"], summary="Serve Swarm PC Onboarding Portal", tags=["UI"])
 async def get_portal_ui(rate_limit: None = Depends(standard_limiter)):
     """Serves the `portal.html` walk-up onboarding, self-validation, and downgrade UI."""
     portal_html_path = os.path.join(static_dir, "portal.html")
