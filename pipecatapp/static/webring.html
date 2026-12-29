@@ -75,6 +75,7 @@
 
     <div id="nav-bar">
         <span style="color: #777; font-size: 0.8em; text-transform: uppercase;">Ouroboros Webring</span>
+        <span id="member-label" style="color: #58a6ff; font-size: 0.8em;"></span>
         <a href="#" id="prev-btn" class="nav-btn" title="Previous member (Left Arrow)">« Prev</a>
         <a href="#" id="random-btn" class="nav-btn" title="Random member (R)">Random</a>
         <a href="#" id="next-btn" class="nav-btn" title="Next member (Right Arrow)">Next »</a>
@@ -114,6 +115,35 @@
             openBtn.style.display = 'none';
         }
 
+        // Resolve current member name & position in the ring
+        (async () => {
+            try {
+                const members = await fetch('/api/webring/members').then(r => r.json());
+                if (Array.isArray(members) && members.length && targetUrl) {
+                    let parsedTarget = null;
+                    try { parsedTarget = new URL(targetUrl, window.location.origin); } catch (_) {}
+                    const idx = members.findIndex(m => {
+                        const mu = (m.url || '').trim();
+                        if (!mu) return false;
+                        if (mu === targetUrl) return true;
+                        if (!parsedTarget) return false;
+                        try {
+                            const pm = new URL(mu, window.location.origin);
+                            return pm.pathname.replace(/\/+$/, '') === parsedTarget.pathname.replace(/\/+$/, '') &&
+                                   (pm.port || '') === (parsedTarget.port || '') &&
+                                   (mu.startsWith('/') || pm.hostname === parsedTarget.hostname);
+                        } catch (_) {
+                            return false;
+                        }
+                    });
+                    const labelEl = document.getElementById('member-label');
+                    if (labelEl && idx >= 0) {
+                        labelEl.textContent = `${members[idx].name} (${idx + 1} / ${members.length})`;
+                    }
+                }
+            } catch (_) {}
+        })();
+
         // Add keyboard shortcuts
         document.addEventListener('keydown', (e) => {
             // Ignore if user is typing in an input inside the iframe (though cross-origin might block this anyway)
@@ -138,11 +168,19 @@
         if (targetUrl) {
             if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://') || targetUrl.startsWith('/')) {
                 frame.src = targetUrl;
-                setTimeout(() => {
-                    const toast = document.createElement('div');
-                    toast.innerHTML = `<div style="background: rgba(30, 30, 30, 0.9); color: #ddd; padding: 12px 18px; border-radius: 8px; border: 1px solid #555; position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 1001; font-family: monospace; text-align: center; box-shadow: 0 4px 6px rgba(0,0,0,0.5);">If this screen remains blank, the member site may be blocking embed requests (X-Frame-Options: DENY).<br><br><a href="${targetUrl}" target="_blank" style="color: #58a6ff; font-weight: bold; text-decoration: underline;">Click here to open directly in a new tab ↗</a></div>`;
-                    document.body.appendChild(toast);
-                }, 4000);
+                let isCrossOrigin = false;
+                try {
+                    isCrossOrigin = new URL(targetUrl, window.location.origin).origin !== window.location.origin;
+                } catch (_) {
+                    isCrossOrigin = false;
+                }
+                if (isCrossOrigin) {
+                    setTimeout(() => {
+                        const toast = document.createElement('div');
+                        toast.innerHTML = `<div style="background: rgba(30, 30, 30, 0.9); color: #ddd; padding: 12px 18px; border-radius: 8px; border: 1px solid #555; position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 1001; font-family: monospace; text-align: center; box-shadow: 0 4px 6px rgba(0,0,0,0.5);">If this screen remains blank, the member site may be blocking embed requests (X-Frame-Options: DENY).<br><br><a href="${targetUrl}" target="_blank" style="color: #58a6ff; font-weight: bold; text-decoration: underline;">Click here to open directly in a new tab ↗</a></div>`;
+                        document.body.appendChild(toast);
+                    }, 4000);
+                }
             } else {
                 errorOverlay.style.display = 'flex';
                 errorOverlay.innerHTML = `<h2>Invalid URL</h2><p>The destination URL is not a valid HTTP/HTTPS or local path scheme.</p><p>Use the navigation bar above or press Left/Right arrow keys to continue traversing the webring.</p>`;

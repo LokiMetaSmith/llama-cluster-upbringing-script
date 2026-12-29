@@ -110,8 +110,15 @@
             <h1>Swarm Portal (<code>swarm.local</code>)</h1>
             <div id="identity-line" class="muted">Detecting network zone &amp; authenticated apps...</div>
         </div>
-        <div class="nav-links">
+        <div class="nav-links" style="align-items: center;">
+            <span style="color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em;">Ouroboros</span>
+            <a href="/webring/prev?from=/portal" target="_top" class="btn" title="Previous member in the Ouroboros Webring">« Prev</a>
+            <a href="/webring/random" target="_top" class="btn" title="Random member in the Ouroboros Webring">Random</a>
+            <a href="/webring/next?from=/portal" target="_top" class="btn" title="Next member in the Ouroboros Webring">Next »</a>
+            <a href="/static/webring.html?target=%2Fportal" target="_top" class="btn" title="Open framed Ouroboros Webring viewer">Ring Viewer</a>
+            <span style="border-left: 1px solid var(--border); height: 22px; margin: 0 2px;"></span>
             <a href="/monitor" class="btn">Mission Control</a>
+            <a href="/monitor?tab=partner" class="btn">Partner Monitor</a>
             <a href="/cluster" class="btn">Cluster Grid</a>
             <a href="/" class="btn">Voice / Chat</a>
             <button type="button" class="btn" onclick="loadContext()">Refresh</button>

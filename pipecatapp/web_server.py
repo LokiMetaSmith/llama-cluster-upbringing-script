@@ -2852,6 +2852,138 @@ def rewrite_webring_redirect_url(target_url: str, request: Request) -> str:
     return target_url
 
 
+DEFAULT_OUROBOROS_MEMBERS: List[Dict[str, str]] = [
+    {"name": "Mission Control", "url": "/"},
+    {"name": "Swarm Portal", "url": "/portal"},
+    {"name": "Workflow Editor", "url": "/workflow"},
+    {"name": "Workflow Monitor", "url": "/monitor"},
+    {"name": "Cluster Viz", "url": "/cluster"},
+    {"name": "Cluster VR", "url": "/cluster_viz"},
+    {"name": "3D Workflow", "url": "/workflow_3d"},
+    {"name": "VR Index", "url": "/vr_index"},
+    {"name": "CommandDeck", "url": "/command_deck"},
+    {"name": "Community Apps", "url": "/apps"},
+]
+
+NON_UI_WEBRING_SERVICES = {"mcp-server"}
+
+
+def reconcile_ouroboros_members(
+    current_members: List[Dict], web_uis: List[Dict]
+) -> List[Dict]:
+    """Normalize Ouroboros members, ensure Swarm Portal is included, and refresh auto-discovered UIs."""
+    stale_indicators = [":8085", ":4646", ":80/", ":80", "127.0.0.1:3000"]
+    curated: List[Dict] = []
+    seen_urls: set[str] = set()
+    seen_names: set[str] = set()
+
+    for m in current_members or []:
+        if m.get("source") == "auto-discovery":
+            continue
+        url = (m.get("url") or "").strip()
+        name = (m.get("name") or "").strip()
+        if not url or any(ind in url for ind in stale_indicators):
+            continue
+        if name.lower() in NON_UI_WEBRING_SERVICES:
+            continue
+        if url in seen_urls or (name and name.lower() in seen_names):
+            continue
+        curated.append(m)
+        seen_urls.add(url)
+        if name:
+            seen_names.add(name.lower())
+
+    for default_m in DEFAULT_OUROBOROS_MEMBERS:
+        d_url = default_m["url"]
+        d_name = default_m["name"]
+        if d_url not in seen_urls and d_name.lower() not in seen_names:
+            if d_url == "/portal":
+                root_idx = next(
+                    (idx for idx, item in enumerate(curated) if item.get("url") == "/"),
+                    -1,
+                )
+                insert_at = root_idx + 1 if root_idx >= 0 else 0
+                curated.insert(insert_at, dict(default_m))
+            else:
+                curated.append(dict(default_m))
+            seen_urls.add(d_url)
+            seen_names.add(d_name.lower())
+
+    for ui in web_uis or []:
+        ui_url = (ui.get("url") or "").strip()
+        ui_name = (ui.get("name") or "").strip()
+        if (
+            not ui_url
+            or ui_url == "#"
+            or any(ind in ui_url for ind in stale_indicators)
+            or ui_name.lower() in NON_UI_WEBRING_SERVICES
+        ):
+            continue
+        if ui_url in seen_urls or (ui_name and ui_name.lower() in seen_names):
+            continue
+        curated.append(
+            {
+                "name": ui_name or ui_url,
+                "url": ui_url,
+                "source": "auto-discovery",
+            }
+        )
+        seen_urls.add(ui_url)
+        if ui_name:
+            seen_names.add(ui_name.lower())
+
+    return curated
+
+
+def _find_ouroboros_member_index(members: List[Dict], referrer: str) -> int:
+    """Match a webring referrer or `from` query parameter to its member index without substring collisions."""
+    if not referrer or not members:
+        return -1
+
+    from urllib.parse import urlparse
+
+    ref_clean = referrer.strip()
+
+    # Pass 1: exact match
+    for i, member in enumerate(members):
+        m_url = (member.get("url") or "").strip()
+        if not m_url:
+            continue
+        if m_url == ref_clean or (
+            m_url != "/" and m_url.rstrip("/") == ref_clean.rstrip("/")
+        ):
+            return i
+
+    parsed_ref = urlparse(ref_clean)
+    ref_path = (parsed_ref.path or "/").rstrip("/") or "/"
+    ref_port = parsed_ref.port
+    ref_has_scheme = bool(parsed_ref.scheme)
+
+    # Pass 2: full http(s) URL match (same host+port+path OR matching non-default port+path after host rewrite)
+    for i, member in enumerate(members):
+        m_url = (member.get("url") or "").strip()
+        if not (m_url.startswith("http://") or m_url.startswith("https://")):
+            continue
+        pm = urlparse(m_url)
+        m_path = (pm.path or "/").rstrip("/") or "/"
+        if pm.hostname == parsed_ref.hostname and pm.port == ref_port and m_path == ref_path:
+            return i
+        if pm.port and ref_port == pm.port and m_path == ref_path:
+            return i
+
+    # Pass 3: relative local path match (only when referrer is relative or hits main portal/app ports)
+    if (not ref_has_scheme) or (ref_port in (None, 80, 443, 8000, 8007)):
+        for i, member in enumerate(members):
+            m_url = (member.get("url") or "").strip()
+            if not m_url.startswith("/"):
+                continue
+            m_norm = m_url.rstrip("/") or "/"
+            if m_norm == ref_path:
+                return i
+
+    return -1
+
+
 async def get_ouroboros_members():
     """Helper to fetch webring members from Consul KV."""
     consul_url = format_url(
@@ -2872,17 +3004,7 @@ async def get_ouroboros_members():
     # Fallback to local default members if list is empty (so webring is never empty in production)
     # This also keeps unit tests passing where a mocked non-empty list is returned
     if not members:
-        members = [
-            {"name": "Mission Control", "url": "/"},
-            {"name": "Workflow Editor", "url": "/workflow"},
-            {"name": "Workflow Monitor", "url": "/monitor"},
-            {"name": "Cluster Viz", "url": "/cluster"},
-            {"name": "Cluster VR", "url": "/cluster_viz"},
-            {"name": "3D Workflow", "url": "/workflow_3d"},
-            {"name": "VR Index", "url": "/vr_index"},
-            {"name": "CommandDeck", "url": "/command_deck"},
-            {"name": "Community Apps", "url": "/apps"},
-        ]
+        members = [dict(m) for m in DEFAULT_OUROBOROS_MEMBERS]
     return members
 
 
@@ -2907,7 +3029,6 @@ async def discover_ouroboros_members():
     """Background task to discover web UIs and update the Ouroboros ring."""
     while True:
         try:
-            # 1. Discover existing UIs (similar to get_web_uis)
             web_uis_response = await get_web_uis()
             web_uis = json.loads(web_uis_response.body)
 
@@ -2915,64 +3036,10 @@ async def discover_ouroboros_members():
                 await asyncio.sleep(60)
                 continue
 
-            # 2. Get current curated members and prune obsolete/stale URLs
             current_members = await get_ouroboros_members()
-            stale_indicators = [":8085", ":4646", ":80/", ":80"]
-            cleaned_members = []
-            curated_urls = set()
-            for m in current_members:
-                url = m.get("url", "")
-                if not url or any(ind in url for ind in stale_indicators):
-                    continue
-                if url not in curated_urls:
-                    cleaned_members.append(m)
-                    curated_urls.add(url)
+            new_members = reconcile_ouroboros_members(current_members, web_uis)
 
-            # 3. Add discovered UIs and static local defaults that aren't already there
-            new_members = list(cleaned_members)
-            added = len(new_members) != len(current_members)
-
-            default_members = [
-                {"name": "Mission Control", "url": "/"},
-                {"name": "Workflow Editor", "url": "/workflow"},
-                {"name": "Workflow Monitor", "url": "/monitor"},
-                {"name": "Cluster Viz", "url": "/cluster"},
-                {"name": "Cluster VR", "url": "/cluster_viz"},
-                {"name": "3D Workflow", "url": "/workflow_3d"},
-                {"name": "VR Index", "url": "/vr_index"},
-                {"name": "CommandDeck", "url": "/command_deck"},
-                {"name": "Community Apps", "url": "/apps"},
-                {
-                    "name": "Security Dashboard",
-                    "url": "http://127.0.0.1:3000/d/security-dashboard",
-                },
-            ]
-
-            for m in default_members:
-                if m["url"] not in curated_urls:
-                    new_members.append(m)
-                    curated_urls.add(m["url"])
-                    added = True
-
-            for ui in web_uis:
-                ui_url = ui.get("url", "")
-                if (
-                    ui_url
-                    and ui_url != "#"
-                    and not any(ind in ui_url for ind in stale_indicators)
-                    and ui_url not in curated_urls
-                ):
-                    new_members.append(
-                        {
-                            "name": ui["name"],
-                            "url": ui_url,
-                            "source": "auto-discovery",
-                        }
-                    )
-                    curated_urls.add(ui_url)
-                    added = True
-
-            if added:
+            if new_members != current_members:
                 await save_ouroboros_members(new_members)
                 logging.info("Ouroboros webring updated with discovered members.")
 
@@ -3027,26 +3094,12 @@ async def webring_next(request: Request, rate_limit: None = Depends(standard_lim
         )
 
     referrer = request.query_params.get("from") or request.headers.get("referer") or ""
-    # Try to match the referrer with the member URLs
-    current_index = -1
-    if referrer:
-        for i, member in enumerate(members):
-            url = member.get("url")
-            # Ensure empty string checks to prevent false-positive matches
-            if url and referrer and (url in referrer or referrer in url):
-                current_index = i
-                break
+    current_index = _find_ouroboros_member_index(members, referrer)
 
     if current_index == -1:
-        # If not found, just go to the first one or a random one?
-        # Blog post returns 404. Let's be nicer and go to random if not found?
-        # Actually, let's stick to 404 or a message for now.
-        return HTMLResponse(
-            "<html><body style='background-color:#1a1a1a;color:#f0f0f0;font-family:monospace;text-align:center;padding:50px;'><h1>404 Error</h1><p>Current member not found in webring.</p><a href='/' style='color:#00ff00;'>Return Home</a></body></html>",
-            status_code=404,
-        )
-
-    next_member = members[(current_index + 1) % len(members)]
+        next_member = members[0]
+    else:
+        next_member = members[(current_index + 1) % len(members)]
     redirect_url = rewrite_webring_redirect_url(next_member["url"], request)
     import urllib.parse
 
@@ -3070,22 +3123,12 @@ async def webring_prev(request: Request, rate_limit: None = Depends(standard_lim
         )
 
     referrer = request.query_params.get("from") or request.headers.get("referer") or ""
-    current_index = -1
-    if referrer:
-        for i, member in enumerate(members):
-            url = member.get("url")
-            # Ensure empty string checks to prevent false-positive matches
-            if url and referrer and (url in referrer or referrer in url):
-                current_index = i
-                break
+    current_index = _find_ouroboros_member_index(members, referrer)
 
     if current_index == -1:
-        return HTMLResponse(
-            "<html><body style='background-color:#1a1a1a;color:#f0f0f0;font-family:monospace;text-align:center;padding:50px;'><h1>404 Error</h1><p>Current member not found in webring.</p><a href='/' style='color:#00ff00;'>Return Home</a></body></html>",
-            status_code=404,
-        )
-
-    prev_member = members[(current_index - 1 + len(members)) % len(members)]
+        prev_member = members[-1]
+    else:
+        prev_member = members[(current_index - 1 + len(members)) % len(members)]
     redirect_url = rewrite_webring_redirect_url(prev_member["url"], request)
     import urllib.parse
 

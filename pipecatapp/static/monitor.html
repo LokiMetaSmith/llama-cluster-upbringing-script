@@ -67,10 +67,11 @@
 
                 <!-- Ouroboros Webring Navigation -->
                 <span style="border-left: 1px solid #555; padding-left: 10px; margin-left: 10px; margin-right: 10px; color: #777; font-size: 14px; text-transform: uppercase;">Ouroboros</span>
-                <a href="/webring/prev" style="padding: 6px 12px; margin-right: 5px; background: #333; border: 1px solid #555; color: #fff; text-decoration: none; font-size: 12px; border-radius: 4px; cursor: pointer; display: inline-block;" title="Previous member in the webring">« Prev</a>
-                <a href="/webring/random" style="padding: 6px 12px; margin-right: 5px; background: #333; border: 1px solid #555; color: #fff; text-decoration: none; font-size: 12px; border-radius: 4px; cursor: pointer; display: inline-block;" title="Random member in the webring">Random</a>
-                <a href="/webring/next" style="padding: 6px 12px; margin-right: 10px; background: #333; border: 1px solid #555; color: #fff; text-decoration: none; font-size: 12px; border-radius: 4px; cursor: pointer; display: inline-block;" title="Next member in the webring">Next »</a>
+                <a href="/webring/prev?from=/monitor" target="_top" style="padding: 6px 12px; margin-right: 5px; background: #333; border: 1px solid #555; color: #fff; text-decoration: none; font-size: 12px; border-radius: 4px; cursor: pointer; display: inline-block;" title="Previous member in the webring">« Prev</a>
+                <a href="/webring/random" target="_top" style="padding: 6px 12px; margin-right: 5px; background: #333; border: 1px solid #555; color: #fff; text-decoration: none; font-size: 12px; border-radius: 4px; cursor: pointer; display: inline-block;" title="Random member in the webring">Random</a>
+                <a href="/webring/next?from=/monitor" target="_top" style="padding: 6px 12px; margin-right: 10px; background: #333; border: 1px solid #555; color: #fff; text-decoration: none; font-size: 12px; border-radius: 4px; cursor: pointer; display: inline-block;" title="Next member in the webring">Next »</a>
 
+                <a href="/portal" class="nav-link" style="margin-right: 12px; color: #58a6ff;">Swarm Portal</a>
                 <a href="/" class="nav-link">Back to Mission Control</a>
             </div>
 
@@ -80,7 +81,6 @@
                 <button onclick="switchTab('mtac')" class="refresh-btn" style="flex: 1;">MTaC Telemetry</button>
                 <button onclick="switchTab('ternlight')" class="refresh-btn" style="flex: 1;">Instant Docs</button>
                 <button onclick="switchTab('partner')" class="refresh-btn" style="flex: 1;">Household Partner</button>
-                <button onclick="window.open('/portal', '_blank')" class="refresh-btn" style="flex: 0 0 auto; background: #1f6feb; border-color: #388bfd;">PC Portal</button>
             </div>
 
             <div id="tab-graph" style="height: calc(100vh - 120px);">
@@ -200,21 +200,24 @@
             <div id="tab-partner" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
                     <h2 style="margin: 0;">Household &amp; Development Partner</h2>
-                    <button onclick="refreshPartnerTab()" class="refresh-btn" style="width: auto;">Refresh Partner State</button>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <a href="/portal" class="refresh-btn" style="width: auto; padding: 8px 14px; text-decoration: none; background: #1f6feb; border-color: #388bfd;">Open Swarm Portal</a>
+                        <button onclick="refreshPartnerTab()" class="refresh-btn" style="width: auto; padding: 8px 14px;">Refresh Partner State</button>
+                    </div>
                 </div>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 18px;">
                     <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
-                        <h3 style="margin-top: 0;">Federated Companions</h3>
-                        <pre id="partner-federation-body" style="margin: 0; font-size: 0.85em; white-space: pre-wrap;">Loading...</pre>
+                        <h3 style="margin-top: 0; color: #58a6ff;">Federated Companions</h3>
+                        <div id="partner-federation-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading...</div>
                     </div>
                     <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
-                        <h3 style="margin-top: 0;">HouseholdVault Summary</h3>
-                        <pre id="partner-vault-body" style="margin: 0; font-size: 0.85em; white-space: pre-wrap;">Loading...</pre>
+                        <h3 style="margin-top: 0; color: #58a6ff;">HouseholdVault Summary</h3>
+                        <div id="partner-vault-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading...</div>
                     </div>
                 </div>
                 <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px; margin-bottom: 18px;">
-                    <h3 style="margin-top: 0;">Partner Digest &amp; Dynamic Capabilities</h3>
-                    <pre id="partner-digest-body" style="margin: 0; font-size: 0.85em; white-space: pre-wrap;">Loading...</pre>
+                    <h3 style="margin-top: 0; color: #58a6ff;">Partner Digest, Arena &amp; Dynamic Capabilities</h3>
+                    <div id="partner-digest-body" style="font-family: monospace; font-size: 0.85em; color: #c9d1d9;">Loading...</div>
                 </div>
                 <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
                     <h3 style="margin-top: 0;">Queue Capability Expansion</h3>
@@ -289,19 +292,85 @@
             }
         }
 
+        function formatPartnerBytes(bytes) {
+            const n = Number(bytes || 0);
+            if (!n) return '0 B';
+            const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+            const idx = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+            return (n / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1) + ' ' + units[idx];
+        }
+
         async function refreshPartnerTab() {
-            const headers = getAuthHeaders();
+            const fedEl = document.getElementById('partner-federation-body');
+            const vaultEl = document.getElementById('partner-vault-body');
+            const digEl = document.getElementById('partner-digest-body');
             try {
-                const [fed, vault, dig] = await Promise.all([
+                const headers = getMonitorAuthHeaders();
+                const [fed, vault, dig, arenaData] = await Promise.all([
                     fetch('/api/partner/federation', { headers }).then(r => r.json()),
                     fetch('/api/vault/summary', { headers }).then(r => r.json()),
-                    fetch('/api/partner/digest', { headers }).then(r => r.json())
+                    fetch('/api/partner/digest', { headers }).then(r => r.json()),
+                    fetch('/api/partner/arena/runs?limit=5', { headers }).then(r => r.json()).catch(() => ({ runs: [] }))
                 ]);
-                document.getElementById('partner-federation-body').textContent = JSON.stringify(fed, null, 2);
-                document.getElementById('partner-vault-body').textContent = JSON.stringify(vault, null, 2);
-                document.getElementById('partner-digest-body').textContent = JSON.stringify(dig, null, 2);
+
+                const companions = fed.companions || [];
+                if (!companions.length) {
+                    fedEl.innerHTML = `<div style="color:#8b949e;">No federated companions registered yet. <a href="/portal" style="color:#58a6ff;">Onboard a PC via Swarm Portal</a>.</div>`;
+                } else {
+                    fedEl.innerHTML = '<table style="width:100%; border-collapse:collapse;">' +
+                        '<tr style="border-bottom:1px solid #30363d; color:#8b949e;"><th align="left">Machine</th><th align="left">Tier</th><th align="left">Focus</th><th align="left">Sync</th></tr>' +
+                        companions.map(c => {
+                            const hb = (c.state && c.state.heartbeat) || {};
+                            const machine = escapeHtmlMonitor(hb.machine_id || c.id || 'unknown');
+                            const tier = escapeHtmlMonitor(hb.tier || 'companion');
+                            const focus = escapeHtmlMonitor(hb.focus || 'idle');
+                            const syncTxt = hb.sync_skipped ? '<span style="color:#d29922;">paused (focus)</span>' : '<span style="color:#7ee787;">active</span>';
+                            return `<tr style="border-bottom:1px solid #21262d;"><td><strong>${machine}</strong></td><td>${tier}</td><td>${focus}</td><td>${syncTxt}</td></tr>`;
+                        }).join('') + '</table>';
+                }
+
+                const cats = (vault.categories || []).slice(0, 8).map(c =>
+                    `<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 7px; border-radius:10px; background:#21262d; border:1px solid #30363d;">${escapeHtmlMonitor(c.category)}: ${escapeHtmlMonitor(c.count)}</span>`
+                ).join('');
+                const staged = (vault.staged_items || []).slice(0, 5).map(item =>
+                    `<li style="margin:2px 0;"><code>${escapeHtmlMonitor((item.origin_path || '').split('/').pop() || item.sha256?.slice(0, 12))}</code> (${formatPartnerBytes(item.size_bytes)})</li>`
+                ).join('');
+                vaultEl.innerHTML = `
+                    <div style="display:grid; grid-template-columns: 155px 1fr; gap:5px 10px; margin-bottom:8px;">
+                        <span style="color:#8b949e;">Unique Objects:</span><span><strong>${escapeHtmlMonitor(vault.unique_objects ?? 0)}</strong> (${escapeHtmlMonitor(vault.origin_paths ?? 0)} paths)</span>
+                        <span style="color:#8b949e;">Total Size:</span><span>${formatPartnerBytes(vault.unique_bytes)}</span>
+                        <span style="color:#8b949e;">Replicated Objects:</span><span>${escapeHtmlMonitor(vault.replicated_objects ?? 0)}</span>
+                        <span style="color:#8b949e;">Synced Machines:</span><span>${escapeHtmlMonitor((vault.machines || []).join(', ') || 'none')}</span>
+                        <span style="color:#8b949e;">Staged Offloads:</span><span>${escapeHtmlMonitor(vault.staged_offloads ?? 0)} (${formatPartnerBytes(vault.staged_offload_bytes)})</span>
+                    </div>
+                    ${cats ? `<div style="margin-bottom:8px;">${cats}</div>` : ''}
+                    ${staged ? `<div style="color:#8b949e; margin-top:6px;">Top Staged Downloads (<a href="/portal" style="color:#58a6ff;">Offload in Portal</a>):<ul style="margin:4px 0 0 18px; padding:0;">${staged}</ul></div>` : ''}
+                `;
+
+                const focusObj = dig.focus || {};
+                const runs = arenaData.runs || [];
+                const arenaHtml = runs.length
+                    ? `<div style="margin-top:10px; border-top:1px solid #30363d; padding-top:8px;"><strong>Recent Swarm Coding Arena Runs:</strong><ul style="margin:4px 0 0 18px; padding:0;">` +
+                      runs.map(r => {
+                          const w = r.winner ? `<span style="color:#7ee787;">winner=${escapeHtmlMonitor(r.winner.model)}</span>` : '<span style="color:#d29922;">no winner</span>';
+                          return `<li>${escapeHtmlMonitor((r.timestamp || '').slice(0, 19))} &mdash; ${w} | cloud_tokens=${escapeHtmlMonitor(r.cloud_tokens_used ?? 0)} | candidates=${escapeHtmlMonitor((r.candidates || []).length)}</li>`;
+                      }).join('') + '</ul></div>'
+                    : '<div style="margin-top:8px; color:#8b949e;">No Swarm Coding Arena runs recorded yet. Launch one from <a href="/portal" style="color:#58a6ff;">Swarm Portal</a>.</div>';
+
+                digEl.innerHTML = `
+                    <div style="display:grid; grid-template-columns: 185px 1fr; gap:5px 10px;">
+                        <span style="color:#8b949e;">Machine / Tier:</span><span><strong>${escapeHtmlMonitor(dig.machine_id || 'local')}</strong> (${escapeHtmlMonitor(dig.tier || 'n/a')})</span>
+                        <span style="color:#8b949e;">Ambient Focus:</span><span>${escapeHtmlMonitor(focusObj.state || 'idle')} (yield_gpu=${escapeHtmlMonitor(Boolean(focusObj.yield_gpu))})</span>
+                        <span style="color:#8b949e;">Cloud Token Quota:</span><span>${escapeHtmlMonitor(dig.cloud_token_daily_quota ?? 0)} (Local-First)</span>
+                        <span style="color:#8b949e;">World Model Locations:</span><span>${escapeHtmlMonitor(dig.world_model_locations ?? 0)} locations, ${escapeHtmlMonitor(dig.world_model_nodes ?? 0)} nodes</span>
+                        <span style="color:#8b949e;">Active Repos:</span><span>${escapeHtmlMonitor((dig.active_repos || []).length)}</span>
+                        <span style="color:#8b949e;">Dynamic Capabilities:</span><span>${escapeHtmlMonitor((dig.dynamic_capabilities || []).length)}</span>
+                        <span style="color:#8b949e;">Tool Proposals:</span><span>${escapeHtmlMonitor((dig.tool_proposals || []).length)}</span>
+                    </div>
+                    ${arenaHtml}
+                `;
             } catch (e) {
-                document.getElementById('partner-digest-body').textContent = 'Error loading partner state: ' + e;
+                digEl.textContent = 'Error loading partner state: ' + e;
             }
         }
 
@@ -313,7 +382,7 @@
             try {
                 const r = await fetch('/api/partner/backlog', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                    headers: { 'Content-Type': 'application/json', ...getMonitorAuthHeaders() },
                     body: JSON.stringify({ title, description })
                 });
                 const res = await r.json();
@@ -1010,6 +1079,14 @@
                 resultsContainer.innerHTML = `<div style="color: #f85149; text-align: center; padding: 40px;">Error searching docs: ${escapeHtmlMonitor(err.message)}</div>`;
             }
         }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const params = new URLSearchParams(window.location.search);
+            const tabParam = params.get('tab') || (window.location.hash ? window.location.hash.slice(1) : '');
+            if (tabParam && ['graph', 'self-improve', 'mtac', 'ternlight', 'partner'].includes(tabParam)) {
+                switchTab(tabParam);
+            }
+        });
     </script>
 </body>
 </html>
