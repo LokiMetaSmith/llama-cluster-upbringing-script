@@ -5,6 +5,11 @@ job "tap-orchestrator" {
   group "tap-orchestrator-group" {
     count = 1
 
+    constraint {
+      attribute = "${node.unique.name}"
+      value     = "{{ tap_orchestrator_node | default('pipecat') }}"
+    }
+
     network {
       mode = "host"
       port "http" {

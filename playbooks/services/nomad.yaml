@@ -13,6 +13,7 @@
     - role: nomad_driver_containerd
       tags:
         - nomad
+        - nomad-client
         - nomad_driver_containerd
 
   post_tasks:

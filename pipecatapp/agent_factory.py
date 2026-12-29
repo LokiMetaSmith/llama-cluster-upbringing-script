@@ -124,6 +124,7 @@ TOOL_CLASS_MAP = {
     "SetOperationalModeTool": ("pipecatapp.tools.set_operational_mode_tool", "SetOperationalModeTool"),
     "OuroborosTool": ("pipecatapp.tools.ouroboros_tool", "OuroborosTool"),
     "TernlightTool": ("pipecatapp.tools.ternlight_tool", "TernlightTool"),
+    "WorldModelTool": ("pipecatapp.tools.world_model_tool", "WorldModelTool"),
     "ExternalAppManagerTool": ("pipecatapp.tools.external_app_manager_tool", "ExternalAppManagerTool"),
     "JacobianLensTool": ("pipecatapp.tools.jacobian_lens_tool", "JacobianLensTool"),
     "WasmTool": ("pipecatapp.tools.wasm_tool", "WasmTool"),
@@ -442,6 +443,16 @@ def create_tools(config: dict | None = None, twin_service=None, runner=None, age
                         pass
                     return _get_cls("OrchestratorTool")(world_model=world_model)
                 tools["orchestrator"] = _safe_create("orchestrator", _init_orchestrator)
+            elif name == "world_model":
+                def _init_world_model():
+                    wm = None
+                    try:
+                        from pipecatapp.web_server import app as main_app
+                        wm = getattr(main_app.state, "world_model", None)
+                    except ImportError:
+                        pass
+                    return _get_cls("WorldModelTool")(world_model=wm)
+                tools["world_model"] = _safe_create("world_model", _init_world_model)
             elif name == "opencode_provider":
                 tools["opencode_provider"] = _safe_create("opencode_provider", lambda: _get_cls("OpenCodeProviderTool")())
             elif name == "wasm":

@@ -7,6 +7,7 @@
 - import_playbook: playbooks/services/core_infra.yaml
 - import_playbook: playbooks/services/consul.yaml
 - import_playbook: playbooks/services/docker.yaml
+- import_playbook: playbooks/services/seaweedfs.yaml
 - import_playbook: playbooks/services/nomad.yaml
 - import_playbook: playbooks/services/ipfs.yaml
 - import_playbook: playbooks/services/apt_proxy.yaml

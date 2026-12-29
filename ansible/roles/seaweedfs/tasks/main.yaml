@@ -1,0 +1,154 @@
+- name: Ensure fuse3 is installed
+  ansible.builtin.apt:
+    name: fuse3
+    state: present
+    update_cache: yes
+  become: yes
+
+- name: Allow non-root FUSE mounts (user_allow_other)
+  ansible.builtin.lineinfile:
+    path: /etc/fuse.conf
+    regexp: '^#?\s*user_allow_other'
+    line: 'user_allow_other'
+    create: yes
+    mode: '0644'
+  become: yes
+
+- name: Check if /opt/data exists for dedicated volume storage
+  ansible.builtin.stat:
+    path: /opt/data
+  register: opt_data_stat
+
+- name: Create SeaweedFS storage directories under /opt/data when present
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/data/seaweedfs
+    - /opt/data/seaweedfs/master
+    - /opt/data/seaweedfs/volume
+    - /opt/data/seaweedfs/filer
+  become: yes
+  when: opt_data_stat.stat.exists
+
+- name: Symlink /opt/seaweedfs to /opt/data/seaweedfs when /opt/data exists
+  ansible.builtin.file:
+    src: /opt/data/seaweedfs
+    dest: /opt/seaweedfs
+    state: link
+  become: yes
+  when: opt_data_stat.stat.exists
+
+- name: Create SeaweedFS directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /etc/seaweedfs
+    - /opt/seaweedfs/master
+    - /opt/seaweedfs/volume
+    - /opt/seaweedfs/filer
+    - /opt/seaweedfs/redis
+    - "{{ seaweedfs_mount_dir }}"
+  become: yes
+
+- name: Configure dedicated Redis metadata store for SeaweedFS filer
+  when: cluster_ip | default('') == seaweedfs_redis_host
+  become: yes
+  block:
+    - name: Install redis-server
+      ansible.builtin.apt:
+        name: redis-server
+        state: present
+    - name: Disable default redis-server service
+      ansible.builtin.systemd:
+        name: redis-server
+        enabled: no
+        state: stopped
+      failed_when: false
+    - name: Deploy seaweedfs-redis systemd unit
+      ansible.builtin.template:
+        src: seaweedfs-redis.service.j2
+        dest: /etc/systemd/system/seaweedfs-redis.service
+        mode: '0644'
+    - name: Start seaweedfs-redis service
+      ansible.builtin.systemd:
+        name: seaweedfs-redis
+        enabled: yes
+        state: started
+        daemon_reload: yes
+      when: not ansible_check_mode
+
+- name: Check if SeaweedFS weed binary is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/weed
+  register: weed_bin
+
+- name: Install SeaweedFS binary
+  block:
+    - name: Download SeaweedFS archive
+      ansible.builtin.get_url:
+        url: "https://github.com/seaweedfs/seaweedfs/releases/download/{{ seaweedfs_version }}/linux_amd64.tar.gz"
+        dest: /tmp/seaweedfs.tar.gz
+        mode: '0644'
+    - name: Extract weed binary
+      ansible.builtin.unarchive:
+        src: /tmp/seaweedfs.tar.gz
+        dest: /usr/local/bin/
+        remote_src: yes
+        include:
+          - weed
+    - name: Ensure weed binary is executable
+      ansible.builtin.file:
+        path: /usr/local/bin/weed
+        mode: '0755'
+  become: yes
+  when: not weed_bin.stat.exists and not ansible_check_mode
+
+- name: Resolve per-node max_volumes for SeaweedFS
+  ansible.builtin.set_fact:
+    seaweedfs_max_volumes: "{{ (seaweedfs_nodes | selectattr('name', 'equalto', inventory_hostname) | map(attribute='max_volumes') | list | first) | default(10) }}"
+
+- name: Deploy /etc/seaweedfs/filer.toml
+  ansible.builtin.template:
+    src: filer.toml.j2
+    dest: /etc/seaweedfs/filer.toml
+    mode: '0644'
+  become: yes
+
+- name: Deploy SeaweedFS systemd units
+  ansible.builtin.template:
+    src: "{{ item }}.service.j2"
+    dest: "/etc/systemd/system/{{ item }}.service"
+    mode: '0644'
+  loop:
+    - weed-master
+    - weed-volume
+    - weed-filer
+    - weed-mount
+  become: yes
+
+- name: Reload systemd and enable SeaweedFS services
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: yes
+    state: started
+    daemon_reload: yes
+  loop:
+    - weed-master
+    - weed-volume
+    - weed-filer
+    - weed-mount
+  become: yes
+  when: not ansible_check_mode
+
+- name: Ensure shared subdirectories exist under /mnt/seaweedfs
+  ansible.builtin.file:
+    path: "{{ seaweedfs_mount_dir }}/{{ item }}"
+    state: directory
+    mode: '0777'
+  loop: "{{ seaweedfs_shared_subdirs }}"
+  become: yes
+  when: not ansible_check_mode and inventory_hostname == 'pipecat'

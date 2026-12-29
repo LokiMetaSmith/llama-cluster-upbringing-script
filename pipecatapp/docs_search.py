@@ -23,6 +23,12 @@ DEFAULT_CHUNK_MAX_CHARS = 1200
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._:/-]*")
 _SPLIT_SUBTOKEN_RE = re.compile(r"[._:/-]+")
+_QUERY_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does",
+    "for", "from", "how", "i", "in", "is", "it", "me", "of", "on", "or",
+    "that", "the", "this", "to", "what", "when", "where", "which", "who",
+    "why", "will", "with",
+})
 
 
 def _default_dirs() -> Tuple[str, str]:
@@ -417,6 +423,9 @@ class DocsSearchIndex:
             return []
 
         unique_q = list(dict.fromkeys(q_tokens))
+        filtered_q = [t for t in unique_q if t not in _QUERY_STOPWORDS]
+        if filtered_q:
+            unique_q = filtered_q
         phrase = re.sub(r"\s+", " ", query.strip().lower())
         k1 = 1.5
         b = 0.75

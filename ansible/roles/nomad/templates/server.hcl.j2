@@ -29,6 +29,8 @@ server {
   }
   enabled = true
   bootstrap_expect = {{ groups['controller_nodes'] | length }}
+  heartbeat_grace = "120s"
+  min_heartbeat_ttl = "10s"
   server_join {
     retry_join = [
       {% for host in groups['controller_nodes'] %}
@@ -260,6 +262,36 @@ client {
 
   host_volume "homebox_data" {
     path      = "{{ nomad_volumes_dir }}/homebox_data"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_paperless_media" {
+    path      = "/mnt/seaweedfs/paperless_media"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_paperless_consume" {
+    path      = "/mnt/seaweedfs/paperless_consume"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_homebox_data" {
+    path      = "/mnt/seaweedfs/homebox_data"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_memory_data" {
+    path      = "/mnt/seaweedfs/memory-data"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_mcp_config" {
+    path      = "/mnt/seaweedfs/mcp-config"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_radicle_data" {
+    path      = "/mnt/seaweedfs/radicle_data"
     read_only = false
   }
 

@@ -251,6 +251,36 @@ client {
     read_only = false
   }
 
+  host_volume "seaweedfs_paperless_media" {
+    path      = "/mnt/seaweedfs/paperless_media"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_paperless_consume" {
+    path      = "/mnt/seaweedfs/paperless_consume"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_homebox_data" {
+    path      = "/mnt/seaweedfs/homebox_data"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_memory_data" {
+    path      = "/mnt/seaweedfs/memory-data"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_mcp_config" {
+    path      = "/mnt/seaweedfs/mcp-config"
+    read_only = false
+  }
+
+  host_volume "seaweedfs_radicle_data" {
+    path      = "/mnt/seaweedfs/radicle_data"
+    read_only = false
+  }
+
 }
 
 tls {

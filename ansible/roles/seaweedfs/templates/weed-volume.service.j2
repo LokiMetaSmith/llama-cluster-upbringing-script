@@ -1,0 +1,16 @@
+[Unit]
+Description=SeaweedFS Volume Server
+After=network-online.target weed-master.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+{% set peer_ips = ansible_play_hosts | map('extract', hostvars, 'cluster_ip') | select('defined') | list %}
+{% set mservers = (peer_ips if peer_ips | length > 0 else [cluster_ip | default('127.0.0.1')]) | map('regex_replace', '$', ':' ~ seaweedfs_master_port) | join(',') %}
+ExecStart=/usr/local/bin/weed volume -ip={{ cluster_ip | default('127.0.0.1') }} -ip.bind={{ cluster_ip | default('127.0.0.1') }} -port={{ seaweedfs_volume_port }} -dir=/opt/seaweedfs/volume -mserver={{ mservers }} -index=leveldb -rack={{ inventory_hostname }} -max={{ seaweedfs_max_volumes | default(10) }}
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

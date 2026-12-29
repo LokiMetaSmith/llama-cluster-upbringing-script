@@ -177,16 +177,17 @@
                 <p style="color: #8b949e; margin: 0 0 16px 0;">Powered by <strong>Ternlight</strong> (7MB Ternary Embedding Model) with local BM25 fallback over live cluster Markdown docs</p>
 
                 <div style="margin-bottom: 12px; display: flex; gap: 10px;">
-                    <input type="text" id="ternlight-query" placeholder="Ask a question about the cluster docs..." onkeydown="if (event.key === 'Enter') runTernlightSearch()" style="padding: 10px; flex: 1; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
-                    <button onclick="runTernlightSearch()" class="refresh-btn" style="padding: 10px 20px;">Ask Ternlight</button>
+                    <input type="text" id="ternlight-query" placeholder="Ask a question about the cluster docs..." onkeydown="if (event.key === 'Enter') runTernlightSearch()" style="padding: 10px; flex: 1; min-width: 0; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                    <button type="button" onclick="runTernlightSearch()" class="refresh-btn" style="width: auto; padding: 10px 20px; white-space: nowrap;">Ask Ternlight</button>
                 </div>
 
                 <div style="margin-bottom: 20px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
                     <span style="color: #8b949e; font-size: 0.85em;">Try:</span>
-                    <button type="button" onclick="quickTernlightSearch('Nomad TLS')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">Nomad TLS</button>
-                    <button type="button" onclick="quickTernlightSearch('Consul ports')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">Consul ports</button>
-                    <button type="button" onclick="quickTernlightSearch('Self-Improve Loop')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">Self-Improve Loop</button>
-                    <button type="button" onclick="quickTernlightSearch('MTaC')" class="refresh-btn" style="padding: 4px 10px; font-size: 0.8em;">MTaC</button>
+                    <button type="button" onclick="quickTernlightSearch('what does the security-agent do?')" class="refresh-btn" style="width: auto; padding: 4px 10px; font-size: 0.8em;">security-agent</button>
+                    <button type="button" onclick="quickTernlightSearch('Nomad TLS')" class="refresh-btn" style="width: auto; padding: 4px 10px; font-size: 0.8em;">Nomad TLS</button>
+                    <button type="button" onclick="quickTernlightSearch('Consul ports')" class="refresh-btn" style="width: auto; padding: 4px 10px; font-size: 0.8em;">Consul ports</button>
+                    <button type="button" onclick="quickTernlightSearch('Self-Improve Loop')" class="refresh-btn" style="width: auto; padding: 4px 10px; font-size: 0.8em;">Self-Improve Loop</button>
+                    <button type="button" onclick="quickTernlightSearch('MTaC')" class="refresh-btn" style="width: auto; padding: 4px 10px; font-size: 0.8em;">MTaC</button>
                 </div>
 
                 <div id="ternlight-results" style="display: flex; flex-direction: column; gap: 15px;">
@@ -864,10 +865,17 @@
         refreshTernlightStatus();
 
         async function runTernlightSearch() {
-            const query = document.getElementById('ternlight-query').value.trim();
-            if (!query) return;
-
+            const input = document.getElementById('ternlight-query');
+            const query = input ? input.value.trim() : '';
             const resultsContainer = document.getElementById('ternlight-results');
+            if (!query) {
+                if (input) input.focus();
+                if (resultsContainer) {
+                    resultsContainer.innerHTML = '<div style="color: #d29922; text-align: center; padding: 40px;">Please type a question or pick a topic above to search cluster documentation.</div>';
+                }
+                return;
+            }
+
             resultsContainer.innerHTML = '<div style="color: #8b949e; text-align: center; padding: 40px;">Searching real cluster docs...</div>';
 
             try {

@@ -2138,6 +2138,47 @@ async def api_docs_search(
     return JSONResponse(content=result)
 
 
+def _get_or_create_world_model():
+    wm = getattr(app.state, "world_model", None)
+    if wm is None:
+        try:
+            from pipecatapp.local_world_model import LocalWorldModel
+        except ImportError:
+            from local_world_model import LocalWorldModel  # type: ignore[no-redef]
+        wm = LocalWorldModel()
+        app.state.world_model = wm
+    return wm
+
+
+@app.get("/api/world-model/state", response_class=JSONResponse, tags=["World Model"])
+async def api_world_model_state(
+    refresh: bool = True,
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Returns the current World Model state (environment, occupants, compute, services) and summary."""
+    wm = _get_or_create_world_model()
+    if refresh and hasattr(wm, "refresh_state"):
+        await asyncio.to_thread(wm.refresh_state)
+    state = await asyncio.to_thread(wm.get_state)
+    summary = await asyncio.to_thread(wm.get_context_summary) if hasattr(wm, "get_context_summary") else ""
+    return JSONResponse(content={"state": state, "summary": summary})
+
+
+@app.post("/api/world-model/refresh", response_class=JSONResponse, tags=["World Model"])
+async def api_world_model_refresh(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Refreshes the World Model state from Nomad, Consul, and external telemetry."""
+    wm = _get_or_create_world_model()
+    if hasattr(wm, "refresh_state"):
+        await asyncio.to_thread(wm.refresh_state)
+    state = await asyncio.to_thread(wm.get_state)
+    summary = await asyncio.to_thread(wm.get_context_summary) if hasattr(wm, "get_context_summary") else ""
+    return JSONResponse(content={"refreshed": True, "state": state, "summary": summary})
+
+
 @app.get("/api/workflows/definition/{workflow_name}", response_class=JSONResponse)
 async def get_workflow_definition(
     workflow_name: str,

@@ -1,0 +1,29 @@
+seaweedfs_version: "4.59"
+seaweedfs_nodes:
+  - name: pipecat
+    ip: "100.64.0.1"
+    rack: "pipecat"
+    max_volumes: 3
+  - name: pipecat-1-worker
+    ip: "100.64.0.2"
+    rack: "pipecat-1-worker"
+    max_volumes: 40
+  - name: pipecat-18n693
+    ip: "100.64.0.3"
+    rack: "pipecat-18n693"
+    max_volumes: 20
+
+seaweedfs_default_replication: "010"
+seaweedfs_master_port: 9333
+seaweedfs_volume_port: 8180
+seaweedfs_filer_port: 8889
+seaweedfs_mount_dir: "/mnt/seaweedfs"
+seaweedfs_redis_host: "100.64.0.1"
+seaweedfs_redis_port: 6380
+seaweedfs_shared_subdirs:
+  - paperless_media
+  - paperless_consume
+  - homebox_data
+  - memory-data
+  - mcp-config
+  - radicle_data

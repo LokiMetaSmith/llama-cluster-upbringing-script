@@ -1,0 +1,16 @@
+- name: Deploy SeaweedFS Distributed Storage
+  hosts: "{{ seaweedfs_target_hosts | default('controller_nodes') }}"
+  remote_user: "{{ target_user }}"
+  become: yes
+
+  tags:
+    - seaweedfs
+    - core-infra
+    - nomad-client
+
+  roles:
+    - role: seaweedfs
+      tags:
+        - seaweedfs
+        - core-infra
+        - nomad-client

@@ -2,11 +2,6 @@ job "homebox" {
   datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
   type        = "service"
 
-  constraint {
-    attribute = "${attr.unique.hostname}"
-    value     = "{{ nomad_stateful_host | default('pipecat') }}"
-  }
-
   group "homebox-group" {
     count = 1
 
@@ -34,7 +29,7 @@ job "homebox" {
     volume "homebox_data" {
       type      = "host"
       read_only = false
-      source    = "homebox_data"
+      source    = "seaweedfs_homebox_data"
     }
 
     service {

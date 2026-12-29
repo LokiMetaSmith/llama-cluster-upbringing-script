@@ -2,6 +2,7 @@ import threading
 import json
 import logging
 import os
+import ssl
 import httpx
 import yaml
 import re
@@ -78,8 +79,18 @@ class LocalWorldModel:
 
     def load_static_definitions(self):
         """Loads static definitions from ontology.yaml if it exists."""
-        ontology_path = os.getenv("ONTOLOGY_PATH", "ontology.yaml")
-        if os.path.exists(ontology_path):
+        candidates = []
+        env_path = os.getenv("ONTOLOGY_PATH")
+        if env_path:
+            candidates.append(env_path)
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        candidates.extend([
+            "ontology.yaml",
+            os.path.join(base_dir, "ontology.yaml"),
+            os.path.join(os.path.dirname(base_dir), "ontology.yaml"),
+        ])
+        ontology_path = next((p for p in candidates if p and os.path.isfile(p)), None)
+        if ontology_path:
             try:
                 with open(ontology_path, 'r') as f:
                     data = yaml.safe_load(f)
@@ -95,20 +106,54 @@ class LocalWorldModel:
             except Exception as e:
                 logger.error(f"Failed to load ontology from {ontology_path}: {e}")
         else:
-            logger.info(f"No static ontology definitions found at {ontology_path}")
+            logger.info("No static ontology definitions found.")
+
+    def _build_nomad_httpx_kwargs(self, nomad_addr: str) -> Dict[str, Any]:
+        """Builds httpx.Client kwargs for Nomad mTLS when HTTPS is used."""
+        kwargs: Dict[str, Any] = {"timeout": 5.0}
+        if nomad_addr.startswith("https://"):
+            tls_dir = os.getenv("NOMAD_TLS_DIR", "/etc/nomad.d/tls")
+            cacert = os.getenv("NOMAD_CACERT", os.path.join(tls_dir, "ca.pem"))
+            cert = os.getenv("NOMAD_CLIENT_CERT", os.path.join(tls_dir, "cli.cert.pem"))
+            key = os.getenv("NOMAD_CLIENT_KEY", os.path.join(tls_dir, "cli.key.pem"))
+            ctx = ssl.create_default_context(cafile=cacert) if os.path.isfile(cacert) else ssl.create_default_context()
+            if os.path.isfile(cert) and os.path.isfile(key):
+                ctx.load_cert_chain(certfile=cert, keyfile=key)
+            kwargs["verify"] = ctx
+        return kwargs
 
     def refresh_state(self):
-        """Pulls state from Nomad API for cluster and node info, and Consul API for agents."""
-        nomad_addr = os.getenv("NOMAD_ADDR", "http://localhost:4646")
-        consul_addr = os.getenv("CONSUL_ADDR", "http://localhost:8500")
+        """Pulls live state from Nomad (nodes, resources, allocations) and Consul (services, health)."""
+        cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
+        default_nomad = f"https://{cluster_ip}:4646" if os.path.isfile("/etc/nomad.d/tls/cli.cert.pem") else f"http://{cluster_ip}:4646"
+        nomad_addr = os.getenv("NOMAD_ADDR", default_nomad).rstrip("/")
+        consul_addr = os.getenv("CONSUL_ADDR", f"http://{os.getenv('CONSUL_HOST', cluster_ip)}:{os.getenv('CONSUL_PORT', '8500')}").rstrip("/")
 
         try:
-            with httpx.Client() as client:
-                # Refresh Nodes from Nomad
+            # Refresh Nodes & Allocations from Nomad (with mTLS if configured)
+            nomad_kwargs = self._build_nomad_httpx_kwargs(nomad_addr)
+            with httpx.Client(**nomad_kwargs) as nomad_client:
                 try:
-                    nodes_resp = client.get(f"{nomad_addr}/v1/nodes")
+                    nodes_resp = nomad_client.get(f"{nomad_addr}/v1/nodes")
                     nodes_resp.raise_for_status()
                     nomad_nodes = nodes_resp.json()
+
+                    allocs_by_node: Dict[str, Dict[str, int]] = {}
+                    try:
+                        allocs_resp = nomad_client.get(f"{nomad_addr}/v1/allocations")
+                        allocs_resp.raise_for_status()
+                        for alloc in allocs_resp.json():
+                            if alloc.get("DesiredStatus") != "run":
+                                continue
+                            nid = alloc.get("NodeID")
+                            if not nid:
+                                continue
+                            counts = allocs_by_node.setdefault(nid, {"running": 0, "pending": 0, "failed": 0})
+                            st = alloc.get("ClientStatus", "")
+                            if st in counts:
+                                counts[st] += 1
+                    except Exception as e:
+                        logger.debug(f"Could not fetch Nomad allocations: {e}")
 
                     with self.state_lock:
                         if not self.ontology.cluster:
@@ -119,38 +164,97 @@ class LocalWorldModel:
                             node_name = n_data.get("Name")
                             status = n_data.get("Status")
                             address = n_data.get("Address")
+                            res_raw = n_data.get("NodeResources") or n_data.get("Resources") or {}
+                            cpu_mhz = (res_raw.get("Cpu") or {}).get("CpuShares") or res_raw.get("CPU")
+                            mem_mb = (res_raw.get("Memory") or {}).get("MemoryMB") or res_raw.get("MemoryMB")
+                            node_resources = {
+                                "cpu_mhz": cpu_mhz,
+                                "memory_mb": mem_mb,
+                                "allocations": allocs_by_node.get(node_id, {}),
+                            }
 
                             existing_node = next((n for n in self.ontology.cluster.nodes if n.id == node_id), None)
                             if existing_node:
+                                existing_node.name = node_name or existing_node.name
                                 existing_node.status = status
                                 existing_node.address = address
+                                existing_node.resources = node_resources
                             else:
-                                self.ontology.cluster.nodes.append(Node(id=node_id, name=node_name, status=status, address=address))
+                                self.ontology.cluster.nodes.append(
+                                    Node(id=node_id, name=node_name, status=status, address=address, resources=node_resources)
+                                )
                 except Exception as e:
                     logger.error(f"Error refreshing nodes from Nomad: {e}")
 
-                # Refresh Agents from Consul
+            # Refresh Services & Health from Consul
+            consul_headers = {}
+            consul_token = os.getenv("CONSUL_HTTP_TOKEN") or os.getenv("CONSUL_TOKEN")
+            if consul_token:
+                consul_headers["X-Consul-Token"] = consul_token
+            with httpx.Client(timeout=5.0, headers=consul_headers) as consul_client:
                 try:
-                    services_resp = client.get(f"{consul_addr}/v1/agent/services")
+                    services_resp = consul_client.get(f"{consul_addr}/v1/agent/services")
                     services_resp.raise_for_status()
                     services = services_resp.json()
 
+                    critical_services: set[str] = set()
+                    try:
+                        crit_resp = consul_client.get(f"{consul_addr}/v1/health/state/critical")
+                        crit_resp.raise_for_status()
+                        for chk in crit_resp.json():
+                            svc_name = chk.get("ServiceName")
+                            if svc_name:
+                                critical_services.add(svc_name)
+                    except Exception:
+                        pass
+
                     with self.state_lock:
                         for s_id, s_data in services.items():
-                            if "agent" in s_id.lower() or "agent" in s_data.get("Service", "").lower():
-                                agent_id = s_id
-                                agent_name = s_data.get("Service")
+                            svc_name = s_data.get("Service", s_id)
+                            enriched = dict(s_data)
+                            enriched["healthy"] = svc_name not in critical_services
 
-                                existing_agent = next((a for a in self.ontology.agents if a.id == agent_id), None)
-                                if existing_agent:
-                                    existing_agent.state = s_data
-                                else:
-                                    self.ontology.agents.append(Agent(id=agent_id, name=agent_name, state=s_data))
+                            existing_agent = next((a for a in self.ontology.agents if a.id == s_id), None)
+                            if existing_agent:
+                                existing_agent.state = enriched
+                            else:
+                                self.ontology.agents.append(Agent(id=s_id, name=svc_name, state=enriched))
                 except Exception as e:
-                    logger.error(f"Error refreshing agents from Consul: {e}")
+                    logger.error(f"Error refreshing services from Consul: {e}")
 
         except Exception as e:
             logger.error(f"Error in refresh_state: {e}")
+
+    def get_context_summary(self) -> str:
+        """Returns a concise human- and LLM-readable summary of environment, occupants, compute, and services."""
+        with self.state_lock:
+            lines: List[str] = []
+            if self.ontology.locations:
+                lines.append("Environment & Occupants:")
+                for loc in self.ontology.locations:
+                    occ = ", ".join(f"{o.name} ({o.type})" for o in loc.occupants) or "none"
+                    devs = ", ".join(
+                        f"{d.id}[{d.type}]{'=' + json.dumps(d.state) if d.state else ''}"
+                        for d in loc.infrastructure
+                    ) or "none"
+                    lines.append(f"- {loc.name} ({loc.id}): occupants=[{occ}]; infrastructure=[{devs}]")
+
+            if self.ontology.cluster and self.ontology.cluster.nodes:
+                lines.append("Cluster Compute & Resources:")
+                for node in self.ontology.cluster.nodes:
+                    allocs = (node.resources or {}).get("allocations", {})
+                    mem = (node.resources or {}).get("memory_mb")
+                    cpu = (node.resources or {}).get("cpu_mhz")
+                    res_str = f"cpu={cpu}MHz, mem={mem}MB" if (cpu or mem) else "resources=unknown"
+                    alloc_str = f"allocs={allocs}" if allocs else "allocs=0"
+                    lines.append(f"- {node.name} ({node.address or 'n/a'}): status={node.status}, {res_str}, {alloc_str}")
+
+            if self.ontology.agents:
+                total = len(self.ontology.agents)
+                unhealthy = [a.name for a in self.ontology.agents if not (a.state or {}).get("healthy", True)]
+                lines.append(f"Services: {total - len(unhealthy)}/{total} healthy" + (f" (degraded: {', '.join(sorted(set(unhealthy)))})" if unhealthy else ""))
+
+            return "\n".join(lines) if lines else "World model is empty."
 
     def get_state(self) -> Dict[str, Any]:
         """Returns the current world state as a dictionary."""

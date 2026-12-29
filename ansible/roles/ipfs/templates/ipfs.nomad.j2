@@ -28,6 +28,56 @@ job "ipfs" {
       mode     = "delay"
     }
 
+    task "ensure-ipfs" {
+      driver = "raw_exec"
+      lifecycle {
+        hook    = "prestart"
+        sidecar = false
+      }
+
+      config {
+        command = "/bin/bash"
+        args = [
+          "-c",
+          <<EOF
+set -e
+TARGET_USER="{{ target_user | default('pipecatapp') }}"
+REPO_DIR="/opt/unified_fs_backend/ipfs/${node.unique.name}"
+
+if [ ! -x /usr/local/bin/ipfs ] || ! /usr/local/bin/ipfs --version >/dev/null 2>&1; then
+  echo "Installing kubo v0.41.0..."
+  TMP_DIR=$(mktemp -d)
+  if curl -sSfL --connect-timeout 10 --max-time 60 "http://{{ cluster_ip | default('100.64.0.1') }}:{{ ipfs_gateway_port | default(8092) }}/ipfs/QmajQfzJ9ndcmNuH91y5kvoX6LwmioXJAc8Atq4g1wU4Uw" -o "$TMP_DIR/ipfs" && [ -s "$TMP_DIR/ipfs" ]; then
+    install -m 0755 "$TMP_DIR/ipfs" /usr/local/bin/ipfs
+  else
+    curl -sSfL --connect-timeout 15 --max-time 120 "https://dist.ipfs.tech/kubo/v0.41.0/kubo_v0.41.0_linux-amd64.tar.gz" -o "$TMP_DIR/kubo.tar.gz"
+    tar -xzf "$TMP_DIR/kubo.tar.gz" -C "$TMP_DIR"
+    install -m 0755 "$TMP_DIR/kubo/ipfs" /usr/local/bin/ipfs
+  fi
+  rm -rf "$TMP_DIR"
+fi
+
+if ! id "$TARGET_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$TARGET_USER" || true
+fi
+
+mkdir -p "$REPO_DIR"
+chown -R "$TARGET_USER:$TARGET_USER" "$REPO_DIR"
+
+if [ ! -f "$REPO_DIR/config" ]; then
+  echo "Initializing IPFS repo at $REPO_DIR..."
+  su -s /bin/bash "$TARGET_USER" -c "IPFS_PATH='$REPO_DIR' /usr/local/bin/ipfs init --profile=server"
+fi
+EOF
+        ]
+      }
+
+      resources {
+        cpu    = 100
+        memory = 128
+      }
+    }
+
     task "ipfs" {
       driver = "raw_exec"
       user   = "{{ target_user | default('pipecatapp') }}"
@@ -41,13 +91,13 @@ job "ipfs" {
         command = "/bin/bash"
         args = [
           "-c",
-          "pkill -9 -u {{ target_user | default('pipecatapp') }} -f '^/usr/local/bin/ipfs daemon' || true; rm -f /opt/unified_fs_backend/ipfs/{{ ipfs_node_name | default('pipecat') }}/repo.lock /opt/unified_fs_backend/ipfs/{{ ipfs_node_name | default('pipecat') }}/api; exec /usr/local/bin/ipfs daemon --enable-gc --migrate"
+          "pkill -9 -u {{ target_user | default('pipecatapp') }} -f '^/usr/local/bin/ipfs daemon' || true; rm -f /opt/unified_fs_backend/ipfs/${node.unique.name}/repo.lock /opt/unified_fs_backend/ipfs/${node.unique.name}/api; exec /usr/local/bin/ipfs daemon --enable-gc --migrate"
         ]
       }
 
       env {
-        IPFS_PATH = "/opt/unified_fs_backend/ipfs/{{ ipfs_node_name | default('pipecat') }}"
-        HOME = "/opt/unified_fs_backend/ipfs/{{ ipfs_node_name | default('pipecat') }}"
+        IPFS_PATH = "/opt/unified_fs_backend/ipfs/${node.unique.name}"
+        HOME = "/opt/unified_fs_backend/ipfs/${node.unique.name}"
         IPFS_PROFILE = "server"
         IPFS_CONFIG_Datastore_StorageMax = "10GB"
         IPFS_CONFIG_Experimental_FilestoreEnabled = "true"

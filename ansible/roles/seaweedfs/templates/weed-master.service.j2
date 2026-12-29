@@ -1,0 +1,17 @@
+[Unit]
+Description=SeaweedFS Master
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+{% set peer_ips = ansible_play_hosts | map('extract', hostvars, 'cluster_ip') | select('defined') | list %}
+{% set peers = (peer_ips if peer_ips | length > 0 else [cluster_ip | default('127.0.0.1')]) | map('regex_replace', '$', ':' ~ seaweedfs_master_port) | join(',') %}
+{% set repl = '000' if (ansible_play_hosts | length) < 2 else seaweedfs_default_replication %}
+ExecStart=/usr/local/bin/weed master -ip={{ cluster_ip | default('127.0.0.1') }} -ip.bind={{ cluster_ip | default('127.0.0.1') }} -port={{ seaweedfs_master_port }} -mdir=/opt/seaweedfs/master -peers={{ peers }} -defaultReplication={{ repl }}
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
