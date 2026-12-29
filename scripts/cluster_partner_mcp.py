@@ -213,5 +213,17 @@ def federation_profile_control(action: str = "status", ttl_minutes: int = 30, is
     return json.dumps({"error": f"Unknown action: {action}"})
 
 
+@mcp.tool()
+def synthesize_capability_from_observations(max_proposals: int = 2, try_llm: bool = True) -> str:
+    """Runs AmbientObserver and synthesizes/promotes or queues top tool proposals using local-first Strix Halo inference."""
+    from pipecatapp.capability_synthesizer import synthesize_from_proposal
+
+    obs = AmbientObserver().run_observation_cycle()
+    results = []
+    for prop in (obs.get("tool_proposals") or [])[:max_proposals]:
+        results.append(synthesize_from_proposal(prop, repo_root=REPO_ROOT, try_llm=try_llm))
+    return json.dumps({"proposals_seen": len(obs.get("tool_proposals") or []), "results": results}, indent=2)
+
+
 if __name__ == "__main__":
     mcp.run()

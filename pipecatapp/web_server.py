@@ -2258,6 +2258,24 @@ async def api_vault_summary(
     return JSONResponse(content=await asyncio.to_thread(_read))
 
 
+@app.post("/api/partner/notify", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_notify(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Dispatches a focus-aware Household Partner notification across configured bridges."""
+    try:
+        from pipecatapp.household_partner import HouseholdPartnerLoop
+    except ImportError:
+        from household_partner import HouseholdPartnerLoop  # type: ignore[no-redef]
+
+    title = str(payload.get("title") or "Cluster Partner")
+    message = str(payload.get("message") or "")
+    priority = str(payload.get("priority") or "normal")
+    res = await asyncio.to_thread(HouseholdPartnerLoop().maybe_notify, title, message, priority)
+    return JSONResponse(content=res)
+
+
 @app.get("/api/workflows/definition/{workflow_name}", response_class=JSONResponse)
 async def get_workflow_definition(
     workflow_name: str,

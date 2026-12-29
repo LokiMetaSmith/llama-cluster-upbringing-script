@@ -218,23 +218,14 @@ class HouseholdPartnerLoop:
         if focus.get("suppress_notifications") and priority != "urgent":
             return {"sent": False, "suppressed_reason": focus.get("state")}
 
-        delivered = []
-        if priority == "high" or priority == "urgent":
-            try:
-                subprocess.run(["notify-send", title, message], timeout=2, check=False)
-                delivered.append("notify-send")
-            except Exception:
-                pass
+        from pipecatapp.partner_notifications import dispatch_partner_notifications
 
+        cfg = dict(getattr(self.profile, "notifications", {}) or {})
         if webhook_url:
-            try:
-                with httpx.Client(timeout=3.0) as client:
-                    client.post(webhook_url, json={"title": title, "message": message, "priority": priority})
-                delivered.append("webhook")
-            except Exception:
-                pass
-
-        return {"sent": bool(delivered), "channels": delivered, "suppressed_reason": None}
+            cfg.setdefault("discord_webhook_url", webhook_url)
+        res = dispatch_partner_notifications(title=title, message=message, priority=priority, config=cfg)
+        res["suppressed_reason"] = None
+        return res
 
     def build_digest(
         self,

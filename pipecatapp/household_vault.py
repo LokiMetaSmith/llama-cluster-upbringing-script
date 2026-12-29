@@ -544,6 +544,135 @@ class HouseholdVault:
         self.conn.commit()
         return {"reverted": True, "journal_id": journal_id, "src_path": src_path}
 
+    def record_access(self, sha256: str) -> None:
+        """Increments access_count and updates last_accessed_at for a CAS object."""
+        cur = self.conn.cursor()
+        cur.execute(
+            "UPDATE objects SET access_count = access_count + 1, last_accessed_at = ? WHERE sha256 = ?",
+            (time.time(), sha256),
+        )
+        self.conn.commit()
+
+    def stage_offload_candidates(
+        self,
+        folder_key: str = "downloads",
+        min_age_days: int = 14,
+        min_size_mb: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Stages aged/large files into offload_staging without touching or moving any local file."""
+        now = time.time()
+        cutoff = now - (min_age_days * 86400)
+        min_bytes = min_size_mb * 1024 * 1024
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT orig.origin_path, orig.mtime, o.sha256, o.size_bytes, o.category
+            FROM origins orig
+            JOIN objects o ON o.sha256 = orig.sha256
+            WHERE orig.folder_key = ?
+            """,
+            (folder_key,),
+        ).fetchall()
+
+        staged: List[Dict[str, Any]] = []
+        for row in rows:
+            origin = row["origin_path"]
+            if not os.path.isfile(origin) or os.path.islink(origin):
+                continue
+            if row["mtime"] > cutoff or row["size_bytes"] < min_bytes:
+                continue
+            age_days = round((now - row["mtime"]) / 86400.0, 1)
+            cur.execute(
+                """
+                INSERT OR REPLACE INTO offload_staging (origin_path, sha256, size_bytes, category, age_days, staged_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (origin, row["sha256"], row["size_bytes"], row["category"], age_days, now),
+            )
+            staged.append(
+                {
+                    "origin_path": origin,
+                    "sha256": row["sha256"],
+                    "size_bytes": row["size_bytes"],
+                    "category": row["category"],
+                    "age_days": age_days,
+                }
+            )
+        self.conn.commit()
+        staged.sort(key=lambda x: x["size_bytes"], reverse=True)
+        return staged
+
+    def list_staged_offloads(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Lists staged offload candidates ordered by reclaimable size descending."""
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            "SELECT origin_path, sha256, size_bytes, category, age_days, staged_at FROM offload_staging ORDER BY size_bytes DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def apply_staged_offload(
+        self,
+        origin_path: Optional[str] = None,
+        strategy: OffloadStrategy = OffloadStrategy.SYMLINK_STUB,
+        ssh_target: Optional[str] = None,
+        remote_dir: Optional[str] = None,
+        archive_dir: Optional[str] = None,
+        max_count: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """Ingests, replicates, SHA-256 verifies on SeaweedFS, and applies reversible offload."""
+        if strategy == OffloadStrategy.APPROVAL_DIGEST:
+            return []
+        cur = self.conn.cursor()
+        if origin_path:
+            rows = cur.execute(
+                "SELECT origin_path, sha256, size_bytes, category FROM offload_staging WHERE origin_path = ?",
+                (os.path.realpath(origin_path),),
+            ).fetchall()
+        else:
+            rows = cur.execute(
+                "SELECT origin_path, sha256, size_bytes, category FROM offload_staging ORDER BY size_bytes DESC LIMIT ?",
+                (max_count,),
+            ).fetchall()
+
+        arch_root = os.path.abspath(os.path.expanduser(archive_dir or os.path.join(os.path.dirname(self.views_root), "Archive", "downloads")))
+        results: List[Dict[str, Any]] = []
+        now = time.time()
+
+        for row in rows:
+            src = row["origin_path"]
+            if not os.path.isfile(src) or os.path.islink(src):
+                continue
+            ing = self.ingest_file(src, folder_key="downloads", copy_to_cas=True)
+            sha = ing["sha256"]
+            cas_obj = self.object_path(sha)
+
+            if ssh_target and remote_dir:
+                remote_obj = f"{remote_dir.rstrip('/')}/objects/{sha[:2]}/{sha}"
+                subprocess.run(["ssh", "-o", "BatchMode=yes", ssh_target, f"mkdir -p '{os.path.dirname(remote_obj)}'"], check=True, capture_output=True, text=True)
+                subprocess.run(["rsync", "-az", cas_obj, f"{ssh_target}:{remote_obj}"], check=True, capture_output=True, text=True)
+                chk = subprocess.run(["ssh", "-o", "BatchMode=yes", ssh_target, f"sha256sum '{remote_obj}'"], check=True, capture_output=True, text=True)
+                if sha not in chk.stdout:
+                    raise RuntimeError(f"Remote SHA-256 verification failed for {remote_obj}")
+                cur.execute("UPDATE objects SET remote_replicated = 1 WHERE sha256 = ?", (sha,))
+
+            dst = os.path.join(arch_root, row["category"], os.path.basename(src))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(src, dst)
+            if strategy == OffloadStrategy.SYMLINK_STUB:
+                os.symlink(dst, src)
+
+            cur.execute(
+                "INSERT INTO move_journal (src_path, dst_path, sha256, strategy, reverted, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                (src, dst, sha, strategy.value, now),
+            )
+            jid = cur.lastrowid
+            cur.execute("DELETE FROM offload_staging WHERE origin_path = ?", (src,))
+            results.append({"journal_id": jid, "src_path": src, "dst_path": dst, "sha256": sha, "strategy": strategy.value})
+
+        self.conn.commit()
+        return results
+
     def get_summary(self) -> Dict[str, Any]:
         """Returns compact statistics across CAS objects, categories, and staged offloads."""
         cur = self.conn.cursor()

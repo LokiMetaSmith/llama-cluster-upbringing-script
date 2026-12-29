@@ -111,6 +111,7 @@ class FederationMachineProfile(BaseModel):
     )
     inference: InferenceBudgetConfig = Field(default_factory=InferenceBudgetConfig)
     folders: Dict[str, FolderPolicy] = Field(default_factory=dict)
+    notifications: Dict[str, Any] = Field(default_factory=dict)
     surgical_lease: Optional[SurgicalLease] = None
 
 

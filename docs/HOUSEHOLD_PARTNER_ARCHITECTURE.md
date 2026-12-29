@@ -33,4 +33,12 @@ Each machine configures its participation tier in `~/.config/pipecat-companion/m
 
 ## 4. MCP Integration (`scripts/cluster_partner_mcp.py`)
 
-Registered as `"cluster-partner"` in `~/.pi/agent/mcp.json` and `~/.gemini/config/mcp_config.json`, exposing `partner_session_digest`, `vault_catalog_and_views`, `watch_and_learn_scan`, `promote_synthesized_capability`, `run_dynamic_capability`, `disable_dynamic_capability_tool`, `swarm_offload_dev_task`, and `federation_profile_control`.
+Registered as `"cluster-partner"` in `~/.pi/agent/mcp.json` and `~/.gemini/config/mcp_config.json`, exposing `partner_session_digest`, `vault_catalog_and_views`, `watch_and_learn_scan`, `promote_synthesized_capability`, `run_dynamic_capability`, `disable_dynamic_capability_tool`, `synthesize_capability_from_observations`, `swarm_offload_dev_task`, and `federation_profile_control`.
+
+## 5. Phase 2 Automation, FUSE Views & Notification Bridges
+
+- **Virtual Multi-View FUSE (`pipecatapp/household_vault_fuse.py`):** Exposes `by-category`, `books-by-author`, `app-library`, `by-project`, and `by-usage` over `libfuse3`/`mfusepy` (with `materialize_views()` symlink fallback) and increments usage counters on read.
+- **Workstation Companion Timer (`scripts/pipecat_companion_daemon.py`, `scripts/install_companion_systemd.sh`):** Runs every 10 minutes via `systemd --user` (`pipecat-companion.timer`), auto-pauses during gaming, syncs CAS objects to SeaweedFS, and posts heartbeats to `POST /api/partner/federation/heartbeat`.
+- **Safe Staged Offloads (`scripts/household_vault_cli.py`):** `stage-offloads` ranks aged large files in `offload_staging` without modifying local paths; `apply-staged` replicates to SeaweedFS, verifies remote `sha256sum`, and records reversible `move_journal` entries.
+- **Dev Laptop Onboarding (`scripts/join_companion.sh`):** Enrolls roving laptops as unschedulable `companion_mesh` nodes over Tailscale/Headscale.
+- **Local-First Synthesizer & Bridges (`pipecatapp/capability_synthesizer.py`, `pipecatapp/partner_notifications.py`):** Synthesizes tools via local Strix Halo (`cloud_token_daily_quota=0`) and dispatches focus-aware alerts to Matrix, Discord, Telegram, Home Assistant, and Desktop (`POST /api/partner/notify`).

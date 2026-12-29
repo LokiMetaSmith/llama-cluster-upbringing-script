@@ -12,7 +12,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from pipecatapp.federation_profile import load_machine_profile  # noqa: E402
+from pipecatapp.federation_profile import OffloadStrategy, load_machine_profile  # noqa: E402
 from pipecatapp.household_vault import HouseholdVault  # noqa: E402
 
 
@@ -39,6 +39,18 @@ def main(argv=None) -> int:
     p_undo = sub.add_parser("undo", help="Reverse a move_journal entry by ID")
     p_undo.add_argument("journal_id", type=int)
 
+    p_stage = sub.add_parser("stage-offloads", help="Stage aged/large offload candidates without moving files")
+    p_stage.add_argument("--folder-key", default="downloads")
+    p_stage.add_argument("--min-age-days", type=int, default=14)
+    p_stage.add_argument("--min-size-mb", type=int, default=100)
+
+    sub.add_parser("list-staged", help="List staged offload candidates")
+
+    p_apply = sub.add_parser("apply-staged", help="Replicate and offload staged candidates reversibly")
+    p_apply.add_argument("--path", default=None)
+    p_apply.add_argument("--strategy", default="symlink_stub", choices=["symlink_stub", "clean_move"])
+    p_apply.add_argument("--max-count", type=int, default=5)
+
     sub.add_parser("summary", help="Print vault summary JSON")
 
     args = parser.parse_args(argv)
@@ -61,6 +73,24 @@ def main(argv=None) -> int:
             print(json.dumps(res, indent=2))
         elif args.cmd == "undo":
             print(json.dumps(vault.undo_move(args.journal_id), indent=2))
+        elif args.cmd == "stage-offloads":
+            print(json.dumps(vault.stage_offload_candidates(args.folder_key, args.min_age_days, args.min_size_mb), indent=2))
+        elif args.cmd == "list-staged":
+            print(json.dumps(vault.list_staged_offloads(), indent=2))
+        elif args.cmd == "apply-staged":
+            prof = load_machine_profile()
+            print(
+                json.dumps(
+                    vault.apply_staged_offload(
+                        origin_path=args.path,
+                        strategy=OffloadStrategy(args.strategy),
+                        ssh_target=prof.cluster_ssh_target,
+                        remote_dir=prof.seaweedfs_remote_dir,
+                        max_count=args.max_count,
+                    ),
+                    indent=2,
+                )
+            )
         elif args.cmd == "summary":
             print(json.dumps(vault.get_summary(), indent=2))
     finally:

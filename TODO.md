@@ -160,10 +160,10 @@
 ## 🏡 Household & Development Partner (Phase 2 / Tomorrow Continuation)
 
 - [x] **Phase 1 Core Foundation:** Implemented `pipecatapp/federation_profile.py`, `pipecatapp/household_vault.py`, `pipecatapp/ambient_observer.py`, `pipecatapp/household_partner.py`, `scripts/cluster_partner_mcp.py`, World Model sensor auto-discovery (`zigbee2mqtt/+`, `homeassistant/#`, `telemetry/federated/+`), and `/api/partner/*` endpoints.
-- [ ] **Workstation `systemd --user` Companion Daemon & Live FUSE Mount:** Add a `systemd --user` timer/service on `loki-omega` running `HouseholdVault` sync + `AmbientObserver` heartbeats and optional `libfuse3` virtual view mount.
-- [ ] **Activate `Downloads` Offload Policy:** Review staged `~/Downloads` offload digest and enable `clean_move` or `symlink_stub` for aged `>100 MB` items once verified on SeaweedFS.
-- [ ] **Dev Laptop `companion_mesh` Onboarding:** Package a one-command companion join script for the roving laptop over Headscale/Tailscale `100.64.0.x`.
-- [ ] **Autonomous Capability Synthesis & Chat/HA Bridges:** Run end-to-end `self_improve_loop.py` on `.agent-factory/capability_backlog.jsonl` via local Strix Halo (`cloud_token_daily_quota=0`) and connect Matrix/Discord/Telegram/Home Assistant webhooks.
+- [x] **Workstation `systemd --user` Companion Daemon & Live FUSE Mount:** Implemented `pipecatapp/household_vault_fuse.py`, `scripts/pipecat_companion_daemon.py`, and `scripts/install_companion_systemd.sh` (`pipecat-companion.timer` + optional `pipecat-vault-fuse.service`).
+- [x] **Staged `Downloads` Offload Digest & Verification CLI:** Added `stage-offloads`, `list-staged`, and `apply-staged` (with remote SeaweedFS `sha256sum` verification and reversible `move_journal`) to `HouseholdVault` and `scripts/household_vault_cli.py`.
+- [x] **Dev Laptop `companion_mesh` Onboarding:** Created `scripts/join_companion.sh` for Headscale/Tailscale `companion_mesh` enrollment without Nomad/Consul takeover.
+- [x] **Autonomous Capability Synthesis & Chat/HA Bridges:** Implemented `pipecatapp/capability_synthesizer.py` (local-first Strix Halo `cloud_token_daily_quota=0`), `pipecatapp/partner_notifications.py` (Matrix/Discord/Telegram/Home Assistant/Desktop), and `POST /api/partner/notify`.
 
 ---
 
