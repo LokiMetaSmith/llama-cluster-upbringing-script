@@ -161,12 +161,40 @@
             <pre id="install-cmd" class="cmd"></pre>
             <div class="row">
                 <button type="button" class="btn btn-primary" onclick="copyText('install-cmd')">Copy Install Command</button>
+                <button type="button" id="mint-mesh-btn" class="btn" onclick="mintMeshKey()">Mint 15m Single-Use Mesh Key</button>
                 <a id="download-install-link" class="btn" href="/api/onboard/install.sh" download="onboard-swarm.sh">Download .sh</a>
             </div>
+            <div id="mint-key-status" class="muted" style="margin-top: 6px;"></div>
         </section>
 
         <section class="card">
-            <h2>4. Graceful Downgrade &amp; Swarm Removal</h2>
+            <div class="row" style="justify-content: space-between;">
+                <h2>4. HouseholdVault Search &amp; 1-Click Staged Offloads</h2>
+                <button type="button" class="btn" onclick="loadVaultPanel()">Refresh Vault</button>
+            </div>
+            <div id="vault-stats-line" class="muted" style="margin: 6px 0 10px;">Loading shared catalog...</div>
+            <div class="row" style="margin-bottom: 10px;">
+                <input type="text" id="vault-search-q" placeholder="Search notes, docs, books across all synced PCs..." style="flex: 1; min-width: 220px;" onkeydown="if (event.key==='Enter') searchVault()">
+                <button type="button" class="btn btn-primary" onclick="searchVault()">Search Vault</button>
+            </div>
+            <div id="vault-search-results" class="muted"></div>
+            <h3 style="margin: 14px 0 8px; font-size: 0.95rem;">Staged Downloads Offloads (Reclaimable Space)</h3>
+            <div id="staged-offloads-body" class="muted">No staged offloads reported yet.</div>
+        </section>
+
+        <section class="card">
+            <h2>5. Swarm Coding Arena (Local Strix Halo Race, 0 Cloud Tokens)</h2>
+            <p class="muted" style="margin-top: 0;">Race two local models in isolated git worktrees against pytest and keep the winning verified diff.</p>
+            <div class="row">
+                <input type="text" id="arena-prompt" placeholder="Task prompt (e.g., Add retry backoff helper)..." style="flex: 2; min-width: 220px;">
+                <input type="text" id="arena-pytest" value="tests/unit/test_world_model.py" style="flex: 1; min-width: 180px;">
+                <button type="button" class="btn btn-primary" onclick="runCodingArena()">Launch Arena</button>
+            </div>
+            <pre id="arena-output" class="cmd" style="display: none;"></pre>
+        </section>
+
+        <section class="card">
+            <h2>6. Graceful Downgrade &amp; Swarm Removal</h2>
             <p class="muted" style="margin-top: 0;">Safely step down access (stops timers/FUSE, checks offloaded file stubs so nothing is stranded, removes <code>cluster-partner</code> MCP hooks, and deregisters from the swarm).</p>
             <div class="row">
                 <label class="muted">Target Tier:
@@ -201,17 +229,96 @@
             return window.location.origin;
         }
 
+        let mintedAuthKey = '';
+        let mintedHeadscaleUrl = '';
+
         function refreshCommands() {
             const base = originBase();
             const mid = encodeURIComponent((document.getElementById('machine-id-input').value || '').trim());
             const tier = encodeURIComponent(document.getElementById('tier-select').value);
             const dtier = encodeURIComponent(document.getElementById('downgrade-select').value);
             const midParam = mid ? `&machine_id=${mid}` : '';
-            const installUrl = `${base}/api/onboard/install.sh?tier=${tier}${midParam}`;
+            const keyParam = (tier === 'companion_mesh' && mintedAuthKey) ? `&auth_key=${encodeURIComponent(mintedAuthKey)}&headscale_url=${encodeURIComponent(mintedHeadscaleUrl)}` : '';
+            const installUrl = `${base}/api/onboard/install.sh?tier=${tier}${midParam}${keyParam}`;
             document.getElementById('install-cmd').textContent = `curl -fsSL "${installUrl}" | bash`;
             document.getElementById('download-install-link').href = installUrl;
             document.getElementById('validate-cmd').textContent = `curl -fsSL "${base}/api/onboard/validate.sh${mid ? '?machine_id=' + mid : ''}" | bash`;
             document.getElementById('downgrade-cmd').textContent = `curl -fsSL "${base}/api/onboard/downgrade.sh?target_tier=${dtier}${midParam}" | bash`;
+        }
+
+        async function mintMeshKey() {
+            const out = document.getElementById('mint-key-status');
+            out.textContent = 'Minting single-use 15m Headscale key...';
+            try {
+                const r = await fetch('/api/onboard/mint-key', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...getHeaders() },
+                    body: JSON.stringify({ expiration_minutes: 15 })
+                });
+                const d = await r.json();
+                if (!r.ok) { out.textContent = 'Mint failed: ' + (d.detail || r.status); return; }
+                mintedAuthKey = d.auth_key || '';
+                mintedHeadscaleUrl = d.headscale_url || '';
+                document.getElementById('tier-select').value = 'companion_mesh';
+                refreshCommands();
+                out.innerHTML = `<span class="badge badge-pass">Minted single-use key (expires ${d.expires_at}) — embedded into install command above.</span>`;
+            } catch (e) {
+                out.textContent = 'Mint error: ' + e;
+            }
+        }
+
+        async function loadVaultPanel() {
+            try {
+                const s = await fetch('/api/vault/summary', { headers: getHeaders() }).then(r => r.json());
+                const gb = ((s.staged_offload_bytes || 0) / (1024 ** 3)).toFixed(2);
+                document.getElementById('vault-stats-line').textContent =
+                    `Machines: ${(s.machines || ['local']).join(', ')} | Unique Objects: ${s.unique_objects || 0} | Origins: ${s.origin_paths || 0} | Staged Offloads: ${s.staged_offloads || 0} (${gb} GB)`;
+                const items = s.staged_items || [];
+                if (!items.length) {
+                    document.getElementById('staged-offloads-body').textContent = 'No staged offloads queued.';
+                } else {
+                    document.getElementById('staged-offloads-body').innerHTML = '<table><thead><tr><th>File</th><th>Size</th><th>Age</th><th>Action</th></tr></thead><tbody>' +
+                        items.slice(0, 12).map(it => {
+                            const mb = (it.size_bytes / (1024 * 1024)).toFixed(1);
+                            return `<tr><td><code>${it.origin_path}</code></td><td>${mb} MB</td><td>${it.age_days}d</td><td><button class="btn btn-primary" onclick="queueOffload('${it.machine_id}','${it.origin_path.replace(/'/g, "\\'")}','symlink_stub')">Symlink Offload</button></td></tr>`;
+                        }).join('') + '</tbody></table>';
+                }
+            } catch (e) {
+                document.getElementById('vault-stats-line').textContent = 'Error loading vault: ' + e;
+            }
+        }
+
+        async function searchVault() {
+            const q = (document.getElementById('vault-search-q').value || '').trim();
+            const d = await fetch(`/api/vault/search?q=${encodeURIComponent(q)}`, { headers: getHeaders() }).then(r => r.json());
+            const res = d.results || [];
+            document.getElementById('vault-search-results').innerHTML = res.length
+                ? '<ul>' + res.slice(0, 10).map(x => `<li><strong>${x.title}</strong> [${x.category}] (${x.machine_id}) — <code>${x.origin_path || x.sha256}</code></li>`).join('') + '</ul>'
+                : 'No matching vault entries found.';
+        }
+
+        async function queueOffload(machine_id, origin_path, strategy) {
+            await fetch('/api/vault/offload-intents', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getHeaders() },
+                body: JSON.stringify({ machine_id, origin_path, action: 'offload', strategy })
+            });
+            document.getElementById('staged-offloads-body').insertAdjacentHTML('afterbegin', `<div class="badge badge-pass">Queued ${strategy} for ${origin_path}</div>`);
+        }
+
+        async function runCodingArena() {
+            const task_prompt = (document.getElementById('arena-prompt').value || '').trim();
+            const pytest_target = (document.getElementById('arena-pytest').value || '').trim();
+            const out = document.getElementById('arena-output');
+            if (!task_prompt) return;
+            out.style.display = 'block';
+            out.textContent = 'Racing local Strix Halo models in isolated git worktrees...';
+            const r = await fetch('/api/partner/arena', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getHeaders() },
+                body: JSON.stringify({ task_prompt, pytest_target })
+            });
+            out.textContent = JSON.stringify(await r.json(), null, 2);
         }
 
         async function copyText(elId) {
@@ -286,6 +393,7 @@
         }
 
         loadContext();
+        loadVaultPanel();
     </script>
 </body>
 </html>

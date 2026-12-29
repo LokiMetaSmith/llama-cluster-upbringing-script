@@ -80,3 +80,15 @@
     - swarm-lan-portal
   become: yes
   when: not ansible_check_mode and swarm_portal_lan_ip != '127.0.0.1'
+
+- name: Provision Headscale API key for 1-paste companion mesh key minting
+  ansible.builtin.shell: |
+    if command -v headscale >/dev/null 2>&1 && [ ! -s /opt/pipecatapp/.headscale_api_key ]; then
+      umask 077
+      headscale apikeys create -e 90d > /opt/pipecatapp/.headscale_api_key
+      chown 1000:1000 /opt/pipecatapp/.headscale_api_key
+      chmod 0600 /opt/pipecatapp/.headscale_api_key
+    fi
+  become: yes
+  changed_when: false
+  when: not ansible_check_mode

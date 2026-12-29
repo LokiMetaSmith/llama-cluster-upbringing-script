@@ -2211,6 +2211,14 @@ async def api_partner_digest(
     world_state = await asyncio.to_thread(wm.get_state)
     partner = HouseholdPartnerLoop()
     digest = await asyncio.to_thread(partner.build_digest, world_state=world_state, include_observation=observe)
+    if not (digest.get("vault_summary") or {}).get("unique_objects"):
+        try:
+            from pipecatapp.household_vault import ClusterVaultRegistry
+        except ImportError:
+            from household_vault import ClusterVaultRegistry  # type: ignore[no-redef]
+        merged = await asyncio.to_thread(ClusterVaultRegistry().get_merged_summary)
+        if merged.get("unique_objects"):
+            digest["vault_summary"] = merged
     return JSONResponse(content=digest)
 
 
@@ -2260,11 +2268,87 @@ async def api_vault_summary(
     def _read():
         vault = HouseholdVault()
         try:
-            return vault.get_summary()
+            s = vault.get_summary()
         finally:
             vault.close()
+        if not s.get("unique_objects"):
+            try:
+                from pipecatapp.household_vault import ClusterVaultRegistry
+            except ImportError:
+                from household_vault import ClusterVaultRegistry  # type: ignore[no-redef]
+            merged = ClusterVaultRegistry().get_merged_summary()
+            if merged.get("unique_objects"):
+                return merged
+        return s
 
     return JSONResponse(content=await asyncio.to_thread(_read))
+
+
+@app.post("/api/vault/catalog/sync", response_class=JSONResponse, tags=["Household Partner"])
+async def api_vault_catalog_sync(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Receives a machine's HouseholdVault catalog snapshot for cluster-wide search & offload UI."""
+    try:
+        from pipecatapp.household_vault import ClusterVaultRegistry
+    except ImportError:
+        from household_vault import ClusterVaultRegistry  # type: ignore[no-redef]
+    return JSONResponse(content=await asyncio.to_thread(ClusterVaultRegistry().upsert_machine_snapshot, payload))
+
+
+@app.get("/api/vault/search", response_class=JSONResponse, tags=["Household Partner"])
+async def api_vault_search(
+    q: str = "",
+    category: Optional[str] = None,
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Searches the merged multi-machine HouseholdVault catalog."""
+    try:
+        from pipecatapp.household_vault import ClusterVaultRegistry
+    except ImportError:
+        from household_vault import ClusterVaultRegistry  # type: ignore[no-redef]
+    results = await asyncio.to_thread(ClusterVaultRegistry().search_merged_catalog, q, category)
+    return JSONResponse(content={"query": q, "results": results})
+
+
+@app.post("/api/vault/offload-intents", response_class=JSONResponse, tags=["Household Partner"])
+async def api_vault_queue_offload(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Queues a 1-click offload or undo intent for a federated companion machine."""
+    try:
+        from pipecatapp.household_vault import ClusterVaultRegistry
+    except ImportError:
+        from household_vault import ClusterVaultRegistry  # type: ignore[no-redef]
+    machine_id = str(payload.get("machine_id") or "").strip()
+    if not machine_id:
+        raise HTTPException(status_code=400, detail="machine_id is required")
+    res = await asyncio.to_thread(
+        ClusterVaultRegistry().queue_offload_intent,
+        machine_id,
+        str(payload.get("origin_path") or ""),
+        str(payload.get("action") or "offload"),
+        str(payload.get("strategy") or "symlink_stub"),
+        payload.get("journal_id"),
+    )
+    return JSONResponse(content=res)
+
+
+@app.get("/api/vault/offload-intents/{machine_id}", response_class=JSONResponse, tags=["Household Partner"])
+async def api_vault_pop_offloads(
+    machine_id: str,
+    consume: bool = False,
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Returns pending offload/undo intents for a companion machine."""
+    try:
+        from pipecatapp.household_vault import ClusterVaultRegistry
+    except ImportError:
+        from household_vault import ClusterVaultRegistry  # type: ignore[no-redef]
+    intents = await asyncio.to_thread(ClusterVaultRegistry().pop_pending_intents, machine_id, consume)
+    return JSONResponse(content={"machine_id": machine_id, "intents": intents})
 
 
 @app.post("/api/partner/notify", response_class=JSONResponse, tags=["Household Partner"])
@@ -2370,12 +2454,108 @@ async def api_onboard_deregister(
 
 
 @app.get("/api/onboard/install.sh", response_class=PlainTextResponse, tags=["Onboarding"])
-async def api_onboard_install_sh(request: Request, tier: str = "companion_lan", machine_id: str = ""):
+async def api_onboard_install_sh(
+    request: Request,
+    tier: str = "companion_lan",
+    machine_id: str = "",
+    auth_key: str = "",
+    headscale_url: str = "",
+):
     try:
         from pipecatapp.companion_onboarding import render_install_script
     except ImportError:
         from companion_onboarding import render_install_script  # type: ignore[no-redef]
-    return PlainTextResponse(render_install_script(_portal_base_url(request), tier=tier, machine_id=machine_id))
+    return PlainTextResponse(
+        render_install_script(
+            _portal_base_url(request),
+            tier=tier,
+            machine_id=machine_id,
+            auth_key=auth_key,
+            headscale_url=headscale_url,
+        )
+    )
+
+
+@app.post("/api/onboard/mint-key", response_class=JSONResponse, tags=["Onboarding"])
+async def api_onboard_mint_key(
+    request: Request,
+    payload: Optional[Dict[str, Any]] = None,
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Mints a single-use 15-minute Headscale pre-auth key for trusted LAN/authenticated walk-up onboarding."""
+    try:
+        from pipecatapp.companion_onboarding import _classify_network_zone, mint_headscale_preauth_key
+    except ImportError:
+        from companion_onboarding import _classify_network_zone, mint_headscale_preauth_key  # type: ignore[no-redef]
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    zone = _classify_network_zone(client_ip)
+    if zone not in ("local", "trusted_lan", "mesh_100_64") and not api_key:
+        raise HTTPException(status_code=403, detail="Trusted LAN, mesh, or API key required to mint mesh key")
+    body = payload or {}
+    user = str(body.get("user") or "default")
+    exp_min = int(body.get("expiration_minutes") or 15)
+    try:
+        minted = await asyncio.to_thread(mint_headscale_preauth_key, user=user, expiration_minutes=exp_min)
+        return JSONResponse(content=minted)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.get("/api/onboard/ca.pem", response_class=PlainTextResponse, tags=["Onboarding"])
+async def api_onboard_ca_pem():
+    """Serves the Cluster Root CA PEM for companion trust installation."""
+    try:
+        from pipecatapp.companion_onboarding import get_cluster_ca_bundle
+    except ImportError:
+        from companion_onboarding import get_cluster_ca_bundle  # type: ignore[no-redef]
+    pem = await asyncio.to_thread(get_cluster_ca_bundle)
+    if not pem:
+        raise HTTPException(status_code=404, detail="Cluster Root CA not found")
+    return PlainTextResponse(pem)
+
+
+@app.post("/api/partner/arena", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_arena(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Runs the parallel local-model Swarm Coding Arena against isolated worktrees (0 cloud tokens)."""
+    try:
+        from pipecatapp.swarm_coding_arena import SwarmCodingArena
+    except ImportError:
+        from swarm_coding_arena import SwarmCodingArena  # type: ignore[no-redef]
+    task_prompt = str(payload.get("task_prompt") or "").strip()
+    if not task_prompt:
+        raise HTTPException(status_code=400, detail="task_prompt is required")
+    target_files = payload.get("target_files") or []
+    pytest_target = str(payload.get("pytest_target") or "tests/unit/test_world_model.py")
+    res = await asyncio.to_thread(
+        SwarmCodingArena().run_arena,
+        task_prompt=task_prompt,
+        target_files=target_files,
+        pytest_target=pytest_target,
+        repo_root=script_dir,
+    )
+    return JSONResponse(content=res)
+
+
+@app.get("/api/partner/arena/runs", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_arena_runs(api_key: Optional[str] = Security(get_optional_api_key)):
+    """Returns recent Swarm Coding Arena runs."""
+    try:
+        from pipecatapp.swarm_coding_arena import DEFAULT_ARENA_HISTORY_PATH
+    except ImportError:
+        from swarm_coding_arena import DEFAULT_ARENA_HISTORY_PATH  # type: ignore[no-redef]
+    path = os.path.expanduser(DEFAULT_ARENA_HISTORY_PATH)
+    runs = []
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh.readlines()[-20:]:
+                try:
+                    runs.append(json.loads(line))
+                except Exception:
+                    pass
+    return JSONResponse(content={"runs": list(reversed(runs))})
 
 
 @app.get("/api/onboard/validate.sh", response_class=PlainTextResponse, tags=["Onboarding"])

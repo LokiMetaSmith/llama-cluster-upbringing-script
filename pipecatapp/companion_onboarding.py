@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -295,17 +295,84 @@ def build_portal_context(
     }
 
 
-def render_install_script(base_url: str, tier: str = "companion_lan", machine_id: str = "") -> str:
+def get_cluster_ca_bundle(ca_path: Optional[str] = None) -> str:
+    """Reads the Cluster Root CA PEM bundle for companion trust-store installation."""
+    candidates = [
+        ca_path,
+        os.getenv("NOMAD_CACERT"),
+        "/etc/nomad.d/tls/ca.pem",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as handle:
+                return handle.read()
+    return ""
+
+
+def mint_headscale_preauth_key(
+    user: str = "default",
+    expiration_minutes: int = 15,
+    headscale_api_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Mints a single-use short-lived Headscale pre-auth key via Headscale HTTP API."""
+    token = (api_key or os.getenv("HEADSCALE_API_KEY") or "").strip()
+    if not token:
+        key_file = os.getenv("HEADSCALE_API_KEY_FILE", "/opt/pipecatapp/.headscale_api_key")
+        if os.path.isfile(key_file):
+            with open(key_file, "r", encoding="utf-8") as handle:
+                token = handle.read().strip()
+    if not token:
+        raise RuntimeError("Headscale API key not configured")
+
+    default_hs = f"http://{os.getenv('CLUSTER_IP') or os.getenv('CONSUL_HOST') or '127.0.0.1'}:8085"
+    base = (headscale_api_url or os.getenv("HEADSCALE_API_URL") or default_hs).rstrip("/")
+    exp_dt = datetime.now(timezone.utc) + timedelta(minutes=max(1, expiration_minutes))
+    exp_str = exp_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    payload = {
+        "user": user,
+        "reusable": False,
+        "ephemeral": False,
+        "expiration": exp_str,
+    }
+    with httpx.Client(timeout=5.0) as client:
+        resp = client.post(
+            f"{base}/api/v1/preauthkey",
+            headers={"Authorization": f"Bearer {token}"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    key_obj = data.get("preAuthKey") or data
+    return {
+        "auth_key": key_obj.get("key") or "",
+        "expires_at": key_obj.get("expiration") or exp_str,
+        "headscale_url": os.getenv("HEADSCALE_PUBLIC_URL", "https://headscale.local.mesh"),
+        "user": user,
+    }
+
+
+def render_install_script(
+    base_url: str,
+    tier: str = "companion_lan",
+    machine_id: str = "",
+    auth_key: str = "",
+    headscale_url: str = "",
+) -> str:
     """Renders a portable bash onboarding script served via HTTP."""
     safe_tier = tier if tier in ("mcp_only", "companion_lan", "companion_mesh", "surgical_assisted", "autonomous_swarm") else "companion_lan"
     q_base = shlex.quote(base_url.rstrip("/"))
     q_tier = shlex.quote(safe_tier)
     q_mid = shlex.quote(machine_id.strip())
+    q_key = shlex.quote(auth_key.strip())
+    q_hs = shlex.quote((headscale_url or "https://headscale.local.mesh").strip())
     return f"""#!/bin/bash
 set -euo pipefail
 BASE_URL={q_base}
 TIER={q_tier}
 MACHINE_ID={q_mid}
+AUTH_KEY={q_key}
+HEADSCALE_URL={q_hs}
 if [[ -z "$MACHINE_ID" ]]; then MACHINE_ID="$(hostname)"; fi
 echo "=== Pipecat Swarm Onboarding (machine=$MACHINE_ID tier=$TIER) ==="
 
@@ -313,6 +380,18 @@ if [[ "$TIER" == "autonomous_swarm" ]]; then
   echo "Dedicated worker onboarding requires cloning the repo and running:"
   echo "  ./scripts/join_worker.sh --worker-ip $(hostname -I | awk '{{print $1}}')"
   exit 0
+fi
+
+if [[ "$TIER" == "companion_mesh" ]] && [[ -n "$AUTH_KEY" ]]; then
+  if curl -fsSL "$BASE_URL/api/onboard/ca.pem" -o /tmp/pipecat-swarm-ca.crt 2>/dev/null && grep -q "BEGIN CERTIFICATE" /tmp/pipecat-swarm-ca.crt; then
+    sudo install -m 0644 /tmp/pipecat-swarm-ca.crt /usr/local/share/ca-certificates/pipecat-swarm-ca.crt
+    sudo update-ca-certificates >/dev/null 2>&1 || true
+    rm -f /tmp/pipecat-swarm-ca.crt
+  fi
+  if ! command -v tailscale >/dev/null 2>&1; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+  fi
+  sudo tailscale up --login-server "$HEADSCALE_URL" --authkey "$AUTH_KEY" --accept-routes
 fi
 
 REPO_DIR="${{PIPECAT_REPO_DIR:-$HOME/Projects/llama-cluster-upbringing-script}}"

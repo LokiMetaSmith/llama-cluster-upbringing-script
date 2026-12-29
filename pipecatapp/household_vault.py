@@ -161,6 +161,10 @@ class HouseholdVault:
                 project,
                 content
             );
+            CREATE TABLE IF NOT EXISTS custom_view_dirs (
+                vpath TEXT PRIMARY KEY,
+                created_at REAL NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -764,6 +768,84 @@ class HouseholdVault:
             self.conn.commit()
         return routed
 
+    def update_object_metadata(
+        self,
+        sha256: str,
+        category: Optional[str] = None,
+        author: Optional[str] = None,
+        project: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> bool:
+        """Updates metadata for a single CAS object across objects and vault_fts."""
+        fields: List[str] = []
+        vals: List[Any] = []
+        if category is not None:
+            fields.append("category = ?")
+            vals.append(_sanitize_name(category, "other").lower())
+        if author is not None:
+            fields.append("author = ?")
+            vals.append(_sanitize_name(author, "unknown"))
+        if project is not None:
+            fields.append("project = ?")
+            vals.append(_sanitize_name(project, "general"))
+        if title is not None:
+            fields.append("title = ?")
+            vals.append(_sanitize_name(title, sha256[:12]))
+        if not fields:
+            return False
+        cur = self.conn.cursor()
+        vals.append(sha256)
+        cur.execute(f"UPDATE objects SET {', '.join(fields)} WHERE sha256 = ?", vals)
+        if cur.rowcount:
+            row = cur.execute("SELECT title, author, project FROM objects WHERE sha256 = ?", (sha256,)).fetchone()
+            if row:
+                cur.execute(
+                    "UPDATE vault_fts SET title = ?, author = ?, project = ? WHERE sha256 = ?",
+                    (row["title"], row["author"], row["project"], sha256),
+                )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def export_catalog_snapshot(self, machine_id: str, max_objects: int = 1000) -> Dict[str, Any]:
+        """Exports a compact JSON snapshot of this machine's catalog for cluster sharing."""
+        cur = self.conn.cursor()
+        objs = cur.execute(
+            """
+            SELECT o.sha256, o.size_bytes, o.mime_type, o.category, o.author, o.title, o.project,
+                   o.remote_replicated, o.last_accessed_at,
+                   (SELECT MIN(orig.origin_path) FROM origins orig WHERE orig.sha256 = o.sha256) AS origin_path
+            FROM objects o
+            ORDER BY o.last_accessed_at DESC
+            LIMIT ?
+            """,
+            (max_objects,),
+        ).fetchall()
+        fts_rows = cur.execute(
+            "SELECT sha256, substr(content, 1, 240) AS snippet FROM vault_fts LIMIT ?",
+            (max_objects,),
+        ).fetchall()
+        fts_map = {r["sha256"]: r["snippet"] for r in fts_rows}
+        obj_list = []
+        for r in objs:
+            d = dict(r)
+            if r["sha256"] in fts_map:
+                d["snippet"] = fts_map[r["sha256"]]
+            obj_list.append(d)
+        recent_moves = [
+            dict(r)
+            for r in cur.execute(
+                "SELECT id, src_path, dst_path, sha256, strategy, reverted, created_at FROM move_journal ORDER BY id DESC LIMIT 20"
+            ).fetchall()
+        ]
+        return {
+            "machine_id": machine_id,
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "summary": self.get_summary(),
+            "objects": obj_list,
+            "staged_offloads": self.list_staged_offloads(limit=100),
+            "recent_moves": recent_moves,
+        }
+
     def get_summary(self) -> Dict[str, Any]:
         """Returns compact statistics across CAS objects, categories, and staged offloads."""
         cur = self.conn.cursor()
@@ -791,6 +873,166 @@ class HouseholdVault:
             "staged_offload_bytes": staged["bytes"],
             "categories": [dict(r) for r in cats],
         }
+
+
+class ClusterVaultRegistry:
+    """Cluster-side registry merging HouseholdVault snapshots and offload intents across machines."""
+
+    def __init__(self, state_dir: Optional[str] = None):
+        base = state_dir or os.getenv("HOUSEHOLD_CATALOG_DIR") or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "household_catalog"
+        )
+        self.state_dir = os.path.abspath(os.path.expanduser(base))
+        self.intents_path = os.path.join(self.state_dir, "offload_intents.json")
+        os.makedirs(self.state_dir, exist_ok=True)
+
+    def _snapshot_path(self, machine_id: str) -> str:
+        safe_id = _sanitize_name(machine_id, "unknown")
+        return os.path.join(self.state_dir, f"{safe_id}.json")
+
+    def upsert_machine_snapshot(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        machine_id = str(snapshot.get("machine_id") or "").strip()
+        if not machine_id:
+            raise ValueError("machine_id is required")
+        path = self._snapshot_path(machine_id)
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(snapshot, handle)
+        os.replace(tmp, path)
+        return {"ok": True, "machine_id": machine_id, "objects": len(snapshot.get("objects") or [])}
+
+    def list_snapshots(self) -> List[Dict[str, Any]]:
+        snaps: List[Dict[str, Any]] = []
+        if not os.path.isdir(self.state_dir):
+            return snaps
+        for fname in sorted(os.listdir(self.state_dir)):
+            if not fname.endswith(".json") or fname == "offload_intents.json":
+                continue
+            try:
+                with open(os.path.join(self.state_dir, fname), "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict) and data.get("machine_id"):
+                    snaps.append(data)
+            except Exception:
+                continue
+        return snaps
+
+    def get_merged_summary(self) -> Dict[str, Any]:
+        snaps = self.list_snapshots()
+        seen_sha: Dict[str, Dict[str, Any]] = {}
+        origin_count = 0
+        staged_all: List[Dict[str, Any]] = []
+        recent_moves: List[Dict[str, Any]] = []
+        machines: List[str] = []
+
+        for s in snaps:
+            mid = str(s.get("machine_id"))
+            machines.append(mid)
+            origin_count += int((s.get("summary") or {}).get("origin_paths", 0))
+            for obj in s.get("objects") or []:
+                sha = obj.get("sha256")
+                if sha and sha not in seen_sha:
+                    seen_sha[sha] = obj
+            for st in s.get("staged_offloads") or []:
+                item = dict(st)
+                item["machine_id"] = mid
+                staged_all.append(item)
+            for mv in s.get("recent_moves") or []:
+                item = dict(mv)
+                item["machine_id"] = mid
+                recent_moves.append(item)
+
+        cat_counts: Dict[str, Dict[str, Any]] = {}
+        total_bytes = 0
+        replicated = 0
+        for obj in seen_sha.values():
+            sz = int(obj.get("size_bytes") or 0)
+            total_bytes += sz
+            if obj.get("remote_replicated"):
+                replicated += 1
+            cat = str(obj.get("category") or "other")
+            entry = cat_counts.setdefault(cat, {"category": cat, "count": 0, "bytes": 0})
+            entry["count"] += 1
+            entry["bytes"] += sz
+
+        staged_all.sort(key=lambda x: int(x.get("size_bytes") or 0), reverse=True)
+        return {
+            "machines": machines,
+            "unique_objects": len(seen_sha),
+            "origin_paths": origin_count,
+            "unique_bytes": total_bytes,
+            "replicated_objects": replicated,
+            "staged_offloads": len(staged_all),
+            "staged_offload_bytes": sum(int(x.get("size_bytes") or 0) for x in staged_all),
+            "staged_items": staged_all[:30],
+            "recent_moves": recent_moves[:15],
+            "categories": sorted(cat_counts.values(), key=lambda x: x["count"], reverse=True),
+        }
+
+    def search_merged_catalog(self, query: str = "", category: Optional[str] = None, limit: int = 40) -> List[Dict[str, Any]]:
+        q = (query or "").strip().lower()
+        results: List[Dict[str, Any]] = []
+        for s in self.list_snapshots():
+            mid = s.get("machine_id")
+            for obj in s.get("objects") or []:
+                if category and obj.get("category") != category:
+                    continue
+                hay = " ".join(
+                    str(obj.get(k) or "") for k in ("title", "author", "project", "category", "origin_path", "snippet")
+                ).lower()
+                if not q or all(tok in hay for tok in q.split()):
+                    item = dict(obj)
+                    item["machine_id"] = mid
+                    results.append(item)
+                    if len(results) >= limit:
+                        return results
+        return results
+
+    def _load_intents(self) -> List[Dict[str, Any]]:
+        if not os.path.isfile(self.intents_path):
+            return []
+        try:
+            with open(self.intents_path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save_intents(self, intents: List[Dict[str, Any]]) -> None:
+        tmp = f"{self.intents_path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(intents, handle, indent=2)
+        os.replace(tmp, self.intents_path)
+
+    def queue_offload_intent(
+        self,
+        machine_id: str,
+        origin_path: str = "",
+        action: str = "offload",
+        strategy: str = "symlink_stub",
+        journal_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        intents = self._load_intents()
+        item = {
+            "intent_id": f"off-{int(time.time() * 1000)}",
+            "machine_id": machine_id,
+            "action": action,
+            "origin_path": origin_path,
+            "strategy": strategy,
+            "journal_id": journal_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        intents.append(item)
+        self._save_intents(intents)
+        return item
+
+    def pop_pending_intents(self, machine_id: str, consume: bool = True) -> List[Dict[str, Any]]:
+        intents = self._load_intents()
+        matched = [i for i in intents if i.get("machine_id") == machine_id]
+        if consume and matched:
+            remaining = [i for i in intents if i.get("machine_id") != machine_id]
+            self._save_intents(remaining)
+        return matched
 
 
 def sync_profile_folders(

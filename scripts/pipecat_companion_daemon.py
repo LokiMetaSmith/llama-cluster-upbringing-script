@@ -16,15 +16,55 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from pipecatapp.ambient_observer import AmbientObserver  # noqa: E402
-from pipecatapp.federation_profile import SyncMode, is_gaming_active, load_machine_profile  # noqa: E402
+from pipecatapp.federation_profile import OffloadStrategy, SyncMode, is_gaming_active, load_machine_profile  # noqa: E402
 from pipecatapp.household_partner import HouseholdPartnerLoop  # noqa: E402
 from pipecatapp.household_vault import HouseholdVault  # noqa: E402
 
 
-def run_companion_cycle(sync_remote: bool = True) -> dict:
+def sync_catalog_and_process_intents(prof, vault: HouseholdVault, sync_remote: bool = True) -> dict:
+    """Pushes merged catalog snapshot to cluster and executes any approved offload/undo intents."""
+    base_url = prof.cluster_api_url.rstrip("/")
+    executed = []
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            ir = client.get(f"{base_url}/api/vault/offload-intents/{prof.machine_id}?consume=true")
+            if ir.status_code == 200:
+                for intent in ir.json().get("intents") or []:
+                    act = intent.get("action")
+                    if act == "offload" and intent.get("origin_path"):
+                        res = vault.apply_staged_offload(
+                            origin_path=intent["origin_path"],
+                            strategy=OffloadStrategy(intent.get("strategy") or "symlink_stub"),
+                            ssh_target=prof.cluster_ssh_target if sync_remote else None,
+                            remote_dir=prof.seaweedfs_remote_dir if sync_remote else None,
+                        )
+                        executed.extend(res)
+                    elif act == "undo" and intent.get("journal_id") is not None:
+                        executed.append(vault.undo_move(int(intent["journal_id"])))
+    except Exception:
+        pass
+
+    snap = vault.export_catalog_snapshot(prof.machine_id)
+    try:
+        with httpx.Client(timeout=6.0) as client:
+            client.post(f"{base_url}/api/vault/catalog/sync", json=snap)
+    except Exception:
+        pass
+    return {"snapshot_objects": len(snap.get("objects") or []), "executed_intents": executed}
+
+
+def run_companion_cycle(sync_remote: bool = True, sync_catalog_only: bool = False) -> dict:
     """Runs one safe, gaming-aware companion sync + observation + heartbeat cycle."""
     prof = load_machine_profile()
     base_url = prof.cluster_api_url.rstrip("/")
+
+    if sync_catalog_only:
+        vault = HouseholdVault()
+        try:
+            res = sync_catalog_and_process_intents(prof, vault, sync_remote=sync_remote)
+        finally:
+            vault.close()
+        return {"machine_id": prof.machine_id, "mode": "sync_catalog_only", **res}
 
     if is_gaming_active(prof):
         hb = {"machine_id": prof.machine_id, "tier": prof.tier.value, "focus": "gaming", "sync_skipped": True}
@@ -48,6 +88,7 @@ def run_companion_cycle(sync_remote: bool = True) -> dict:
                 vault.sync_objects_to_remote(prof.cluster_ssh_target, prof.seaweedfs_remote_dir)
             except Exception:
                 pass
+        sync_catalog_and_process_intents(prof, vault, sync_remote=sync_remote)
     finally:
         vault.close()
 
@@ -75,6 +116,7 @@ def main(argv=None) -> int:
     parser.add_argument("--loop", action="store_true", help="Run continuously")
     parser.add_argument("--interval", type=int, default=600, help="Loop interval in seconds")
     parser.add_argument("--no-remote-sync", action="store_true")
+    parser.add_argument("--sync-catalog-only", action="store_true", help="Push catalog snapshot & process intents immediately")
     args = parser.parse_args(argv)
 
     if args.loop and not args.once:
@@ -82,7 +124,7 @@ def main(argv=None) -> int:
             print(json.dumps(run_companion_cycle(sync_remote=not args.no_remote_sync)))
             time.sleep(max(30, args.interval))
     else:
-        print(json.dumps(run_companion_cycle(sync_remote=not args.no_remote_sync), indent=2))
+        print(json.dumps(run_companion_cycle(sync_remote=not args.no_remote_sync, sync_catalog_only=args.sync_catalog_only), indent=2))
     return 0
 
 

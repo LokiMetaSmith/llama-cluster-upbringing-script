@@ -53,3 +53,10 @@ Registered as `"cluster-partner"` in `~/.pi/agent/mcp.json` and `~/.gemini/confi
 
 - **`swarm.local` mDNS & LAN Port 80 Bridge (`ansible/roles/swarm_portal/`):** Publishes `swarm.local` via `avahi-daemon` and binds `swarm-lan-portal.service` strictly to the host's LAN IPv4 `:80` (forwarding `/` to `/portal` on `:8007` without colliding with Traefik on `100.64.0.1:80`).
 - **Walk-Up Portal (`pipecatapp/static/portal.html`, `/portal`, `/onboard`):** Shows network-zone and auth-filtered accessible cluster apps, live browser + 7-point host PC self-validation (`scripts/validate_companion_pc.py`, `POST /api/onboard/report`), 1-line HTTP installers (`/api/onboard/install.sh`) for `companion_mesh`, `companion_lan`, `mcp_only`, `surgical_assisted`, and `autonomous_swarm`, and graceful downgrade/removal (`/api/onboard/downgrade.sh`, `scripts/downgrade_companion.sh`, `POST /api/onboard/deregister`).
+
+## 8. Shared Multi-Machine Vault, 1-Paste Mesh Key, Writable FUSE & Coding Arena
+
+- **Shared Multi-Machine Catalog (`ClusterVaultRegistry`):** Companion daemons push `export_catalog_snapshot()` to `POST /api/vault/catalog/sync` and execute operator-approved offloads/undos from `GET /api/vault/offload-intents/{machine_id}` (`http://swarm.local/portal` search + 1-click offload).
+- **1-Paste Mesh Join + Root CA (`POST /api/onboard/mint-key`, `GET /api/onboard/ca.pem`):** Mints a 15-minute single-use Headscale pre-auth key and embeds Cluster Root CA trust setup directly into `/api/onboard/install.sh`.
+- **Writable Multi-View FUSE (`pipecatapp/household_vault_fuse.py`):** Supports `mkdir`, `rmdir`, and `mv` (`rename`) across virtual view directories (`by-category`, `books-by-author`, `by-project`, `app-library`) to re-tag `catalog.sqlite` in place while keeping CAS file bytes immutable.
+- **Swarm Coding Arena (`pipecatapp/swarm_coding_arena.py`):** Races two local Strix Halo models (`Qwen4-35B` vs. `Devstral-24B`, 0 cloud tokens) in isolated temporary git worktrees against `pytest` + `compileall`.

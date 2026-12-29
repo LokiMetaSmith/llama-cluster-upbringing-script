@@ -241,5 +241,24 @@ def synthesize_capability_from_observations(max_proposals: int = 2, try_llm: boo
     return json.dumps({"proposals_seen": len(obs.get("tool_proposals") or []), "results": results}, indent=2)
 
 
+@mcp.tool()
+def swarm_coding_arena(
+    task_prompt: str,
+    target_files_csv: str = "",
+    pytest_target: str = "tests/unit/test_world_model.py",
+) -> str:
+    """Races 2 local Strix Halo coding models in isolated git worktrees against pytest (0 cloud tokens)."""
+    from pipecatapp.swarm_coding_arena import SwarmCodingArena
+
+    files = [f.strip() for f in target_files_csv.split(",") if f.strip()]
+    res = SwarmCodingArena().run_arena(
+        task_prompt=task_prompt,
+        target_files=files,
+        pytest_target=pytest_target,
+        repo_root=REPO_ROOT,
+    )
+    return json.dumps(res, indent=2)
+
+
 if __name__ == "__main__":
     mcp.run()
