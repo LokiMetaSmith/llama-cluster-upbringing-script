@@ -17,9 +17,15 @@ class WorldModelTool:
     def _get_world_model(self) -> Any:
         if self._world_model is not None:
             return self._world_model
-        from pipecatapp.local_world_model import LocalWorldModel
+        import os
+        if os.getenv("WORLD_MODEL_MODE", "distributed").lower() != "local":
+            from pipecatapp.mqtt_world_model_client import MQTTWorldModelClient
 
-        self._world_model = LocalWorldModel()
+            self._world_model = MQTTWorldModelClient()
+        else:
+            from pipecatapp.local_world_model import LocalWorldModel
+
+            self._world_model = LocalWorldModel()
         return self._world_model
 
     def get_summary(self, refresh: bool = True) -> str:

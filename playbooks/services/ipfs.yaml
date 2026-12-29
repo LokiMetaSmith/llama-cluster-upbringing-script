@@ -5,8 +5,12 @@
 
   tags:
     - ipfs
+    - core-infra
+    - nomad-client
 
   roles:
     - role: ipfs
       tags:
         - ipfs
+        - core-infra
+        - nomad-client

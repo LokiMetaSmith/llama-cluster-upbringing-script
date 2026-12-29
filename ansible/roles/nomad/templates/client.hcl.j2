@@ -251,6 +251,7 @@ client {
     read_only = false
   }
 
+  {% if seaweedfs_mount_stat is not defined or seaweedfs_mount_stat.stat.exists %}
   host_volume "seaweedfs_paperless_media" {
     path      = "/mnt/seaweedfs/paperless_media"
     read_only = false
@@ -280,6 +281,7 @@ client {
     path      = "/mnt/seaweedfs/radicle_data"
     read_only = false
   }
+  {% endif %}
 
 }
 

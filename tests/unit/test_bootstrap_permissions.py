@@ -44,3 +44,15 @@ def test_bootstrap_diagnostic_first_and_opt_in_recovery():
     res = subprocess.run(["bash", bootstrap_sh_path, "--help"], capture_output=True, text=True)
     assert res.returncode == 0, f"bootstrap.sh --help failed: {res.stderr}"
     assert "--auto-recover" in res.stdout
+
+
+def test_bootstrap_cluster_only_includes_seaweedfs_and_ipfs():
+    bootstrap_sh_path = os.path.join(REPO_ROOT, "bootstrap.sh")
+    with open(bootstrap_sh_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    assert "seaweedfs" in content
+    assert "ipfs" in content
+    assert "CLUSTER_SERVICES=(" in content
+    assert '"weed"' in content and '"ipfs"' in content
+    assert "mountpoint -q /opt/data" in content

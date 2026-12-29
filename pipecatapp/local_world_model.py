@@ -56,8 +56,23 @@ class LocalWorldModel:
 
         self.load_static_definitions()
 
-        self.mqtt_host = os.getenv("MQTT_HOST", "localhost")
-        self.mqtt_port = int(os.getenv("MQTT_PORT", "1883"))
+        tls_dir = os.getenv("NOMAD_TLS_DIR", "/etc/nomad.d/tls")
+        ca_cert = os.getenv("MQTT_CA_CERT") or os.path.join(tls_dir, "ca.pem")
+        client_cert = os.getenv("MQTT_CLIENT_CERT") or (
+            os.path.join(tls_dir, "mqtt_client.cert.pem")
+            if os.path.isfile(os.path.join(tls_dir, "mqtt_client.cert.pem"))
+            else os.path.join(tls_dir, "cli.cert.pem")
+        )
+        client_key = os.getenv("MQTT_CLIENT_KEY") or (
+            os.path.join(tls_dir, "mqtt_client.key.pem")
+            if os.path.isfile(os.path.join(tls_dir, "mqtt_client.key.pem"))
+            else os.path.join(tls_dir, "cli.key.pem")
+        )
+        has_tls = all(os.path.isfile(p) for p in (ca_cert, client_cert, client_key))
+
+        self.mqtt_host = os.getenv("MQTT_HOST", os.getenv("CLUSTER_IP", "localhost"))
+        default_mqtt_port = "8883" if has_tls else "1883"
+        self.mqtt_port = int(os.getenv("MQTT_PORT", default_mqtt_port))
 
         self.mqtt_client = None
         if mqtt is not None:
@@ -67,6 +82,8 @@ class LocalWorldModel:
                 self.mqtt_client = mqtt.Client()
 
             try:
+                if has_tls and self.mqtt_port == 8883:
+                    self.mqtt_client.tls_set(ca_certs=ca_cert, certfile=client_cert, keyfile=client_key)
                 # We connect but do not loop_forever or subscribe
                 # This is just for fire-and-forget publishing.
                 self.mqtt_client.connect(self.mqtt_host, self.mqtt_port, 60)
@@ -123,15 +140,21 @@ class LocalWorldModel:
         return kwargs
 
     def refresh_state(self):
-        """Pulls live state from Nomad (nodes, resources, allocations) and Consul (services, health)."""
+        """Pulls live state from Nomad (nodes, resources, stats, allocations) and Consul (services, health)."""
         cluster_ip = os.getenv("CLUSTER_IP", "127.0.0.1")
         default_nomad = f"https://{cluster_ip}:4646" if os.path.isfile("/etc/nomad.d/tls/cli.cert.pem") else f"http://{cluster_ip}:4646"
         nomad_addr = os.getenv("NOMAD_ADDR", default_nomad).rstrip("/")
-        consul_addr = os.getenv("CONSUL_ADDR", f"http://{os.getenv('CONSUL_HOST', cluster_ip)}:{os.getenv('CONSUL_PORT', '8500')}").rstrip("/")
+        consul_addr = (
+            os.getenv("CONSUL_ADDR")
+            or os.getenv("CONSUL_HTTP_ADDR")
+            or f"http://{os.getenv('CONSUL_HOST', cluster_ip)}:{os.getenv('CONSUL_PORT', '8500')}"
+        ).rstrip("/")
 
+        node_snapshots: List[Dict[str, Any]] = []
         try:
             # Refresh Nodes & Allocations from Nomad (with mTLS if configured)
             nomad_kwargs = self._build_nomad_httpx_kwargs(nomad_addr)
+            nomad_scheme = "https" if nomad_addr.startswith("https://") else "http"
             with httpx.Client(**nomad_kwargs) as nomad_client:
                 try:
                     nodes_resp = nomad_client.get(f"{nomad_addr}/v1/nodes")
@@ -155,65 +178,136 @@ class LocalWorldModel:
                     except Exception as e:
                         logger.debug(f"Could not fetch Nomad allocations: {e}")
 
+                    enriched_nodes: List[Dict[str, Any]] = []
+                    for n_data in nomad_nodes:
+                        node_id = n_data.get("ID")
+                        node_name = n_data.get("Name")
+                        status = n_data.get("Status")
+                        address = n_data.get("Address")
+                        res_raw = n_data.get("NodeResources") or n_data.get("Resources") or {}
+                        if not res_raw and node_id:
+                            try:
+                                detail_resp = nomad_client.get(f"{nomad_addr}/v1/node/{node_id}")
+                                if detail_resp.status_code == 200:
+                                    detail = detail_resp.json()
+                                    res_raw = detail.get("NodeResources") or detail.get("Resources") or {}
+                            except Exception as e:
+                                logger.debug(f"Could not fetch Nomad node detail for {node_id}: {e}")
+
+                        cpu_mhz = (res_raw.get("Cpu") or {}).get("CpuShares") or res_raw.get("CPU")
+                        mem_mb = (res_raw.get("Memory") or {}).get("MemoryMB") or res_raw.get("MemoryMB")
+                        disk_mb = (res_raw.get("Disk") or {}).get("DiskMB")
+
+                        live_stats: Dict[str, Any] = {}
+                        if status == "ready" and address:
+                            try:
+                                stats_resp = nomad_client.get(f"{nomad_scheme}://{address}:4646/v1/client/stats", timeout=1.5)
+                                if stats_resp.status_code == 200:
+                                    st_json = stats_resp.json()
+                                    cpu_ticks = [c.get("Idle") for c in st_json.get("CPU", []) if isinstance(c, dict) and c.get("Idle") is not None]
+                                    if cpu_ticks:
+                                        avg_idle = sum(cpu_ticks) / len(cpu_ticks)
+                                        live_stats["cpu_percent"] = round(max(0.0, 100.0 - avg_idle), 1)
+                                    mem_info = st_json.get("Memory") or {}
+                                    if mem_info.get("Total") and mem_info.get("Used") is not None:
+                                        live_stats["memory_used_mb"] = int(mem_info["Used"] / (1024 * 1024))
+                                        live_stats["memory_percent"] = round((mem_info["Used"] / mem_info["Total"]) * 100.0, 1)
+                                    disks = st_json.get("DiskStats") or []
+                                    if disks and isinstance(disks[0], dict) and disks[0].get("UsedPercent") is not None:
+                                        live_stats["disk_used_percent"] = round(float(disks[0]["UsedPercent"]), 1)
+                            except Exception as e:
+                                logger.debug(f"Could not fetch Nomad client stats from {address}: {e}")
+
+                        node_resources: Dict[str, Any] = {
+                            "cpu_mhz": cpu_mhz,
+                            "memory_mb": mem_mb,
+                            "disk_mb": disk_mb,
+                            "allocations": allocs_by_node.get(node_id, {}),
+                        }
+                        if live_stats:
+                            node_resources.update(live_stats)
+
+                        enriched_nodes.append({
+                            "id": node_id,
+                            "name": node_name,
+                            "status": status,
+                            "address": address,
+                            "resources": node_resources,
+                        })
+                        node_snapshots.append({
+                            "name": node_name,
+                            "status": status,
+                            "address": address,
+                            "resources": node_resources,
+                        })
+
                     with self.state_lock:
                         if not self.ontology.cluster:
                             self.ontology.cluster = Cluster(id="local_cluster", name="Local Nomad Cluster")
 
-                        for n_data in nomad_nodes:
-                            node_id = n_data.get("ID")
-                            node_name = n_data.get("Name")
-                            status = n_data.get("Status")
-                            address = n_data.get("Address")
-                            res_raw = n_data.get("NodeResources") or n_data.get("Resources") or {}
-                            cpu_mhz = (res_raw.get("Cpu") or {}).get("CpuShares") or res_raw.get("CPU")
-                            mem_mb = (res_raw.get("Memory") or {}).get("MemoryMB") or res_raw.get("MemoryMB")
-                            node_resources = {
-                                "cpu_mhz": cpu_mhz,
-                                "memory_mb": mem_mb,
-                                "allocations": allocs_by_node.get(node_id, {}),
-                            }
-
-                            existing_node = next((n for n in self.ontology.cluster.nodes if n.id == node_id), None)
+                        for item in enriched_nodes:
+                            existing_node = next((n for n in self.ontology.cluster.nodes if n.id == item["id"]), None)
                             if existing_node:
-                                existing_node.name = node_name or existing_node.name
-                                existing_node.status = status
-                                existing_node.address = address
-                                existing_node.resources = node_resources
+                                existing_node.name = item["name"] or existing_node.name
+                                existing_node.status = item["status"]
+                                existing_node.address = item["address"]
+                                existing_node.resources = item["resources"]
                             else:
                                 self.ontology.cluster.nodes.append(
-                                    Node(id=node_id, name=node_name, status=status, address=address, resources=node_resources)
+                                    Node(
+                                        id=item["id"],
+                                        name=item["name"],
+                                        status=item["status"],
+                                        address=item["address"],
+                                        resources=item["resources"],
+                                    )
                                 )
                 except Exception as e:
                     logger.error(f"Error refreshing nodes from Nomad: {e}")
 
-            # Refresh Services & Health from Consul
+            # Refresh Services & Health from Consul (cluster-wide via /v1/health/state/any)
             consul_headers = {}
-            consul_token = os.getenv("CONSUL_HTTP_TOKEN") or os.getenv("CONSUL_TOKEN")
+            consul_token = (os.getenv("CONSUL_HTTP_TOKEN") or os.getenv("CONSUL_TOKEN") or "").strip().strip('"').strip("'")
             if consul_token:
                 consul_headers["X-Consul-Token"] = consul_token
             with httpx.Client(timeout=5.0, headers=consul_headers) as consul_client:
                 try:
-                    services_resp = consul_client.get(f"{consul_addr}/v1/agent/services")
-                    services_resp.raise_for_status()
-                    services = services_resp.json()
-
-                    critical_services: set[str] = set()
-                    try:
-                        crit_resp = consul_client.get(f"{consul_addr}/v1/health/state/critical")
-                        crit_resp.raise_for_status()
-                        for chk in crit_resp.json():
+                    service_health: Dict[str, Dict[str, Any]] = {}
+                    any_resp = consul_client.get(f"{consul_addr}/v1/health/state/any")
+                    if any_resp.status_code == 200:
+                        for chk in any_resp.json():
+                            svc_id = chk.get("ServiceID") or chk.get("ServiceName")
                             svc_name = chk.get("ServiceName")
-                            if svc_name:
-                                critical_services.add(svc_name)
-                    except Exception:
-                        pass
+                            if not svc_name:
+                                continue
+                            entry = service_health.setdefault(svc_id, {"Service": svc_name, "healthy": True, "Node": chk.get("Node")})
+                            if chk.get("Status") in ("critical", "warning"):
+                                entry["healthy"] = False
+                    else:
+                        services_resp = consul_client.get(f"{consul_addr}/v1/agent/services")
+                        services_resp.raise_for_status()
+                        services = services_resp.json()
 
-                    with self.state_lock:
+                        critical_services: set[str] = set()
+                        try:
+                            crit_resp = consul_client.get(f"{consul_addr}/v1/health/state/critical")
+                            crit_resp.raise_for_status()
+                            for chk in crit_resp.json():
+                                svc_name = chk.get("ServiceName")
+                                if svc_name:
+                                    critical_services.add(svc_name)
+                        except Exception:
+                            pass
+
                         for s_id, s_data in services.items():
                             svc_name = s_data.get("Service", s_id)
                             enriched = dict(s_data)
                             enriched["healthy"] = svc_name not in critical_services
+                            service_health[s_id] = enriched
 
+                    with self.state_lock:
+                        for s_id, enriched in service_health.items():
+                            svc_name = enriched.get("Service", s_id)
                             existing_agent = next((a for a in self.ontology.agents if a.id == s_id), None)
                             if existing_agent:
                                 existing_agent.state = enriched
@@ -221,6 +315,19 @@ class LocalWorldModel:
                                 self.ontology.agents.append(Agent(id=s_id, name=svc_name, state=enriched))
                 except Exception as e:
                     logger.error(f"Error refreshing services from Consul: {e}")
+
+            # Fire-and-forget live telemetry publish to MQTT so world-model-service /state stays populated
+            if self.mqtt_client and node_snapshots:
+                try:
+                    for snap in node_snapshots:
+                        n_name = snap.get("name") or "unknown"
+                        self.mqtt_client.publish(f"telemetry/nodes/{n_name}/stats", json.dumps(snap))
+                    self.mqtt_client.publish(
+                        "telemetry/cluster/summary",
+                        json.dumps({"node_count": len(node_snapshots), "service_count": len(self.ontology.agents)}),
+                    )
+                except Exception as e:
+                    logger.debug(f"Could not publish telemetry snapshot to MQTT: {e}")
 
         except Exception as e:
             logger.error(f"Error in refresh_state: {e}")
@@ -242,12 +349,21 @@ class LocalWorldModel:
             if self.ontology.cluster and self.ontology.cluster.nodes:
                 lines.append("Cluster Compute & Resources:")
                 for node in self.ontology.cluster.nodes:
-                    allocs = (node.resources or {}).get("allocations", {})
-                    mem = (node.resources or {}).get("memory_mb")
-                    cpu = (node.resources or {}).get("cpu_mhz")
+                    res = node.resources or {}
+                    allocs = res.get("allocations", {})
+                    mem = res.get("memory_mb")
+                    cpu = res.get("cpu_mhz")
                     res_str = f"cpu={cpu}MHz, mem={mem}MB" if (cpu or mem) else "resources=unknown"
+                    live_parts = []
+                    if res.get("cpu_percent") is not None:
+                        live_parts.append(f"cpu_used={res['cpu_percent']}%")
+                    if res.get("memory_percent") is not None:
+                        live_parts.append(f"mem_used={res['memory_percent']}%")
+                    if res.get("disk_used_percent") is not None:
+                        live_parts.append(f"disk_used={res['disk_used_percent']}%")
+                    live_str = (", " + ", ".join(live_parts)) if live_parts else ""
                     alloc_str = f"allocs={allocs}" if allocs else "allocs=0"
-                    lines.append(f"- {node.name} ({node.address or 'n/a'}): status={node.status}, {res_str}, {alloc_str}")
+                    lines.append(f"- {node.name} ({node.address or 'n/a'}): status={node.status}, {res_str}{live_str}, {alloc_str}")
 
             if self.ontology.agents:
                 total = len(self.ontology.agents)

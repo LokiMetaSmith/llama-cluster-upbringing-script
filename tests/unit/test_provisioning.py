@@ -347,5 +347,23 @@ class TestProvisioning(unittest.TestCase):
         roles_full = provisioning.extract_executed_roles(playbook_path, vars_full)
         self.assertIn("full_stack_role", roles_full)
 
+    def test_controller_and_main_manifests_order_seaweedfs_before_nomad(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+        for manifest_name in ("playbook.yaml", "playbooks/controller.yaml"):
+            manifest_path = os.path.join(repo_root, manifest_name)
+            pbs = [p["path"] for p in provisioning.load_playbooks_from_manifest(manifest_path)]
+            self.assertIn("playbooks/services/seaweedfs.yaml", pbs, manifest_name)
+            self.assertIn("playbooks/services/nomad.yaml", pbs, manifest_name)
+            self.assertIn("playbooks/services/ipfs.yaml", pbs, manifest_name)
+            self.assertLess(
+                pbs.index("playbooks/services/seaweedfs.yaml"),
+                pbs.index("playbooks/services/nomad.yaml"),
+                manifest_name,
+            )
+
+        worker_manifest = os.path.join(repo_root, "playbooks/worker.yaml")
+        worker_pbs = [p["path"] for p in provisioning.load_playbooks_from_manifest(worker_manifest)]
+        self.assertIn("{{ playbook_dir }}/services/ipfs.yaml", worker_pbs)
+
 if __name__ == '__main__':
     unittest.main()

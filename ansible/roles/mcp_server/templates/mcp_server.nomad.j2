@@ -23,7 +23,7 @@ job "mcp-server" {
 
     volume "mcp-config" {
       type      = "host"
-      source    = "mcp-config"
+      source    = "seaweedfs_mcp_config"
       read_only = false
     }
 

@@ -145,17 +145,17 @@
 
 ## 📚 Documentation & Bootstrap Bringup Gaps
 
-- [ ] **Document Remaining Cluster Services in `docs/CLUSTER_SERVICES.md` (for Ask Ternlight):**
-  - [ ] `homebox` (inventory management, SeaweedFS `seaweedfs_homebox_data` migration & Traefik auth).
-  - [ ] `celld` & `minio` (Deno cell runner, S3 bucket setup & port `9002`).
-  - [ ] `e2a`, `traceway`, `statsping`, `opengist` (ports, volumes, and health check endpoints).
-  - [ ] `world-model-service` & `LocalWorldModel` (`WORLD_MODEL_MODE`, `ontology.yaml`, `/api/world-model/state`, and Consul `world-model-api` registration).
-  - [ ] `tap-orchestrator` (RFID/MQTT auth flow, `pipecat` node constraint).
-  - [ ] `tool-server` split tasks (`tool-server-core`, `tool-server-browser`, `tool-server-rea`, `tool-server-vision` and IPFS `load-image` prestart).
-- [ ] **Document & Audit Unwired Ansible Roles (`ansible/roles/`):**
-  - [ ] Document purpose/status (experimental, superseded, or planned) for roles not wired into `playbook.yaml`: `benchmark_models`, `clamav`, `common-tools`, `ds4`, `ipmi_fan_control`, `kittentts`, `librarian`, `lightweight_auth_proxy`, `nats`, `openworkers`, `pollen`, `postgres`, `semantic_router`, `strix_halo`.
-- [ ] **Bootstrap `--cluster-only` & `ipfs` Tag Alignment:**
-  - [ ] Decide whether `playbooks/services/ipfs.yaml` should include `core-infra`/`nomad-client` tags so `bootstrap.sh --cluster-only` installs `/usr/local/bin/ipfs` on worker nodes directly (in addition to `ipfs.nomad.j2`'s self-healing `ensure-ipfs` prestart).
+- [x] **Document Remaining Cluster Services in `docs/CLUSTER_SERVICES.md` (for Ask Ternlight):**
+  - [x] `homebox` (inventory management, SeaweedFS `seaweedfs_homebox_data` migration & Traefik auth).
+  - [x] `celld` & `minio` (Deno cell runner, S3 bucket setup & port `9002`).
+  - [x] `e2a`, `traceway`, `statsping`, `opengist` (ports, volumes, and health check endpoints).
+  - [x] `world-model-service` & `LocalWorldModel` (`WORLD_MODEL_MODE`, `ontology.yaml`, `/api/world-model/state`, and Consul `world-model-api` registration).
+  - [x] `tap-orchestrator` (RFID/MQTT auth flow, `pipecat` node constraint).
+  - [x] `tool-server` split tasks (`tool-server-core`, `tool-server-browser`, `tool-server-rea`, `tool-server-vision` and IPFS `load-image` prestart).
+- [x] **Document & Audit Unwired Ansible Roles (`ansible/roles/`):**
+  - [x] Document purpose/status (experimental, superseded, or planned) for roles not wired into `playbook.yaml`: `benchmark_models`, `clamav`, `common-tools`, `ds4`, `ipmi_fan_control`, `kittentts`, `librarian`, `lightweight_auth_proxy`, `nats`, `openworkers`, `pollen`, `postgres`, `semantic_router`, `strix_halo`.
+- [x] **Bootstrap `--cluster-only` & `ipfs` Tag Alignment:**
+  - [x] Decide whether `playbooks/services/ipfs.yaml` should include `core-infra`/`nomad-client` tags so `bootstrap.sh --cluster-only` installs `/usr/local/bin/ipfs` on worker nodes directly (in addition to `ipfs.nomad.j2`'s self-healing `ensure-ipfs` prestart).
 
 ---
 

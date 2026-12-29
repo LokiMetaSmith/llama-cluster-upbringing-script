@@ -6,6 +6,8 @@
 
 - import_playbook: "{{ playbook_dir }}/services/nomad_client.yaml"
 
+- import_playbook: "{{ playbook_dir }}/services/ipfs.yaml"
+
 - import_playbook: "{{ playbook_dir }}/services/app_services.yaml"
   tags: [app_services]
 

@@ -2,9 +2,8 @@ job "radicle" {
   datacenters = ["dc1"]
   type        = "service"
 
-  constraint {
-    attribute = "${attr.unique.hostname}"
-    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  spread {
+    attribute = "${node.unique.id}"
   }
 
   group "radicle-seed" {
@@ -36,7 +35,7 @@ job "radicle" {
 
     volume "radicle_data" {
       type      = "host"
-      source    = "radicle_data"
+      source    = "seaweedfs_radicle_data"
       read_only = false
     }
 

@@ -28,7 +28,7 @@ show_help() {
     echo "This script runs the main Ansible playbook to bootstrap the system."
     echo ""
     echo "Options:"
-    echo "  --cluster-only               Run only cluster upbringing tasks (Host, OS, network, Nomad/Consul)."
+    echo "  --cluster-only               Run only cluster upbringing tasks (Host, OS, mesh, Consul, Docker/containerd, SeaweedFS, Nomad, IPFS)."
     echo "  --build-only                 Run only image/artifact build tasks (container builds, model caching)."
     echo "  --role <role>                Specify the role for this node (all, controller, worker). Default: all."
     echo "  --controller-ip <ip>         Required if --role is 'worker'. IP address of the controller node."
@@ -247,7 +247,7 @@ profile_system() {
     RAW_AVAILABLE_RAM_KB=$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
 
     local PRE_ALLOCATED_RAM_KB=0
-    local CLUSTER_SERVICES=("nomad" "consul" "dockerd" "docker" "containerd" "pipecatapp")
+    local CLUSTER_SERVICES=("nomad" "consul" "dockerd" "docker" "containerd" "pipecatapp" "weed" "ipfs")
     for svc in "${CLUSTER_SERVICES[@]}"; do
         # sum of rss for processes matching name
         local svc_ram
@@ -266,9 +266,14 @@ profile_system() {
     # 2. Disk Calculation
     local RAW_DISK_KB
     RAW_DISK_KB=$(df -k / | awk 'NR==2 {print $4}' 2>/dev/null || echo 0)
+    if mountpoint -q /opt/data 2>/dev/null; then
+        local OPT_DATA_KB
+        OPT_DATA_KB=$(df -k /opt/data | awk 'NR==2 {print $4}' 2>/dev/null || echo 0)
+        RAW_DISK_KB=$((RAW_DISK_KB + OPT_DATA_KB))
+    fi
 
     local PRE_ALLOCATED_DISK_KB=0
-    local CLUSTER_DIRS=("/opt/nomad" "/var/lib/docker" "/opt/pipecatapp")
+    local CLUSTER_DIRS=("/opt/nomad" "/var/lib/docker" "/var/lib/containerd" "/opt/pipecatapp" "/opt/seaweedfs")
     for dir in "${CLUSTER_DIRS[@]}"; do
         if [ -d "$dir" ]; then
             local dir_size
@@ -387,7 +392,7 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
             DO_STATUS=true
             ;;
         --cluster-only)
-            PROCESSED_ARGS+=("--tags" "common,core-infra,docker,nomad,consul,nomad-client,system,system_deps,gpu_setup,tpm_ssh,rsync,sudo,user")
+            PROCESSED_ARGS+=("--tags" "common,core-infra,docker,seaweedfs,nomad,consul,nomad-client,ipfs,system,system_deps,gpu_setup,tpm_ssh,rsync,sudo,user")
             ;;
         --build-only)
             PROCESSED_ARGS+=("--tags" "build,images,models")

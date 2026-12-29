@@ -3,9 +3,8 @@ job "memory-graph" {
   type = "service"
   priority = 80
 
-  constraint {
-    attribute = "${attr.unique.hostname}"
-    value     = "{{ nomad_stateful_host | default('pipecat') }}"
+  spread {
+    attribute = "${node.unique.id}"
   }
 
   group "memory" {
@@ -32,7 +31,7 @@ job "memory-graph" {
 
     volume "memory-data" {
       type      = "host"
-      source    = "memory-data"
+      source    = "seaweedfs_memory_data"
       read_only = false
     }
 

@@ -21,12 +21,17 @@ class MQTTWorldModelClient:
     def _resolve_url(self) -> str:
         if self._explicit_url:
             return self._explicit_url
-        consul_addr = os.getenv(
-            "CONSUL_ADDR",
-            f"http://{os.getenv('CONSUL_HOST', os.getenv('CLUSTER_IP', '127.0.0.1'))}:{os.getenv('CONSUL_PORT', '8500')}",
+        consul_addr = (
+            os.getenv("CONSUL_ADDR")
+            or os.getenv("CONSUL_HTTP_ADDR")
+            or f"http://{os.getenv('CONSUL_HOST', os.getenv('CLUSTER_IP', '127.0.0.1'))}:{os.getenv('CONSUL_PORT', '8500')}"
         ).rstrip("/")
+        headers = {}
+        consul_token = (os.getenv("CONSUL_HTTP_TOKEN") or os.getenv("CONSUL_TOKEN") or "").strip().strip('"').strip("'")
+        if consul_token:
+            headers["X-Consul-Token"] = consul_token
         try:
-            with httpx.Client(timeout=2.0) as client:
+            with httpx.Client(timeout=2.0, headers=headers) as client:
                 resp = client.get(f"{consul_addr}/v1/health/service/world-model-api?passing")
                 if resp.status_code == 200:
                     entries = resp.json()

@@ -6,7 +6,8 @@ Requires=weed-filer.service
 [Service]
 Type=simple
 ExecStartPre=/bin/mkdir -p {{ seaweedfs_mount_dir }}
-ExecStart=/usr/local/bin/weed mount -filer={{ cluster_ip }}:{{ seaweedfs_filer_port }} -dir={{ seaweedfs_mount_dir }} -allowOthers -replication={{ seaweedfs_default_replication }}
+{% set repl = '000' if (ansible_play_hosts | length) < 2 else seaweedfs_default_replication %}
+ExecStart=/usr/local/bin/weed mount -filer={{ cluster_ip | default('127.0.0.1') }}:{{ seaweedfs_filer_port }} -dir={{ seaweedfs_mount_dir }} -allowOthers -replication={{ repl }}
 ExecStopPost=-/bin/fusermount3 -u {{ seaweedfs_mount_dir }}
 Restart=always
 RestartSec=5

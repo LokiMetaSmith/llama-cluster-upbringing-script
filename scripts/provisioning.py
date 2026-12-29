@@ -887,6 +887,7 @@ def print_final_status(args, executed_playbooks):
 
     potential_services = [
         "nomad", "consul", "docker", "headscale",
+        "seaweedfs-redis", "weed-master", "weed-volume", "weed-filer", "weed-mount",
         "provisioning-api", "power-agent", "paddler-balancer",
         "paddler-agent", "librarian", "spacedrive",
         "unified_fs", "tpm-ssh-agent"

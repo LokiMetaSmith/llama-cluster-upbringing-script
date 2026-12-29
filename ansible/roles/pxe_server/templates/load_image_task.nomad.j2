@@ -11,7 +11,14 @@
           "-c",
           <<EOF
           set -e
-          TAR_PATH="/opt/{{ image_tar_name }}.tar"
+          TAR_DIR="/opt"
+          if [ -d /opt/data ]; then
+            TAR_DIR="/opt/data"
+          fi
+          TAR_PATH="$TAR_DIR/{{ image_tar_name }}.tar"
+          if [ ! -s "$TAR_PATH" ] && [ -s "/opt/{{ image_tar_name }}.tar" ]; then
+            TAR_PATH="/opt/{{ image_tar_name }}.tar"
+          fi
 
           # Wait for Docker daemon to be ready on boot before checking/loading images
           for w in $(seq 1 30); do
@@ -51,7 +58,7 @@
           echo "Fetching CID {{ image_cid }} from IPFS gateway..."
           for i in 1 2 3 4 5; do
             rm -f "$TAR_PATH.tmp"
-            if curl -sSf --retry 3 --retry-delay 5 --connect-timeout 15 --speed-time 30 --speed-limit 10240 "http://127.0.0.1:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH.tmp" || curl -sSf --retry 3 --retry-delay 5 --connect-timeout 15 --speed-time 30 --speed-limit 10240 "http://{{ cluster_ip | default('100.64.0.1') }}:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH.tmp"; then
+            if curl -sSf --retry 3 --retry-delay 5 --connect-timeout 5 --speed-time 20 --speed-limit 10240 "http://{{ seed_ipfs_host | default('100.64.0.1') }}:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH.tmp" || curl -sSf --retry 3 --retry-delay 5 --connect-timeout 5 --speed-time 20 --speed-limit 10240 "http://127.0.0.1:{{ ipfs_gateway_port | default(8092) }}/ipfs/{{ image_cid }}" -o "$TAR_PATH.tmp"; then
               if [ -s "$TAR_PATH.tmp" ]; then
                 mv -f "$TAR_PATH.tmp" "$TAR_PATH"
                 echo "Successfully downloaded tarball."

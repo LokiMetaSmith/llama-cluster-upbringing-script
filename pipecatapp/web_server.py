@@ -2141,11 +2141,19 @@ async def api_docs_search(
 def _get_or_create_world_model():
     wm = getattr(app.state, "world_model", None)
     if wm is None:
-        try:
-            from pipecatapp.local_world_model import LocalWorldModel
-        except ImportError:
-            from local_world_model import LocalWorldModel  # type: ignore[no-redef]
-        wm = LocalWorldModel()
+        mode = os.getenv("WORLD_MODEL_MODE", "distributed").lower()
+        if mode != "local":
+            try:
+                from pipecatapp.mqtt_world_model_client import MQTTWorldModelClient
+            except ImportError:
+                from mqtt_world_model_client import MQTTWorldModelClient  # type: ignore[no-redef]
+            wm = MQTTWorldModelClient()
+        else:
+            try:
+                from pipecatapp.local_world_model import LocalWorldModel
+            except ImportError:
+                from local_world_model import LocalWorldModel  # type: ignore[no-redef]
+            wm = LocalWorldModel()
         app.state.world_model = wm
     return wm
 

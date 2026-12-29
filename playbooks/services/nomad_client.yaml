@@ -13,3 +13,6 @@
         nomad_server_join:
           enabled: true
           server_address: "{{ controller_ip | default('127.0.0.1') }}"
+    - name: Include Nomad containerd driver role
+      ansible.builtin.include_role:
+        name: nomad_driver_containerd

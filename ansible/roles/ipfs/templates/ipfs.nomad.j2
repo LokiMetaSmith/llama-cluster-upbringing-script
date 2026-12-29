@@ -35,16 +35,21 @@ job "ipfs" {
         sidecar = false
       }
 
+      env {
+        HOME = "/root"
+      }
+
       config {
         command = "/bin/bash"
         args = [
           "-c",
           <<EOF
 set -e
+export HOME=/root
 TARGET_USER="{{ target_user | default('pipecatapp') }}"
 REPO_DIR="/opt/unified_fs_backend/ipfs/${node.unique.name}"
 
-if [ ! -x /usr/local/bin/ipfs ] || ! /usr/local/bin/ipfs --version >/dev/null 2>&1; then
+if [ ! -x /usr/local/bin/ipfs ] || ! HOME=/root /usr/local/bin/ipfs --version >/dev/null 2>&1; then
   echo "Installing kubo v0.41.0..."
   TMP_DIR=$(mktemp -d)
   if curl -sSfL --connect-timeout 10 --max-time 60 "http://{{ cluster_ip | default('100.64.0.1') }}:{{ ipfs_gateway_port | default(8092) }}/ipfs/QmajQfzJ9ndcmNuH91y5kvoX6LwmioXJAc8Atq4g1wU4Uw" -o "$TMP_DIR/ipfs" && [ -s "$TMP_DIR/ipfs" ]; then
@@ -61,12 +66,29 @@ if ! id "$TARGET_USER" >/dev/null 2>&1; then
   useradd -m -s /bin/bash "$TARGET_USER" || true
 fi
 
+pkill -u "$TARGET_USER" -f '^/usr/local/bin/ipfs daemon' 2>/dev/null || true
+for w in 1 2 3 4 5; do
+  pgrep -u "$TARGET_USER" -f '^/usr/local/bin/ipfs daemon' >/dev/null 2>&1 || break
+  sleep 1
+done
+pkill -9 -u "$TARGET_USER" -f '^/usr/local/bin/ipfs daemon' 2>/dev/null || true
+
 mkdir -p "$REPO_DIR"
 chown -R "$TARGET_USER:$TARGET_USER" "$REPO_DIR"
 
 if [ ! -f "$REPO_DIR/config" ]; then
   echo "Initializing IPFS repo at $REPO_DIR..."
-  su -s /bin/bash "$TARGET_USER" -c "IPFS_PATH='$REPO_DIR' /usr/local/bin/ipfs init --profile=server"
+  su -s /bin/bash "$TARGET_USER" -c "IPFS_PATH='$REPO_DIR' HOME='$REPO_DIR' /usr/local/bin/ipfs init --profile=server,local-discovery"
+fi
+
+rm -f "$REPO_DIR/repo.lock" "$REPO_DIR/api"
+if ! grep -q '"/ip4/0.0.0.0/tcp/{{ ipfs_gateway_port | default(8092) }}"' "$REPO_DIR/config" || ! grep -q '"/ip4/0.0.0.0/tcp/{{ ipfs_api_port | default(5001) }}"' "$REPO_DIR/config"; then
+  su -s /bin/bash "$TARGET_USER" -c "
+    export IPFS_PATH='$REPO_DIR' HOME='$REPO_DIR'
+    /usr/local/bin/ipfs config profile apply local-discovery >/dev/null 2>&1 || true
+    /usr/local/bin/ipfs config Addresses.Gateway '/ip4/0.0.0.0/tcp/{{ ipfs_gateway_port | default(8092) }}'
+    /usr/local/bin/ipfs config Addresses.API '/ip4/0.0.0.0/tcp/{{ ipfs_api_port | default(5001) }}'
+  "
 fi
 EOF
         ]
@@ -91,7 +113,7 @@ EOF
         command = "/bin/bash"
         args = [
           "-c",
-          "pkill -9 -u {{ target_user | default('pipecatapp') }} -f '^/usr/local/bin/ipfs daemon' || true; rm -f /opt/unified_fs_backend/ipfs/${node.unique.name}/repo.lock /opt/unified_fs_backend/ipfs/${node.unique.name}/api; exec /usr/local/bin/ipfs daemon --enable-gc --migrate"
+          "rm -f /opt/unified_fs_backend/ipfs/${node.unique.name}/repo.lock /opt/unified_fs_backend/ipfs/${node.unique.name}/api; exec /usr/local/bin/ipfs daemon --enable-gc --migrate"
         ]
       }
 
@@ -109,6 +131,51 @@ EOF
       resources {
         cpu    = 500
         memory = 1024
+      }
+    }
+
+    task "connect-cluster-swarm" {
+      driver = "raw_exec"
+      lifecycle {
+        hook    = "poststart"
+        sidecar = false
+      }
+
+      env {
+        HOME = "/root"
+      }
+
+      config {
+        command = "/bin/bash"
+        args = [
+          "-c",
+          <<EOF
+export HOME=/root
+API_PORT="{{ ipfs_api_port | default(5001) }}"
+SWARM_PORT="{{ ipfs_swarm_port | default(4001) }}"
+SEED_HOST="{{ seed_ipfs_host | default('100.64.0.1') }}"
+
+LOCAL_ID=""
+for i in $(seq 1 20); do
+  LOCAL_ID=$(curl -sS -X POST "http://127.0.0.1:$API_PORT/api/v0/id" 2>/dev/null | sed -n 's/.*"ID":"\([^"]*\)".*/\1/p' | head -n1 || true)
+  if [ -n "$LOCAL_ID" ]; then
+    break
+  fi
+  sleep 1
+done
+
+SEED_ID=$(curl -sS -X POST --connect-timeout 5 "http://$SEED_HOST:$API_PORT/api/v0/id" 2>/dev/null | sed -n 's/.*"ID":"\([^"]*\)".*/\1/p' | head -n1 || true)
+if [ -n "$SEED_ID" ] && [ "$SEED_ID" != "$LOCAL_ID" ]; then
+  /usr/local/bin/ipfs --api="/ip4/127.0.0.1/tcp/$API_PORT" swarm connect "/ip4/$SEED_HOST/tcp/$SWARM_PORT/p2p/$SEED_ID" || true
+fi
+exit 0
+EOF
+        ]
+      }
+
+      resources {
+        cpu    = 50
+        memory = 64
       }
     }
   }

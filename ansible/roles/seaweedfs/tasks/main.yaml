@@ -54,8 +54,12 @@
     - "{{ seaweedfs_mount_dir }}"
   become: yes
 
+- name: Resolve effective Redis host for SeaweedFS filer
+  ansible.builtin.set_fact:
+    seaweedfs_effective_redis_host: "{{ (cluster_ip | default('127.0.0.1')) if ((ansible_play_hosts | length) == 1) else seaweedfs_redis_host }}"
+
 - name: Configure dedicated Redis metadata store for SeaweedFS filer
-  when: cluster_ip | default('') == seaweedfs_redis_host
+  when: (cluster_ip | default('') == seaweedfs_redis_host) or ((ansible_play_hosts | length) == 1)
   become: yes
   block:
     - name: Install redis-server
@@ -151,4 +155,5 @@
     mode: '0777'
   loop: "{{ seaweedfs_shared_subdirs }}"
   become: yes
-  when: not ansible_check_mode and inventory_hostname == 'pipecat'
+  run_once: true
+  when: not ansible_check_mode

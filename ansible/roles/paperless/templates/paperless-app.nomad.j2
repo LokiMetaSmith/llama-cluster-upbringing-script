@@ -33,7 +33,7 @@ job "paperless-app" {
     volume "paperless_media" {
       type      = "host"
       read_only = false
-      source    = "paperless_media"
+      source    = "seaweedfs_paperless_media"
     }
 
     volume "paperless_export" {
@@ -45,7 +45,7 @@ job "paperless-app" {
     volume "paperless_consume" {
       type      = "host"
       read_only = false
-      source    = "paperless_consume"
+      source    = "seaweedfs_paperless_consume"
     }
 
     network {
@@ -108,14 +108,14 @@ job "paperless-app" {
 
       template {
         data = <<EOH
-{{ "{{" }} range service "paperless-redis" {{ "}}" }}
+{{ "{{" }} if service "paperless-redis" {{ "}}" }}{{ "{{" }} with index (service "paperless-redis") 0 {{ "}}" }}
 PAPERLESS_REDIS="redis://{{ "{{" }} .Address {{ "}}" }}:{{ "{{" }} .Port {{ "}}" }}"
-{{ "{{" }} end {{ "}}" }}
+{{ "{{" }} end {{ "}}" }}{{ "{{" }} end {{ "}}" }}
 
-{{ "{{" }} range service "paperless-db" {{ "}}" }}
+{{ "{{" }} if service "paperless-db" {{ "}}" }}{{ "{{" }} with index (service "paperless-db") 0 {{ "}}" }}
 PAPERLESS_DBHOST="{{ "{{" }} .Address {{ "}}" }}"
 PAPERLESS_DBPORT="{{ "{{" }} .Port {{ "}}" }}"
-{{ "{{" }} end {{ "}}" }}
+{{ "{{" }} end {{ "}}" }}{{ "{{" }} end {{ "}}" }}
 EOH
         destination = "secrets/paperless.env"
         env         = true

@@ -136,7 +136,6 @@ def run_mqtt_client():
     if MQTT_CA_CERT and os.path.exists(MQTT_CA_CERT):
         logger.info(f"Configuring TLS with CA={MQTT_CA_CERT}")
         client.tls_set(ca_certs=MQTT_CA_CERT, certfile=MQTT_CLIENT_CERT, keyfile=MQTT_CLIENT_KEY)
-        client.tls_insecure_set(True) # In case hostname doesn't match CN exactly on tailscale IP
 
     max_retries = 50
     retry_delay = 5  # seconds

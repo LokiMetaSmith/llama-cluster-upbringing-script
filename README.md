@@ -152,7 +152,12 @@ method for getting started.
    - `--home-assistant-debug`: Enable debug mode for Home Assistant integrations.
    - `--watch <target>`: Pause for inspection after the specified target (task/role) completes.
 
-This single node is now ready to be used as a standalone conversational AI agent. It can also serve as the primary "seed" node for a larger cluster. To expand your cluster, see the advanced guide below.
+This single node is now ready to be used as a standalone conversational AI agent. It can also serve as the primary "seed" node for a larger cluster:
+
+- **1-Node MVP to Multi-Node Expansion:** `./bootstrap.sh` (and `./bootstrap.sh --cluster-only`) provisions the Tailscale/Headscale mesh, Consul (with ACL token persistence), SeaweedFS shared POSIX storage (`/mnt/seaweedfs` with dynamic `000` -> `010` replication), Nomad (with `spread` scheduling, `120s` heartbeat grace, and `containerd-driver`), self-healing IPFS (`8092`/`5001`), the World Model (`/api/world-model/state`), and Ask Ternlight (`/api/docs/search`).
+- **Cluster References:** See [`docs/SEAWEEDFS_STORAGE.md`](docs/SEAWEEDFS_STORAGE.md) for distributed storage details and [`docs/CLUSTER_SERVICES.md`](docs/CLUSTER_SERVICES.md) for all service ports, health checks, and task groups.
+
+To expand your cluster, see the advanced guide below.
 
 ## 4. Advanced: Multi-Node Cluster Provisioning & Lifecycle Management
 

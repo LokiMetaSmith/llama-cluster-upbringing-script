@@ -292,6 +292,14 @@
   tags:
     - nomad
 
+- name: Check for SeaweedFS shared mount directory
+  ansible.builtin.stat:
+    path: /mnt/seaweedfs/homebox_data
+  register: seaweedfs_mount_stat
+  tags:
+    - nomad
+    - nomad-client
+
 - name: Deploy Nomad server configuration for controller nodes
   ansible.builtin.template:
     src: server.hcl.j2

@@ -82,6 +82,12 @@ def test_local_world_model_refresh_state_nomad_and_consul(tmp_path, monkeypatch)
                 "svc-1": {"Service": "pipecat-app"},
                 "svc-2": {"Service": "security-agent"},
             }
+        elif url.endswith("/v1/health/state/any"):
+            resp.status_code = 200
+            resp.json.return_value = [
+                {"ServiceID": "svc-1", "ServiceName": "pipecat-app", "Status": "passing", "Node": "pipecat"},
+                {"ServiceID": "svc-2", "ServiceName": "security-agent", "Status": "critical", "Node": "pipecat"},
+            ]
         elif url.endswith("/v1/health/state/critical"):
             resp.json.return_value = [{"ServiceName": "security-agent"}]
         return resp
@@ -156,3 +162,92 @@ def test_world_model_tool_and_api_routes(tmp_path, monkeypatch):
     body = r.json()
     assert body["state"]["locations"][0]["name"] == "Site Alpha"
     assert "Site Alpha" in body["summary"]
+
+
+def test_local_world_model_node_detail_and_client_stats(tmp_path, monkeypatch):
+    _reset_local_world_model()
+    onto = tmp_path / "ontology.yaml"
+    onto.write_text("locations: []\n")
+    monkeypatch.setenv("ONTOLOGY_PATH", str(onto))
+    monkeypatch.setenv("NOMAD_ADDR", "http://127.0.0.1:4646")
+    monkeypatch.setenv("CONSUL_HTTP_ADDR", "http://127.0.0.1:8500")
+    monkeypatch.setenv("CONSUL_HTTP_TOKEN", "test-consul-token")
+
+    wm = LocalWorldModel()
+    wm.mqtt_client = None
+
+    def fake_get(url, **kwargs):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status = MagicMock()
+        if url.endswith("/v1/nodes"):
+            resp.json.return_value = [
+                {"ID": "n1", "Name": "pipecat-18n693", "Status": "ready", "Address": "100.64.0.3"}
+            ]
+        elif url.endswith("/v1/node/n1"):
+            resp.json.return_value = {
+                "ID": "n1",
+                "NodeResources": {
+                    "Cpu": {"CpuShares": 54400},
+                    "Memory": {"MemoryMB": 32028},
+                    "Disk": {"DiskMB": 800000},
+                },
+            }
+        elif url.endswith("/v1/client/stats"):
+            resp.json.return_value = {
+                "CPU": [{"Idle": 90.0}, {"Idle": 80.0}],
+                "Memory": {"Total": 1000 * 1024 * 1024, "Used": 250 * 1024 * 1024},
+                "DiskStats": [{"UsedPercent": 12.5}],
+            }
+        elif url.endswith("/v1/allocations"):
+            resp.json.return_value = []
+        elif url.endswith("/v1/health/state/any"):
+            resp.json.return_value = []
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.get.side_effect = fake_get
+
+    with patch("pipecatapp.local_world_model.httpx.Client", return_value=mock_client):
+        wm.refresh_state()
+
+    nodes = wm.get_available_compute()
+    assert len(nodes) == 1
+    assert nodes[0].resources["cpu_mhz"] == 54400
+    assert nodes[0].resources["memory_mb"] == 32028
+    assert nodes[0].resources["cpu_percent"] == 15.0
+    assert nodes[0].resources["memory_percent"] == 25.0
+    assert nodes[0].resources["disk_used_percent"] == 12.5
+    summary = wm.get_context_summary()
+    assert "cpu_used=15.0%" in summary
+    assert "mem_used=25.0%" in summary
+
+
+def test_mqtt_world_model_client_sends_consul_token(tmp_path, monkeypatch):
+    _reset_local_world_model()
+    onto = tmp_path / "ontology.yaml"
+    onto.write_text("locations: []\n")
+    monkeypatch.setenv("ONTOLOGY_PATH", str(onto))
+    monkeypatch.delenv("WORLD_MODEL_URL", raising=False)
+    monkeypatch.setenv("CONSUL_HTTP_ADDR", "http://100.64.0.1:8500")
+    monkeypatch.setenv("CONSUL_HTTP_TOKEN", "secret-token")
+
+    captured_headers = {}
+
+    def fake_client_factory(**kwargs):
+        captured_headers.update(kwargs.get("headers") or {})
+        m = MagicMock()
+        m.__enter__.return_value = m
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = [{"Service": {"Address": "100.64.0.1", "Port": 22667}}]
+        m.get.return_value = resp
+        return m
+
+    wm = MQTTWorldModelClient()
+    with patch("pipecatapp.mqtt_world_model_client.httpx.Client", side_effect=fake_client_factory):
+        url = wm._resolve_url()
+
+    assert url == "http://100.64.0.1:22667"
+    assert captured_headers.get("X-Consul-Token") == "secret-token"

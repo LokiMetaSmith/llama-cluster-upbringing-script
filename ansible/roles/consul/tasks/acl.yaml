@@ -163,3 +163,68 @@
   when: "'controller_nodes' in groups and groups['controller_nodes'] | length > 0"
   run_once: true
   delegate_to: "{{ groups['controller_nodes'][0] }}"
+
+- name: Provision Consul agent ACL policy and token
+  block:
+    - name: Create consul-agent ACL policy file
+      copy:
+        content: |
+          node_prefix "" {
+            policy = "write"
+          }
+          service_prefix "" {
+            policy = "write"
+          }
+        dest: "{{ consul_config_dir }}/policies/consul-agent-policy.hcl"
+        mode: '0600'
+      become: yes
+
+    - name: Apply consul-agent Consul ACL policy
+      command: "consul acl policy create -name consul-agent-policy -rules @{{ consul_config_dir }}/policies/consul-agent-policy.hcl -token-file {{ consul_config_dir }}/management_token"
+      register: agent_policy_result
+      failed_when: agent_policy_result.rc != 0 and 'already exists' not in agent_policy_result.stderr
+      changed_when: agent_policy_result.rc == 0
+      become: yes
+
+    - name: Create and store Consul agent ACL token
+      shell: |
+        set -e
+        TOKEN_VAL=$(consul acl token create -description "Consul agent anti-entropy token" -policy-name consul-agent-policy -token-file "{{ consul_config_dir }}/management_token" -format json | python3 -c "import sys,json; print(json.load(sys.stdin)['SecretID'])")
+        printf '%s' "$TOKEN_VAL" > "{{ consul_config_dir }}/agent_token"
+        chmod 0600 "{{ consul_config_dir }}/agent_token"
+      args:
+        creates: "{{ consul_config_dir }}/agent_token"
+      become: yes
+  when: "'controller_nodes' in groups and groups['controller_nodes'] | length > 0"
+  run_once: true
+  delegate_to: "{{ groups['controller_nodes'][0] }}"
+
+- name: Apply Consul agent ACL token to local agent
+  block:
+    - name: Read Consul management token from first controller
+      slurp:
+        src: "{{ consul_config_dir }}/management_token"
+      register: consul_mgmt_token_slurp
+      delegate_to: "{{ groups['controller_nodes'][0] }}"
+      run_once: true
+      become: yes
+
+    - name: Read Consul agent token from first controller
+      slurp:
+        src: "{{ consul_config_dir }}/agent_token"
+      register: consul_agent_token_slurp
+      delegate_to: "{{ groups['controller_nodes'][0] }}"
+      run_once: true
+      become: yes
+
+    - name: Set local Consul agent ACL token via HTTP API
+      uri:
+        url: "http://{{ cluster_ip | default('127.0.0.1') }}:{{ consul_http_port | default(8500) }}/v1/agent/token/agent"
+        method: PUT
+        headers:
+          X-Consul-Token: "{{ consul_mgmt_token_slurp.content | b64decode | trim }}"
+        body_format: json
+        body:
+          Token: "{{ consul_agent_token_slurp.content | b64decode | trim }}"
+        status_code: 200
+  when: "'controller_nodes' in groups and groups['controller_nodes'] | length > 0"
