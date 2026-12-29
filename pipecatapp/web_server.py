@@ -1395,6 +1395,61 @@ async def get_cluster_machines_history(
     )
 
 
+_STORAGE_CACHE_TTL = 10.0
+_storage_cache: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _read_merged_vault_summary() -> Dict[str, Any]:
+    """Read local HouseholdVault summary or fall back to merged ClusterVaultRegistry."""
+    try:
+        from pipecatapp.household_vault import HouseholdVault, ClusterVaultRegistry
+    except ImportError:
+        from household_vault import HouseholdVault, ClusterVaultRegistry  # type: ignore[no-redef]
+
+    vault = HouseholdVault()
+    try:
+        summary = vault.get_summary()
+    finally:
+        vault.close()
+    if not summary.get("unique_objects"):
+        merged = ClusterVaultRegistry().get_merged_summary()
+        if merged.get("unique_objects"):
+            return merged
+    return summary
+
+
+@app.get(
+    "/api/cluster/storage",
+    summary="Get Cluster File Storage Placement and Congestion Telemetry",
+    tags=["System"],
+)
+async def get_cluster_storage(
+    force: bool = False,
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Return per-node disk, SeaweedFS, IPFS, Nomad HostVolume, and HouseholdVault storage telemetry."""
+    now = time.time()
+    if not force and _storage_cache["data"] is not None and (now - _storage_cache["ts"]) < _STORAGE_CACHE_TTL:
+        return JSONResponse(content=_storage_cache["data"])
+
+    try:
+        from pipecatapp.cluster_storage import collect_cluster_storage
+    except ImportError:
+        from cluster_storage import collect_cluster_storage  # type: ignore[no-redef]
+
+    cluster_ip = os.getenv("CLUSTER_IP", os.getenv("CONSUL_HOST", "100.64.0.1"))
+    payload = await collect_cluster_storage(
+        nomad_get_fn=_nomad_api_get,
+        http_client=service_discovery_client,
+        vault_summary_fn=_read_merged_vault_summary,
+        cluster_ip=cluster_ip,
+    )
+    _storage_cache["ts"] = time.time()
+    _storage_cache["data"] = payload
+    return JSONResponse(content=payload)
+
+
 @app.get(
     "/api/self-improve/status",
     summary="Get Self-Improve Loops Status",

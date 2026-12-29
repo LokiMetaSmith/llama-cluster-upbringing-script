@@ -158,7 +158,7 @@
             color: #ffffff;
             border-color: #2ea043;
         }
-        #machine-grid-panel {
+        #machine-grid-panel, #file-storage-panel {
             position: fixed;
             inset: 0;
             z-index: 30;
@@ -170,7 +170,49 @@
             padding: 58px 24px 28px;
             box-sizing: border-box;
         }
-        #machine-grid-panel.active { display: block; }
+        #machine-grid-panel.active, #file-storage-panel.active { display: block; }
+        .fs-kpis {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .fs-kpi {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 10px 12px;
+        }
+        .fs-kpi-label { font-size: 11px; color: #8b949e; text-transform: uppercase; }
+        .fs-kpi-val { font-size: 16px; font-weight: bold; color: #f0f6fc; margin-top: 4px; }
+        .fs-alerts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+        .fs-alert {
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            border: 1px solid #30363d;
+            background: #161b22;
+        }
+        .fs-alert-congested { border-color: #da3633; background: rgba(218, 54, 51, 0.14); color: #ff7b72; }
+        .fs-alert-elevated { border-color: #9e6a03; background: rgba(210, 153, 34, 0.14); color: #e3b341; }
+        .fs-alert-ok { border-color: #238636; background: rgba(35, 134, 54, 0.14); color: #7ee787; }
+        .fs-slice-ipfs { background: #8957e5; }
+        .fs-slice-seaweedfs { background: #1f6feb; }
+        .fs-slice-local { background: #9e6a03; }
+        .fs-slice-free { background: #21262d; color: #8b949e; }
+        .fs-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        .fs-table th, .fs-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #21262d; }
+        .fs-table th { color: #8b949e; font-weight: normal; text-transform: uppercase; font-size: 10px; }
+        .fs-pill {
+            display: inline-block;
+            font-size: 10px;
+            padding: 1px 6px;
+            border-radius: 10px;
+            margin: 2px 3px 2px 0;
+            border: 1px solid #30363d;
+        }
+        .fs-pill-shared { background: rgba(31, 111, 235, 0.2); border-color: #388bfd; color: #79c0ff; }
+        .fs-pill-local { background: rgba(158, 106, 3, 0.2); border-color: #9e6a03; color: #e3b341; }
         .mg-toolbar {
             display: flex;
             flex-wrap: wrap;
@@ -290,10 +332,11 @@
 
     <canvas id="canvas"></canvas>
 
-    <!-- View Switcher: Mesh Graph vs Machine Grid & Resource Treemap -->
+    <!-- View Switcher: Mesh Graph vs Machine Grid vs File Storage -->
     <div id="cluster-view-tabs" role="tablist" aria-label="Cluster visualization views">
         <button id="tab-mesh" type="button" class="active" role="tab" aria-selected="true" onclick="switchClusterView('mesh')">Mesh Graph</button>
         <button id="tab-machines" type="button" role="tab" aria-selected="false" onclick="switchClusterView('machines')">Machine Grid</button>
+        <button id="tab-storage" type="button" role="tab" aria-selected="false" onclick="switchClusterView('storage')">File Storage</button>
         <button type="button" onclick="window.open('/portal', '_blank')">PC Portal</button>
     </div>
 
@@ -316,10 +359,80 @@
                 <button type="button" onclick="spiderPingAll()" style="margin-left:6px; border-color:#388bfd; color:#79c0ff;">Spider Ping All</button>
                 <a id="mg-prom-link" href="http://100.64.0.1:9090" target="_blank" rel="noopener noreferrer">Prometheus ↗</a>
                 <a id="mg-graf-link" href="http://100.64.0.1:3000" target="_blank" rel="noopener noreferrer">Grafana ↗</a>
+                <button type="button" onclick="switchClusterView('storage')" style="border-color:#2ea043; color:#7ee787;">File Storage →</button>
                 <a href="/monitor">Monitor</a>
             </div>
         </div>
         <div id="mg-grid" class="mg-grid"></div>
+    </div>
+
+    <!-- File Storage & Congestion View -->
+    <div id="file-storage-panel" aria-label="Cluster File Storage and Congestion View">
+        <div class="mg-toolbar">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="color:#58a6ff; font-size:13px;">CLUSTER FILE STORAGE &amp; CONGESTION</strong>
+                <span id="fs-summary-line" style="color:#8b949e;">Probing cluster disks, SeaweedFS, IPFS, and HouseholdVault...</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <button type="button" onclick="loadClusterStorage(true)" style="border-color:#388bfd; color:#79c0ff;">Refresh</button>
+                <a href="/portal">Swarm Portal</a>
+                <a href="/monitor?tab=partner">Partner Monitor</a>
+            </div>
+        </div>
+
+        <div id="fs-kpis" class="fs-kpis"></div>
+        <div id="fs-alerts" class="fs-alerts"></div>
+
+        <div id="fs-node-grid" class="mg-grid" style="margin-bottom: 18px;"></div>
+
+        <div class="mg-grid" style="margin-bottom: 18px;">
+            <div class="mg-card">
+                <div class="mg-card-header">
+                    <div>
+                        <strong style="font-size:13px;color:#f0f6fc;">SeaweedFS Shared Directories &amp; Volume Replicas</strong>
+                        <div id="fs-sw-meta" style="font-size:11px;color:#8b949e;margin-top:2px;">Loading SeaweedFS topology...</div>
+                    </div>
+                </div>
+                <div id="fs-sw-dirs" style="margin-bottom:12px;"></div>
+                <div id="fs-sw-vols"></div>
+            </div>
+
+            <div class="mg-card">
+                <div class="mg-card-header">
+                    <div>
+                        <strong style="font-size:13px;color:#f0f6fc;">HouseholdVault Storage &amp; Staged Downloads Congestion</strong>
+                        <div id="fs-vault-meta" style="font-size:11px;color:#8b949e;margin-top:2px;">Loading companion vault summary...</div>
+                    </div>
+                </div>
+                <div id="fs-vault-treemap" class="mg-treemap" style="height:170px; margin-bottom:12px;"></div>
+                <div id="fs-vault-staged"></div>
+            </div>
+        </div>
+
+        <div class="mg-card">
+            <div class="mg-card-header" style="flex-wrap:wrap;">
+                <div>
+                    <strong style="font-size:13px;color:#f0f6fc;">Where Is What Stored? (Swarm File Placement Explorer)</strong>
+                    <div style="font-size:11px;color:#8b949e;margin-top:2px;">Search across synced companion machines and verify SeaweedFS Swarm replication status.</div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                    <input id="fs-search-input" type="text" placeholder="Search filename, path, or tag..." onkeydown="if(event.key==='Enter') searchStorageCatalog()" style="background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:4px 8px;font-size:11px;width:220px;font-family:inherit;">
+                    <select id="fs-search-cat" onchange="searchStorageCatalog()" style="background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:4px 8px;font-size:11px;font-family:inherit;">
+                        <option value="">All categories</option>
+                        <option value="archives">archives</option>
+                        <option value="media">media</option>
+                        <option value="packages">packages</option>
+                        <option value="documents">documents</option>
+                        <option value="notes">notes</option>
+                        <option value="code">code</option>
+                        <option value="images">images</option>
+                        <option value="other">other</option>
+                    </select>
+                    <button type="button" onclick="searchStorageCatalog()" style="background:#1f6feb;border:1px solid #388bfd;color:#fff;border-radius:4px;padding:4px 10px;font-size:11px;cursor:pointer;font-family:inherit;">Search</button>
+                </div>
+            </div>
+            <div id="fs-search-results" style="margin-top:8px;"></div>
+        </div>
     </div>
 
     <!-- Accessible shadow container for keyboard-only users to discover and navigate nodes -->
@@ -1495,19 +1608,30 @@
         let mgMachinesData = null;
         let mgHistoryData = null;
         let mgRefreshTimer = null;
+        let fsStorageData = null;
+        let fsRefreshTimer = null;
 
         function switchClusterView(view) {
             mgActiveView = view;
             document.getElementById('tab-mesh').classList.toggle('active', view === 'mesh');
             document.getElementById('tab-machines').classList.toggle('active', view === 'machines');
+            document.getElementById('tab-storage').classList.toggle('active', view === 'storage');
             document.getElementById('tab-mesh').setAttribute('aria-selected', String(view === 'mesh'));
             document.getElementById('tab-machines').setAttribute('aria-selected', String(view === 'machines'));
+            document.getElementById('tab-storage').setAttribute('aria-selected', String(view === 'storage'));
             document.getElementById('machine-grid-panel').classList.toggle('active', view === 'machines');
+            document.getElementById('file-storage-panel').classList.toggle('active', view === 'storage');
             if (view === 'machines') {
                 loadMachineGrid();
                 if (!mgRefreshTimer) mgRefreshTimer = setInterval(() => {
                     if (mgActiveView === 'machines' && !document.hidden) loadMachineGrid();
                 }, 10000);
+            } else if (view === 'storage') {
+                loadClusterStorage(false);
+                searchStorageCatalog();
+                if (!fsRefreshTimer) fsRefreshTimer = setInterval(() => {
+                    if (mgActiveView === 'storage' && !document.hidden) loadClusterStorage(false);
+                }, 15000);
             }
         }
 
@@ -1691,6 +1815,195 @@
                 setTimeout(() => spiderPingNode(m.id), idx * 260);
             });
         }
+
+        function fmtStorageBytes(bytes) {
+            const n = Number(bytes || 0);
+            if (!n) return '0 B';
+            const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+            const idx = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+            return (n / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1) + ' ' + units[idx];
+        }
+
+        async function loadClusterStorage(force) {
+            try {
+                const apiKey = localStorage.getItem('api_key') || '';
+                const headers = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+                const res = await fetch(`/api/cluster/storage${force ? '?force=1' : ''}`, { headers });
+                if (!res.ok) return;
+                fsStorageData = await res.json();
+                renderFileStorageView(fsStorageData);
+            } catch (err) {
+                console.warn('Cluster storage fetch failed:', err);
+            }
+        }
+
+        function renderFileStorageView(payload) {
+            const s = payload.summary || {};
+            const nodes = payload.nodes || [];
+            const alerts = payload.alerts || [];
+            const sw = payload.seaweedfs || {};
+            const vault = payload.vault || {};
+
+            document.getElementById('fs-summary-line').textContent =
+                `${nodes.length} nodes · ${fmtStorageBytes(s.used_disk_bytes)} / ${fmtStorageBytes(s.total_disk_bytes)} used (${s.used_disk_pct || 0}%) · ${s.alert_count || 0} congestion alerts`;
+
+            document.getElementById('fs-kpis').innerHTML = [
+                { label: 'Cluster Disk Used', val: `${fmtStorageBytes(s.used_disk_bytes)} / ${fmtStorageBytes(s.total_disk_bytes)} (${s.used_disk_pct || 0}%)` },
+                { label: 'SeaweedFS Physical / Slots', val: `${fmtStorageBytes(s.seaweedfs_physical_bytes)} · ${(s.seaweedfs_max_slots || 0) - (s.seaweedfs_free_slots || 0)}/${s.seaweedfs_max_slots || 0} vols (rep ${escapeHtmlCluster(s.seaweedfs_replication || '010')})` },
+                { label: 'IPFS Cluster Repo', val: fmtStorageBytes(s.ipfs_total_bytes) },
+                { label: 'HouseholdVault Catalog', val: `${s.vault_unique_objects || 0} files · ${fmtStorageBytes(s.vault_unique_bytes)} (${s.vault_replicated_objects || 0} replicated)` },
+                { label: 'Congestion Status', val: `${s.congested_nodes || 0} congested · ${s.elevated_nodes || 0} elevated` },
+            ].map(k => `<div class="fs-kpi"><div class="fs-kpi-label">${escapeHtmlCluster(k.label)}</div><div class="fs-kpi-val">${escapeHtmlCluster(k.val)}</div></div>`).join('');
+
+            document.getElementById('fs-alerts').innerHTML = alerts.length
+                ? alerts.map(a => `<div class="fs-alert fs-alert-${a.severity === 'congested' ? 'congested' : 'elevated'}"><strong>${escapeHtmlCluster(String(a.severity || '').toUpperCase())}:</strong> ${escapeHtmlCluster(a.message)}</div>`).join('')
+                : '<div class="fs-alert fs-alert-ok">No disk, quota, or SeaweedFS slot congestion detected across the cluster.</div>';
+
+            document.getElementById('fs-node-grid').innerHTML = nodes.map(n => {
+                const d = n.disk || {};
+                const ipfs = n.ipfs || {};
+                const swNode = n.seaweedfs || {};
+                const cong = n.congestion || {};
+                const vols = n.volumes || {};
+                const badgeCls = cong.level === 'congested' ? 'mg-badge-warn' : (cong.level === 'elevated' ? 'mg-badge-warn' : 'mg-badge-ok');
+                const diskColor = d.used_pct >= 85 ? '#f85149' : (d.used_pct >= 65 ? '#d29922' : '#3fb950');
+
+                const totalB = Math.max(d.total_bytes || 1, 1);
+                const sliceItems = (n.slices || []).filter(sl => (sl.bytes || 0) > 0).map(sl => ({
+                    ...sl,
+                    value: Math.max(sl.bytes, Math.round(totalB * 0.008)),
+                }));
+                const rects = layoutTreemap(sliceItems, 0, 0, 100, 100);
+                const tilesHtml = rects.map(r => {
+                    const showText = r.w > 12 && r.h > 14;
+                    const pct = Math.round(((r.bytes || 0) / totalB) * 100);
+                    return `<div class="mg-tile fs-slice-${escapeHtmlCluster(r.id)}" title="${escapeHtmlCluster(r.label)}: ${fmtStorageBytes(r.bytes)} (${pct}%)" style="left:${r.x}%;top:${r.y}%;width:${r.w}%;height:${r.h}%;">${showText ? `<div><strong>${escapeHtmlCluster(r.label)}</strong></div><div style="opacity:.85">${fmtStorageBytes(r.bytes)}</div>` : ''}</div>`;
+                }).join('');
+
+                const sharedPills = (vols.shared || []).map(v => `<span class="fs-pill fs-pill-shared" title="${escapeHtmlCluster(v.path)}">${escapeHtmlCluster(v.name)}</span>`).join('');
+                const localPills = (vols.local || []).filter(v => !v.is_system_mount).slice(0, 12).map(v => `<span class="fs-pill fs-pill-local" title="${escapeHtmlCluster(v.path)}">${escapeHtmlCluster(v.name)}</span>`).join('');
+                const extraLocal = Math.max(0, (vols.local_data_count || 0) - 12);
+
+                return `<div class="mg-card">
+                    <div class="mg-card-header">
+                        <div>
+                            <strong style="font-size:14px;color:#f0f6fc;">${escapeHtmlCluster(n.name)}</strong>
+                            <span class="mg-badge ${badgeCls}">${escapeHtmlCluster(cong.level || 'healthy')}</span>
+                            <div style="font-size:11px;color:#8b949e;margin-top:2px;">${escapeHtmlCluster(n.ip)} · ${escapeHtmlCluster(d.device || 'root')} · ${fmtStorageBytes(d.free_bytes)} free</div>
+                        </div>
+                        <div style="text-align:right;font-size:11px;color:#8b949e;">
+                            <div>Shared vols: <strong style="color:#79c0ff;">${vols.shared_count || 0}</strong></div>
+                            <div>Pinned local: <strong style="color:#e3b341;">${vols.local_data_count || 0}</strong></div>
+                        </div>
+                    </div>
+                    <div style="font-size:11px;color:#8b949e;">Disk ${fmtStorageBytes(d.used_bytes)} / ${fmtStorageBytes(d.total_bytes)} (${d.used_pct || 0}%)</div>
+                    <div class="mg-bar"><div class="mg-bar-fill" style="width:${Math.min(100, d.used_pct || 0)}%;background:${diskColor};"></div></div>
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#8b949e;margin-bottom:4px;flex-wrap:wrap;gap:6px;">
+                        <span>IPFS: ${ipfs.available ? `${fmtStorageBytes(ipfs.repo_bytes)} / ${fmtStorageBytes(ipfs.storage_max_bytes)} (${ipfs.quota_pct}%) · ${ipfs.num_objects} objs` : 'offline'}</span>
+                        <span>SeaweedFS: ${swNode.enrolled ? `${swNode.volumes_used}/${swNode.volumes_max} slots · ${fmtStorageBytes(swNode.physical_bytes)}` : 'not enrolled'}</span>
+                    </div>
+                    <div class="mg-treemap" style="height:150px;">${tilesHtml}</div>
+                    ${(cong.reasons || []).length ? `<div style="margin-top:8px;font-size:11px;color:#e3b341;">${cong.reasons.map(r => `• ${escapeHtmlCluster(r)}`).join('<br>')}</div>` : ''}
+                    <details style="margin-top:8px;font-size:11px;color:#8b949e;">
+                        <summary style="cursor:pointer;">Inspect Nomad HostVolumes (${vols.shared_count || 0} shared / ${vols.local_data_count || 0} pinned local)</summary>
+                        <div style="margin-top:6px;">${sharedPills || '<span style="color:#484f58;">No shared SeaweedFS mounts</span>'}</div>
+                        <div style="margin-top:4px;">${localPills}${extraLocal ? `<span class="fs-pill fs-pill-local">+${extraLocal} more</span>` : ''}</div>
+                    </details>
+                </div>`;
+            }).join('');
+
+            const sharedDirs = sw.shared_dirs || [];
+            const swVols = sw.volumes || [];
+            document.getElementById('fs-sw-meta').textContent = `Replication ${sw.replication || '010'} · ${swVols.length} logical volumes · ${sharedDirs.length} /mnt/seaweedfs mounts`;
+            document.getElementById('fs-sw-dirs').innerHTML = sharedDirs.length
+                ? `<table class="fs-table"><tr><th>Shared Mount</th><th>Entries</th><th>Direct Size</th></tr>${sharedDirs.map(d => `<tr><td><code>${escapeHtmlCluster(d.path)}</code></td><td>${d.file_count} files / ${d.subdir_count} dirs</td><td>${fmtStorageBytes(d.direct_bytes)}</td></tr>`).join('')}</table>`
+                : '<div style="font-size:11px;color:#8b949e;">No SeaweedFS Filer directories discovered.</div>';
+            document.getElementById('fs-sw-vols').innerHTML = swVols.length
+                ? `<table class="fs-table"><tr><th>Vol</th><th>Collection</th><th>Size</th><th>Files</th><th>Garbage</th><th>Stored On Racks</th></tr>${swVols.map(v => `<tr><td>#${v.id}</td><td>${escapeHtmlCluster(v.collection || 'default')}</td><td>${fmtStorageBytes(v.size_bytes)}</td><td>${v.file_count}</td><td>${v.fragmentation_pct}%</td><td>${(v.racks || []).map(r => `<span class="fs-pill fs-pill-shared">${escapeHtmlCluster(r)}</span>`).join('')}</td></tr>`).join('')}</table>`
+                : '<div style="font-size:11px;color:#8b949e;">No SeaweedFS volumes reported.</div>';
+
+            const cats = vault.categories || [];
+            document.getElementById('fs-vault-meta').textContent = `${vault.unique_objects || 0} objects across ${(vault.machines || []).join(', ') || 'no companions'} · ${vault.staged_offloads || 0} staged Downloads (${fmtStorageBytes(vault.staged_offload_bytes)})`;
+            const catColors = ['#1f6feb', '#8957e5', '#238636', '#9e6a03', '#b62324', '#0969da', '#3fb950', '#6e7681'];
+            const catTotal = Math.max(cats.reduce((acc, c) => acc + (c.bytes || 0), 0), 1);
+            const catItems = cats.filter(c => (c.bytes || 0) > 0).map((c, idx) => ({
+                ...c,
+                color: catColors[idx % catColors.length],
+                value: Math.max(c.bytes, Math.round(catTotal * 0.015)),
+            }));
+            const catRects = layoutTreemap(catItems, 0, 0, 100, 100);
+            document.getElementById('fs-vault-treemap').innerHTML = catRects.length
+                ? catRects.map(r => {
+                    const showText = r.w > 12 && r.h > 16;
+                    return `<div class="mg-tile" title="${escapeHtmlCluster(r.category)}: ${r.count} files · ${fmtStorageBytes(r.bytes)}" style="background:${r.color};left:${r.x}%;top:${r.y}%;width:${r.w}%;height:${r.h}%;">${showText ? `<div><strong>${escapeHtmlCluster(r.category)}</strong></div><div style="opacity:.85">${fmtStorageBytes(r.bytes)}</div>` : ''}</div>`;
+                }).join('')
+                : '<div style="padding:16px;color:#8b949e;font-size:11px;">No HouseholdVault category data synced yet.</div>';
+
+            const staged = (vault.staged_items || []).slice(0, 6);
+            document.getElementById('fs-vault-staged').innerHTML = staged.length
+                ? `<table class="fs-table"><tr><th>Staged Download</th><th>Machine</th><th>Size</th><th>Action</th></tr>${staged.map(it => {
+                    const fname = String(it.origin_path || '').split('/').pop() || it.sha256?.slice(0, 12);
+                    return `<tr><td title="${escapeHtmlCluster(it.origin_path)}"><code>${escapeHtmlCluster(fname)}</code></td><td>${escapeHtmlCluster(it.machine_id || 'local')}</td><td>${fmtStorageBytes(it.size_bytes)}</td><td><button type="button" onclick="offloadStorageItem('${escapeHtmlCluster(it.machine_id || '')}','${escapeHtmlCluster(it.origin_path || '')}',this)" style="background:#238636;border:1px solid #2ea043;color:#fff;border-radius:4px;padding:2px 7px;font-size:10px;cursor:pointer;font-family:inherit;">Offload</button></td></tr>`;
+                }).join('')}</table>`
+                : '<div style="font-size:11px;color:#8b949e;">No staged Downloads awaiting offload.</div>';
+        }
+
+        async function offloadStorageItem(machineId, originPath, btn) {
+            if (!machineId || !originPath) return;
+            try {
+                btn.disabled = true;
+                btn.textContent = 'Queued...';
+                const apiKey = localStorage.getItem('api_key') || '';
+                const headers = { 'Content-Type': 'application/json', ...(apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {}) };
+                const res = await fetch('/api/vault/offload-intents', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ machine_id: machineId, origin_path: originPath, action: 'offload', strategy: 'symlink_stub' }),
+                });
+                btn.textContent = res.ok ? 'Queued ✓' : 'Error';
+            } catch (_) {
+                btn.textContent = 'Error';
+            }
+        }
+
+        async function searchStorageCatalog() {
+            const q = (document.getElementById('fs-search-input')?.value || '').trim();
+            const cat = (document.getElementById('fs-search-cat')?.value || '').trim();
+            const outEl = document.getElementById('fs-search-results');
+            if (!outEl) return;
+            try {
+                const apiKey = localStorage.getItem('api_key') || '';
+                const headers = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
+                const params = new URLSearchParams();
+                if (q) params.set('q', q);
+                if (cat) params.set('category', cat);
+                const res = await fetch(`/api/vault/search?${params.toString()}`, { headers });
+                if (!res.ok) return;
+                const data = await res.json();
+                const rows = (data.results || []).slice(0, 30);
+                if (!rows.length) {
+                    outEl.innerHTML = '<div style="font-size:11px;color:#8b949e;">No matching files found in synced HouseholdVault catalog.</div>';
+                    return;
+                }
+                outEl.innerHTML = `<table class="fs-table"><tr><th>Origin Path</th><th>Category / Project</th><th>Size</th><th>Origin Machine</th><th>Swarm Placement</th></tr>${rows.map(r => {
+                    const repBadge = r.replicated
+                        ? '<span class="fs-pill fs-pill-shared">SeaweedFS Swarm Replicated</span>'
+                        : '<span class="fs-pill fs-pill-local">Local Only</span>';
+                    const stagedBadge = r.staged_offload ? '<span class="fs-pill fs-pill-local">Staged Download</span>' : '';
+                    return `<tr><td><code>${escapeHtmlCluster(r.origin_path || r.sha256 || '')}</code></td><td>${escapeHtmlCluster(r.category || 'other')}${r.project ? ' / ' + escapeHtmlCluster(r.project) : ''}</td><td>${fmtStorageBytes(r.size_bytes)}</td><td>${escapeHtmlCluster(r.machine_id || 'unknown')}</td><td>${repBadge}${stagedBadge}</td></tr>`;
+                }).join('')}</table>`;
+            } catch (err) {
+                outEl.innerHTML = `<div style="font-size:11px;color:#ff7b72;">Search failed: ${escapeHtmlCluster(err.message || err)}</div>`;
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const params = new URLSearchParams(window.location.search);
+            const v = params.get('view') || (window.location.hash ? window.location.hash.slice(1) : '');
+            if (v === 'machines' || v === 'storage') {
+                switchClusterView(v);
+            }
+        });
 
         // Global Context Switching via Ctrl+1..5
         document.addEventListener('keydown', (e) => {
