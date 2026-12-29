@@ -51,6 +51,12 @@ def main(argv=None) -> int:
     p_apply.add_argument("--strategy", default="symlink_stub", choices=["symlink_stub", "clean_move"])
     p_apply.add_argument("--max-count", type=int, default=5)
 
+    p_fts = sub.add_parser("search-content", help="Full-text search inside indexed text/notes/code")
+    p_fts.add_argument("text")
+
+    p_rp = sub.add_parser("route-paperless", help="Idempotently route receipts/manuals to Paperless consume")
+    p_rp.add_argument("--dry-run", action="store_true")
+
     sub.add_parser("summary", help="Print vault summary JSON")
 
     args = parser.parse_args(argv)
@@ -91,6 +97,11 @@ def main(argv=None) -> int:
                     indent=2,
                 )
             )
+        elif args.cmd == "search-content":
+            print(json.dumps(vault.search_content(args.text), indent=2))
+        elif args.cmd == "route-paperless":
+            prof = load_machine_profile()
+            print(json.dumps(vault.route_paperless_candidates(ssh_target=prof.cluster_ssh_target, dry_run=args.dry_run), indent=2))
         elif args.cmd == "summary":
             print(json.dumps(vault.get_summary(), indent=2))
     finally:

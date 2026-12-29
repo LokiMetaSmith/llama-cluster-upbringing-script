@@ -79,6 +79,7 @@
                 <button onclick="switchTab('self-improve')" class="refresh-btn" style="flex: 1;">Self-Improve &amp; Failures <span id="failures-badge" style="margin-left: 6px; padding: 1px 6px; border-radius: 10px; font-size: 0.8em; background: #30363d; color: #c9d1d9;">...</span></button>
                 <button onclick="switchTab('mtac')" class="refresh-btn" style="flex: 1;">MTaC Telemetry</button>
                 <button onclick="switchTab('ternlight')" class="refresh-btn" style="flex: 1;">Instant Docs</button>
+                <button onclick="switchTab('partner')" class="refresh-btn" style="flex: 1;">Household Partner</button>
             </div>
 
             <div id="tab-graph" style="height: calc(100vh - 120px);">
@@ -194,6 +195,36 @@
                     <div style="color: #8b949e; text-align: center; padding: 40px;">Enter a query or pick a topic above to search real cluster documentation.</div>
                 </div>
             </div>
+
+            <div id="tab-partner" style="display: none; padding: 20px; height: calc(100vh - 120px); overflow-y: auto; box-sizing: border-box;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
+                    <h2 style="margin: 0;">Household &amp; Development Partner</h2>
+                    <button onclick="refreshPartnerTab()" class="refresh-btn" style="width: auto;">Refresh Partner State</button>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 18px;">
+                    <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                        <h3 style="margin-top: 0;">Federated Companions</h3>
+                        <pre id="partner-federation-body" style="margin: 0; font-size: 0.85em; white-space: pre-wrap;">Loading...</pre>
+                    </div>
+                    <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                        <h3 style="margin-top: 0;">HouseholdVault Summary</h3>
+                        <pre id="partner-vault-body" style="margin: 0; font-size: 0.85em; white-space: pre-wrap;">Loading...</pre>
+                    </div>
+                </div>
+                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px; margin-bottom: 18px;">
+                    <h3 style="margin-top: 0;">Partner Digest &amp; Dynamic Capabilities</h3>
+                    <pre id="partner-digest-body" style="margin: 0; font-size: 0.85em; white-space: pre-wrap;">Loading...</pre>
+                </div>
+                <div style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
+                    <h3 style="margin-top: 0;">Queue Capability Expansion</h3>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <input type="text" id="partner-cap-title" placeholder="Capability title..." style="flex: 1; min-width: 180px; padding: 8px; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <input type="text" id="partner-cap-desc" placeholder="Short description..." style="flex: 2; min-width: 240px; padding: 8px; background: var(--bg-color); color: var(--text-color); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <button type="button" onclick="queuePartnerCapability()" class="refresh-btn" style="width: auto; background: #238636; border-color: #2ea043;">Queue</button>
+                    </div>
+                    <div id="partner-cap-status" style="margin-top: 8px; font-size: 0.85em; color: #8b949e;"></div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -242,6 +273,7 @@
             document.getElementById('tab-self-improve').style.display = tab === 'self-improve' ? 'block' : 'none';
             document.getElementById('tab-mtac').style.display = tab === 'mtac' ? 'block' : 'none';
             document.getElementById('tab-ternlight').style.display = tab === 'ternlight' ? 'block' : 'none';
+            document.getElementById('tab-partner').style.display = tab === 'partner' ? 'block' : 'none';
             if (tab === 'graph' && typeof window.cy !== 'undefined') {
                 window.cy.resize();
                 window.cy.fit(undefined, 40);
@@ -251,6 +283,44 @@
                 refreshMTaCJobs(true);
             } else if (tab === 'ternlight') {
                 refreshTernlightStatus();
+            } else if (tab === 'partner') {
+                refreshPartnerTab();
+            }
+        }
+
+        async function refreshPartnerTab() {
+            const headers = getAuthHeaders();
+            try {
+                const [fed, vault, dig] = await Promise.all([
+                    fetch('/api/partner/federation', { headers }).then(r => r.json()),
+                    fetch('/api/vault/summary', { headers }).then(r => r.json()),
+                    fetch('/api/partner/digest', { headers }).then(r => r.json())
+                ]);
+                document.getElementById('partner-federation-body').textContent = JSON.stringify(fed, null, 2);
+                document.getElementById('partner-vault-body').textContent = JSON.stringify(vault, null, 2);
+                document.getElementById('partner-digest-body').textContent = JSON.stringify(dig, null, 2);
+            } catch (e) {
+                document.getElementById('partner-digest-body').textContent = 'Error loading partner state: ' + e;
+            }
+        }
+
+        async function queuePartnerCapability() {
+            const title = (document.getElementById('partner-cap-title').value || '').trim();
+            const description = (document.getElementById('partner-cap-desc').value || '').trim();
+            const statusEl = document.getElementById('partner-cap-status');
+            if (!title) { statusEl.textContent = 'Please enter a capability title.'; return; }
+            try {
+                const r = await fetch('/api/partner/backlog', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                    body: JSON.stringify({ title, description })
+                });
+                const res = await r.json();
+                statusEl.textContent = res.queued ? `Queued: ${res.entry.id}` : JSON.stringify(res);
+                document.getElementById('partner-cap-title').value = '';
+                document.getElementById('partner-cap-desc').value = '';
+            } catch (e) {
+                statusEl.textContent = 'Failed: ' + e;
             }
         }
 

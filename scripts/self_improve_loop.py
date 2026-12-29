@@ -242,6 +242,34 @@ def load_capability_backlog(repo_root: str = REPO_ROOT) -> List[Dict[str, Any]]:
     return items
 
 
+def update_capability_backlog_status(repo_root: str, cap_id: str, new_status: str) -> bool:
+    """Updates status of a capability_backlog.jsonl entry atomically."""
+    backlog_path = os.path.join(repo_root, ".agent-factory", "capability_backlog.jsonl")
+    if not os.path.isfile(backlog_path):
+        return False
+    updated = False
+    lines_out: List[str] = []
+    with open(backlog_path, "r", encoding="utf-8") as handle:
+        for raw in handle:
+            s = raw.strip()
+            if not s:
+                continue
+            try:
+                entry = json.loads(s)
+                if isinstance(entry, dict) and str(entry.get("id") or entry.get("title") or "") == cap_id:
+                    entry["status"] = new_status
+                    updated = True
+                lines_out.append(json.dumps(entry))
+            except json.JSONDecodeError:
+                lines_out.append(s)
+    if updated:
+        tmp = f"{backlog_path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines_out) + ("\n" if lines_out else ""))
+        os.replace(tmp, backlog_path)
+    return updated
+
+
 def select_candidate(
     probe_data: Dict[str, Any],
     explicit_task: Optional[str] = None,
@@ -1430,6 +1458,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         **artifacts,
                         "duration_s": round(time.monotonic() - start, 3),
                     }
+                    if candidate.get("kind") == "capability_expansion":
+                        update_capability_backlog_status(REPO_ROOT, str(candidate.get("target") or ""), "completed")
     finally:
         if session is not None and not args.keep_worktree:
             cleanup_worktree(

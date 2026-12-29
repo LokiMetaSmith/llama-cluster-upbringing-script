@@ -164,6 +164,7 @@
 - [x] **Staged `Downloads` Offload Digest & Verification CLI:** Added `stage-offloads`, `list-staged`, and `apply-staged` (with remote SeaweedFS `sha256sum` verification and reversible `move_journal`) to `HouseholdVault` and `scripts/household_vault_cli.py`.
 - [x] **Dev Laptop `companion_mesh` Onboarding:** Created `scripts/join_companion.sh` for Headscale/Tailscale `companion_mesh` enrollment without Nomad/Consul takeover.
 - [x] **Autonomous Capability Synthesis & Chat/HA Bridges:** Implemented `pipecatapp/capability_synthesizer.py` (local-first Strix Halo `cloud_token_daily_quota=0`), `pipecatapp/partner_notifications.py` (Matrix/Discord/Telegram/Home Assistant/Desktop), and `POST /api/partner/notify`.
+- [x] **Phase 3 FTS5 Knowledge Index, Swarm Dev Runner & Monitor UI:** Added SQLite FTS5 content search (`search_content`) & idempotent Paperless routing in `HouseholdVault`, `pipecatapp/swarm_dev_runner.py` (`parallel_fanout` + `remote_pytest`), `update_capability_backlog_status` in `scripts/self_improve_loop.py`, and the `Household Partner` tab in `pipecatapp/static/monitor.html`.
 
 ---
 

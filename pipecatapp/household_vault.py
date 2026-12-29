@@ -148,6 +148,19 @@ class HouseholdVault:
                 age_days REAL NOT NULL,
                 staged_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS routed_destinations (
+                sha256 TEXT NOT NULL,
+                destination TEXT NOT NULL,
+                routed_at REAL NOT NULL,
+                PRIMARY KEY (sha256, destination)
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS vault_fts USING fts5(
+                sha256 UNINDEXED,
+                title,
+                author,
+                project,
+                content
+            );
             """
         )
         self.conn.commit()
@@ -291,6 +304,20 @@ class HouseholdVault:
             """,
             (real_path, sha256, st.st_mtime, folder_key),
         )
+        if st.st_size <= 524288 and Path(real_path).suffix.lower() in (".md", ".txt", ".org", ".py", ".yaml", ".yml", ".json", ".toml", ".rst"):
+            try:
+                from pipecatapp.security import _redact_cached
+
+                with open(real_path, "r", encoding="utf-8", errors="ignore") as th:
+                    raw_text = th.read(65536)
+                redacted_body = _redact_cached(raw_text)
+                cur.execute("DELETE FROM vault_fts WHERE sha256 = ?", (sha256,))
+                cur.execute(
+                    "INSERT INTO vault_fts (sha256, title, author, project, content) VALUES (?, ?, ?, ?, ?)",
+                    (sha256, meta["title"], meta["author"], meta["project"], redacted_body),
+                )
+            except Exception:
+                pass
         self.conn.commit()
         return {
             "sha256": sha256,
@@ -672,6 +699,70 @@ class HouseholdVault:
 
         self.conn.commit()
         return results
+
+    def search_content(self, query: str, limit: int = 15) -> List[Dict[str, Any]]:
+        """Full-text search across indexed notes, docs, and code using SQLite FTS5."""
+        tokens = [re.sub(r'[^a-zA-Z0-9_-]+', '', t) for t in (query or "").split()]
+        tokens = [t for t in tokens if t]
+        if not tokens:
+            return []
+        fts_query = " AND ".join(f'"{t}"' for t in tokens)
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT vault_fts.sha256, vault_fts.title, vault_fts.author, vault_fts.project,
+                   snippet(vault_fts, 4, '[', ']', '...', 16) AS snippet,
+                   o.category,
+                   (SELECT MIN(orig.origin_path) FROM origins orig WHERE orig.sha256 = vault_fts.sha256) AS origin_path
+            FROM vault_fts
+            JOIN objects o ON o.sha256 = vault_fts.sha256
+            WHERE vault_fts MATCH ?
+            LIMIT ?
+            """,
+            (fts_query, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def route_paperless_candidates(
+        self,
+        ssh_target: Optional[str] = None,
+        consume_dir: str = "/mnt/seaweedfs/paperless_consume",
+        local_consume_dir: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Idempotently routes receipt/manual/invoice files to Paperless consume."""
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT o.sha256, o.title, o.tags, MIN(orig.origin_path) AS origin_path
+            FROM objects o
+            JOIN origins orig ON orig.sha256 = o.sha256
+            WHERE o.tags LIKE '%paperless_candidate%'
+              AND o.sha256 NOT IN (SELECT sha256 FROM routed_destinations WHERE destination = 'paperless')
+            GROUP BY o.sha256
+            """
+        ).fetchall()
+
+        routed: List[Dict[str, Any]] = []
+        now = time.time()
+        for row in rows:
+            src = row["origin_path"]
+            if not src or not os.path.isfile(src):
+                continue
+            if not dry_run:
+                if local_consume_dir:
+                    os.makedirs(local_consume_dir, exist_ok=True)
+                    shutil.copy2(src, os.path.join(local_consume_dir, os.path.basename(src)))
+                elif ssh_target:
+                    subprocess.run(["rsync", "-az", src, f"{ssh_target}:{consume_dir.rstrip('/')}/"], check=True, capture_output=True, text=True)
+                cur.execute(
+                    "INSERT OR IGNORE INTO routed_destinations (sha256, destination, routed_at) VALUES (?, 'paperless', ?)",
+                    (row["sha256"], now),
+                )
+            routed.append({"sha256": row["sha256"], "origin_path": src, "dry_run": dry_run})
+        if not dry_run:
+            self.conn.commit()
+        return routed
 
     def get_summary(self) -> Dict[str, Any]:
         """Returns compact statistics across CAS objects, categories, and staged offloads."""

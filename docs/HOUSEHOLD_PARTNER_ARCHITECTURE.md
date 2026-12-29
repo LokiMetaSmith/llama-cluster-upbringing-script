@@ -42,3 +42,9 @@ Registered as `"cluster-partner"` in `~/.pi/agent/mcp.json` and `~/.gemini/confi
 - **Safe Staged Offloads (`scripts/household_vault_cli.py`):** `stage-offloads` ranks aged large files in `offload_staging` without modifying local paths; `apply-staged` replicates to SeaweedFS, verifies remote `sha256sum`, and records reversible `move_journal` entries.
 - **Dev Laptop Onboarding (`scripts/join_companion.sh`):** Enrolls roving laptops as unschedulable `companion_mesh` nodes over Tailscale/Headscale.
 - **Local-First Synthesizer & Bridges (`pipecatapp/capability_synthesizer.py`, `pipecatapp/partner_notifications.py`):** Synthesizes tools via local Strix Halo (`cloud_token_daily_quota=0`) and dispatches focus-aware alerts to Matrix, Discord, Telegram, Home Assistant, and Desktop (`POST /api/partner/notify`).
+
+## 6. Phase 3 Full-Text Knowledge Index, Swarm Dev Runner & Mission Control UI
+
+- **SQLite FTS5 Content Search & Idempotent Paperless Routing (`pipecatapp/household_vault.py`):** Indexes secret-redacted text/notes/code (`<= 512 KB`) into `vault_fts` (`search-content`) and routes tagged receipts/manuals once via `routed_destinations` (`route-paperless`).
+- **Distributed Swarm Dev Runner (`pipecatapp/swarm_dev_runner.py`):** Runs parallel cluster checks (`parallel_fanout`) and isolated remote worktree `pytest` (`remote_pytest`), with automatic backlog completion tracking in `scripts/self_improve_loop.py`.
+- **Mission Control `Household Partner` Tab (`pipecatapp/static/monitor.html`):** Live dashboard for federated companions, HouseholdVault CAS stats, Partner Digest, and capability backlog queueing (`POST /api/partner/backlog`).

@@ -89,6 +89,10 @@ def vault_catalog_and_views(
             return json.dumps(vault.get_summary(), indent=2)
         if action == "query":
             return json.dumps(vault.query(search_text=query), indent=2)
+        if action == "search_content":
+            return json.dumps(vault.search_content(query=query), indent=2)
+        if action == "route_paperless":
+            return json.dumps(vault.route_paperless_candidates(ssh_target=prof.cluster_ssh_target, dry_run=dry_run), indent=2)
         if action == "scan" and directory:
             res = vault.scan_directory(directory, copy_to_cas=not dry_run)
             views = vault.materialize_views()
@@ -170,12 +174,24 @@ def disable_dynamic_capability_tool(name: str) -> str:
 
 @mcp.tool()
 def swarm_offload_dev_task(task_type: str = "docs_search", query_or_command: str = "") -> str:
-    """Offloads context lookup or topology/world-model checks to the Pipecat swarm cluster.
-    task_type: docs_search | cluster_topology | world_model.
+    """Offloads context lookup, parallel checks, or isolated pytest to the Pipecat swarm cluster.
+    task_type: docs_search | cluster_topology | world_model | parallel_fanout | remote_pytest.
     """
     prof = load_machine_profile()
     base = prof.cluster_api_url.rstrip("/")
     try:
+        if task_type == "parallel_fanout":
+            from pipecatapp.swarm_dev_runner import fanout_parallel_checks
+
+            checks = json.loads(query_or_command or '[{"type":"world_model"},{"type":"cluster_topology"}]')
+            return json.dumps(fanout_parallel_checks(checks, cluster_api_url=base), indent=2)
+        if task_type == "remote_pytest":
+            from pipecatapp.swarm_dev_runner import run_remote_pytest
+
+            return json.dumps(
+                run_remote_pytest(ssh_target=prof.cluster_ssh_target, pytest_args=query_or_command or "tests/unit/test_world_model.py"),
+                indent=2,
+            )
         with httpx.Client(timeout=8.0) as client:
             if task_type == "docs_search":
                 resp = client.post(f"{base}/api/docs/search", json={"query": query_or_command or "cluster services", "top_k": 5})

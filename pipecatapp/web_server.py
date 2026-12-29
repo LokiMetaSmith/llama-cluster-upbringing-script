@@ -2276,6 +2276,25 @@ async def api_partner_notify(
     return JSONResponse(content=res)
 
 
+@app.post("/api/partner/backlog", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_backlog(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Queues a capability expansion item into `.agent-factory/capability_backlog.jsonl`."""
+    try:
+        from pipecatapp.household_partner import queue_core_capability_backlog
+    except ImportError:
+        from household_partner import queue_core_capability_backlog  # type: ignore[no-redef]
+
+    title = str(payload.get("title") or "").strip()
+    description = str(payload.get("description") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+    res = await asyncio.to_thread(queue_core_capability_backlog, title, description or title, script_dir, "mission_control")
+    return JSONResponse(content=res)
+
+
 @app.get("/api/workflows/definition/{workflow_name}", response_class=JSONResponse)
 async def get_workflow_definition(
     workflow_name: str,
