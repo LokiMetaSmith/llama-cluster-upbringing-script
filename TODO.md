@@ -157,6 +157,14 @@
 - [x] **Bootstrap `--cluster-only` & `ipfs` Tag Alignment:**
   - [x] Decide whether `playbooks/services/ipfs.yaml` should include `core-infra`/`nomad-client` tags so `bootstrap.sh --cluster-only` installs `/usr/local/bin/ipfs` on worker nodes directly (in addition to `ipfs.nomad.j2`'s self-healing `ensure-ipfs` prestart).
 
+## 🏡 Household & Development Partner (Phase 2 / Tomorrow Continuation)
+
+- [x] **Phase 1 Core Foundation:** Implemented `pipecatapp/federation_profile.py`, `pipecatapp/household_vault.py`, `pipecatapp/ambient_observer.py`, `pipecatapp/household_partner.py`, `scripts/cluster_partner_mcp.py`, World Model sensor auto-discovery (`zigbee2mqtt/+`, `homeassistant/#`, `telemetry/federated/+`), and `/api/partner/*` endpoints.
+- [ ] **Workstation `systemd --user` Companion Daemon & Live FUSE Mount:** Add a `systemd --user` timer/service on `loki-omega` running `HouseholdVault` sync + `AmbientObserver` heartbeats and optional `libfuse3` virtual view mount.
+- [ ] **Activate `Downloads` Offload Policy:** Review staged `~/Downloads` offload digest and enable `clean_move` or `symlink_stub` for aged `>100 MB` items once verified on SeaweedFS.
+- [ ] **Dev Laptop `companion_mesh` Onboarding:** Package a one-command companion join script for the roving laptop over Headscale/Tailscale `100.64.0.x`.
+- [ ] **Autonomous Capability Synthesis & Chat/HA Bridges:** Run end-to-end `self_improve_loop.py` on `.agent-factory/capability_backlog.jsonl` via local Strix Halo (`cloud_token_daily_quota=0`) and connect Matrix/Discord/Telegram/Home Assistant webhooks.
+
 ---
 
 ## 📜 Completed History (Reference Archive)

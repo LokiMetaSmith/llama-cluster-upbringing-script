@@ -414,12 +414,50 @@ class LocalWorldModel:
     def update_state(self, topic: str, payload: Any):
         """
         Updates the local state via topic routing and fires an MQTT message.
-        Topic examples: telemetry/biochar/temp -> updates device 'biochar' with {'temp': payload}
+        Supports:
+        - telemetry/<device_id>/<subtopic>
+        - telemetry/federated/<machine_id>/<subtopic> (auto-discovers federated companions)
+        - zigbee2mqtt/<friendly_name> (auto-discovers Zigbee sensors/devices)
+        - homeassistant/<domain>/<entity>/state (auto-discovers Home Assistant entities)
         """
         with self.state_lock:
-            # Topic routing
+            fed_match = re.match(r"^telemetry/federated/([^/]+)/(.*)$", topic)
+            z2m_match = re.match(r"^zigbee2mqtt/([^/]+)$", topic)
+            ha_match = re.match(r"^homeassistant/([^/]+)/([^/]+)/state$", topic)
             match = re.match(r"^telemetry/([^/]+)/(.*)$", topic)
-            if match:
+
+            if fed_match:
+                machine_id = fed_match.group(1)
+                subtopic = fed_match.group(2)
+                dev_id = f"federated_{machine_id}"
+                device = next((d for d in self.ontology.devices if d.id == dev_id), None)
+                if not device:
+                    device = Device(id=dev_id, type="federated_machine", state={})
+                    self.ontology.devices.append(device)
+                keys = subtopic.split("/")
+                cur = device.state
+                for k in keys[:-1]:
+                    cur = cur.setdefault(k, {})
+                cur[keys[-1]] = payload
+            elif z2m_match and z2m_match.group(1) != "bridge":
+                friendly_name = z2m_match.group(1)
+                device = next((d for d in self.ontology.devices if d.id == friendly_name), None)
+                if not device:
+                    device = Device(id=friendly_name, type="zigbee_sensor", state={})
+                    self.ontology.devices.append(device)
+                if isinstance(payload, dict):
+                    device.state.update(payload)
+                else:
+                    device.state["value"] = payload
+            elif ha_match:
+                domain, entity = ha_match.group(1), ha_match.group(2)
+                dev_id = f"ha_{domain}_{entity}"
+                device = next((d for d in self.ontology.devices if d.id == dev_id), None)
+                if not device:
+                    device = Device(id=dev_id, type=f"ha_{domain}", state={})
+                    self.ontology.devices.append(device)
+                device.state["state"] = payload
+            elif match:
                 device_id = match.group(1)
                 subtopic = match.group(2)
 
@@ -432,7 +470,6 @@ class LocalWorldModel:
                         current_level = current_level.setdefault(key, {})
                     current_level[keys[-1]] = payload
                 else:
-                    # If device doesn't exist, we could create it or just log.
                     logger.debug(f"Received telemetry for unknown device {device_id} on topic {topic}. Ignoring.")
             else:
                 logger.debug(f"Unmatched MQTT topic {topic}. Ignoring.")

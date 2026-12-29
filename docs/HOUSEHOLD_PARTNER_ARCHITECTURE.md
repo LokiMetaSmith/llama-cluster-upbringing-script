@@ -1,0 +1,36 @@
+# Household & Development Partner Architecture
+
+The **Household & Development Partner** turns the Pipecat cluster from passive infrastructure into an ambient, self-expanding partner that manages household files without duplicate copies, learns passively from daily work, tracks home/workstation context, and supercharges local coding sessions (`pi` and Antigravity).
+
+## 1. Per-Machine Federation Tiers (`pipecatapp/federation_profile.py`)
+
+Each machine configures its participation tier in `~/.config/pipecat-companion/machine.yaml`:
+
+- **`autonomous_swarm`**: Cluster servers (`pipecat`, `pipecat-1-worker`, `pipecat-18n693`, `pipecat-jawhaw`) managed 100% by Nomad, Consul, and SeaweedFS.
+- **`companion_lan`**: Desktop/gaming workstations (default for `loki-omega`). Runs strictly in user-space with zero Nomad workload scheduling, communicates over LAN HTTPS/SSH, and pauses sync/indexing when gaming/GPU workloads (`valheim`, `steam`, `gamescope`, `proton`) are active.
+- **`companion_mesh`**: Roving development laptops joined to the Headscale/Tailscale `100.64.0.x` overlay as non-schedulable nodes for remote cluster access.
+- **`surgical_assisted`**: Time-bounded operator-granted repair lease (`grant_surgical_lease(ttl_minutes, issue)`) allowing targeted cluster intervention on a personal machine until expiration or revocation.
+
+### Local-First Inference & Cloud Token Quota
+
+- `cloud_token_daily_quota` defaults to **`0`** (100% local inference).
+- Fast classification and triage route to the Strix Halo XDNA2 NPU (`http://192.168.1.229:52625/v1`, `qwen3.5:2b`), while heavy coding/synthesis routes to the Strix Halo iGPU (`http://192.168.1.229:8080/v1`, `Qwen4-35B-A3B-UD-Q4_K_XL`) when idle.
+
+## 2. Single-Copy HouseholdVault & Multi-View POSIX Trees (`pipecatapp/household_vault.py`)
+
+- **Content-Addressed Storage (CAS):** Every file is hashed once (`SHA-256`) into `objects/<sha[:2]>/<sha>` and replicated to SeaweedFS (`/mnt/seaweedfs/household/<user>/objects/`, `010` replication across two nodes).
+- **SQLite Metadata Catalog:** `catalog.sqlite` (WAL mode) tracks category, author, title, project, tags, access frequency, and origin paths.
+- **Multi-View POSIX Projections (`~/HouseholdVault/views/`):** Materializes simultaneous directory trees (`by-category`, `books-by-author`, `app-library`, `by-project`, `by-usage`) pointing at the single CAS object store with zero duplicate copies.
+- **Reversible Offloads:** Supports `approval_digest`, `symlink_stub`, and `clean_move` policies per folder (`FolderPolicy`). Every move records a `move_journal` entry reversible via `scripts/household_vault_cli.py undo <journal_id>`.
+
+## 3. "Learn by Watching" Observer & Two-Speed Capability Expansion
+
+- **Ambient Observer (`pipecatapp/ambient_observer.py`):** Passively watches git commits and post-agent human hand-edits, `~/.pi` and Antigravity session friction, filesystem activity, redacted shell command n-grams, and workstation focus/gaming state. All text passes through `pipecatapp.security._redact_cached` and sensitive-path denylists.
+- **Continual Partner Loop (`pipecatapp/household_partner.py`):** Combines World Model state (including auto-discovered MQTT `zigbee2mqtt/+`, `homeassistant/#`, and `telemetry/federated/+` devices), Vault statistics, and Observer proposals into a non-intrusive `PartnerDigest` (`GET /api/partner/digest`), suppressing desktop notifications during `gaming` or `deep_focus`.
+- **Two-Speed Self-Expansion:**
+  - `sandboxed_readonly`: Verified by AST safety audit + isolated `pytest` and activated immediately under `~/.config/pipecat-companion/dynamic_tools/` (reversible via `disable_dynamic_capability`).
+  - `core_privileged`: Queued to `.agent-factory/capability_backlog.jsonl` for `scripts/self_improve_loop.py` to implement in an isolated worktree, verify with `scripts/oracle_gate.py`, and open a Forgejo PR.
+
+## 4. MCP Integration (`scripts/cluster_partner_mcp.py`)
+
+Registered as `"cluster-partner"` in `~/.pi/agent/mcp.json` and `~/.gemini/config/mcp_config.json`, exposing `partner_session_digest`, `vault_catalog_and_views`, `watch_and_learn_scan`, `promote_synthesized_capability`, `run_dynamic_capability`, `disable_dynamic_capability_tool`, `swarm_offload_dev_task`, and `federation_profile_control`.

@@ -125,6 +125,7 @@ TOOL_CLASS_MAP = {
     "OuroborosTool": ("pipecatapp.tools.ouroboros_tool", "OuroborosTool"),
     "TernlightTool": ("pipecatapp.tools.ternlight_tool", "TernlightTool"),
     "WorldModelTool": ("pipecatapp.tools.world_model_tool", "WorldModelTool"),
+    "HouseholdPartnerTool": ("pipecatapp.tools.household_partner_tool", "HouseholdPartnerTool"),
     "ExternalAppManagerTool": ("pipecatapp.tools.external_app_manager_tool", "ExternalAppManagerTool"),
     "JacobianLensTool": ("pipecatapp.tools.jacobian_lens_tool", "JacobianLensTool"),
     "WasmTool": ("pipecatapp.tools.wasm_tool", "WasmTool"),

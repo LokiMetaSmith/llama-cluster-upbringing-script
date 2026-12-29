@@ -2187,6 +2187,77 @@ async def api_world_model_refresh(
     return JSONResponse(content={"refreshed": True, "state": state, "summary": summary})
 
 
+@app.get("/api/partner/digest", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_digest(
+    observe: bool = False,
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Returns the non-intrusive Household & Dev Partner digest."""
+    try:
+        from pipecatapp.household_partner import HouseholdPartnerLoop
+    except ImportError:
+        from household_partner import HouseholdPartnerLoop  # type: ignore[no-redef]
+    wm = _get_or_create_world_model()
+    world_state = await asyncio.to_thread(wm.get_state)
+    partner = HouseholdPartnerLoop()
+    digest = await asyncio.to_thread(partner.build_digest, world_state=world_state, include_observation=observe)
+    return JSONResponse(content=digest)
+
+
+@app.get("/api/partner/federation", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_federation(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Returns registered federated companion machine states from the World Model."""
+    wm = _get_or_create_world_model()
+    state = await asyncio.to_thread(wm.get_state)
+    devices = state.get("devices", []) if isinstance(state, dict) else []
+    companions = [d for d in devices if isinstance(d, dict) and str(d.get("type", "")) == "federated_machine"]
+    return JSONResponse(content={"companions": companions})
+
+
+@app.post("/api/partner/federation/heartbeat", response_class=JSONResponse, tags=["Household Partner"])
+async def api_partner_federation_heartbeat(
+    payload: Dict[str, Any],
+    api_key: Optional[str] = Security(get_optional_api_key),
+):
+    """Records a federated companion machine heartbeat (tier, focus, active repos) in the World Model."""
+    machine_id = str(payload.get("machine_id") or "").strip()
+    if not machine_id:
+        raise HTTPException(status_code=400, detail="machine_id is required")
+    wm = _get_or_create_world_model()
+    if hasattr(wm, "_local_fallback"):
+        target_wm = wm._local_fallback
+    else:
+        target_wm = wm
+    if hasattr(target_wm, "update_state"):
+        await asyncio.to_thread(target_wm.update_state, f"telemetry/federated/{machine_id}/heartbeat", payload)
+    return JSONResponse(content={"ok": True, "machine_id": machine_id})
+
+
+@app.get("/api/vault/summary", response_class=JSONResponse, tags=["Household Partner"])
+async def api_vault_summary(
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(monitor_poll_limiter),
+):
+    """Returns summary statistics from the local/cluster HouseholdVault CAS catalog."""
+    try:
+        from pipecatapp.household_vault import HouseholdVault
+    except ImportError:
+        from household_vault import HouseholdVault  # type: ignore[no-redef]
+
+    def _read():
+        vault = HouseholdVault()
+        try:
+            return vault.get_summary()
+        finally:
+            vault.close()
+
+    return JSONResponse(content=await asyncio.to_thread(_read))
+
+
 @app.get("/api/workflows/definition/{workflow_name}", response_class=JSONResponse)
 async def get_workflow_definition(
     workflow_name: str,

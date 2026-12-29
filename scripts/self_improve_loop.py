@@ -219,6 +219,29 @@ def load_runtime_config(worktree_base_dir: str) -> Dict[str, Any]:
         return {}
 
 
+def load_capability_backlog(repo_root: str = REPO_ROOT) -> List[Dict[str, Any]]:
+    """Loads pending capability-expansion items from `.agent-factory/capability_backlog.jsonl`."""
+    backlog_path = os.path.join(repo_root, ".agent-factory", "capability_backlog.jsonl")
+    if not os.path.isfile(backlog_path):
+        return []
+    items: List[Dict[str, Any]] = []
+    try:
+        with open(backlog_path, "r", encoding="utf-8") as handle:
+            for raw in handle:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    if isinstance(entry, dict) and entry.get("status", "pending") == "pending":
+                        items.append(entry)
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+    return items
+
+
 def select_candidate(
     probe_data: Dict[str, Any],
     explicit_task: Optional[str] = None,
@@ -419,6 +442,20 @@ def select_candidate(
                 "title": f"Investigate failing Consul check '{name}'",
                 "details": json.dumps(chk),
                 "template_files": tpls,
+            }
+
+    if repo_root:
+        for item in load_capability_backlog(repo_root):
+            cap_id = str(item.get("id") or item.get("title") or "capability").strip()
+            if cap_id.lower() in blocked_targets:
+                continue
+            return {
+                "kind": "capability_expansion",
+                "target": cap_id,
+                "title": f"Expand capability: {item.get('title', cap_id)[:100]}",
+                "details": str(item.get("description") or ""),
+                "template_files": [],
+                "backlog_item": item,
             }
 
     return None

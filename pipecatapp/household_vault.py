@@ -1,0 +1,595 @@
+"""Single-copy Content-Addressed Household Vault + Multi-View POSIX Projector & Gardener."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from pipecatapp.federation_profile import (
+    FederationMachineProfile,
+    OffloadStrategy,
+    load_machine_profile,
+)
+
+DEFAULT_VAULT_ROOT = os.path.expanduser("~/.local/share/household-vault")
+DEFAULT_VIEWS_ROOT = os.path.expanduser("~/HouseholdVault/views")
+
+_EXT_CATEGORY_MAP = {
+    ".pdf": "documents",
+    ".doc": "documents",
+    ".docx": "documents",
+    ".odt": "documents",
+    ".txt": "notes",
+    ".md": "notes",
+    ".org": "notes",
+    ".epub": "books",
+    ".mobi": "books",
+    ".azw3": "books",
+    ".djvu": "books",
+    ".py": "code",
+    ".ts": "code",
+    ".js": "code",
+    ".rs": "code",
+    ".go": "code",
+    ".yaml": "config",
+    ".yml": "config",
+    ".json": "config",
+    ".toml": "config",
+    ".png": "images",
+    ".jpg": "images",
+    ".jpeg": "images",
+    ".webp": "images",
+    ".svg": "images",
+    ".mp4": "media",
+    ".mkv": "media",
+    ".mp3": "media",
+    ".flac": "media",
+    ".zip": "archives",
+    ".tar": "archives",
+    ".gz": "archives",
+    ".xz": "archives",
+    ".zst": "archives",
+    ".iso": "disk-images",
+    ".img": "disk-images",
+    ".deb": "packages",
+    ".appimage": "packages",
+}
+
+_SAFE_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9._ -]+")
+
+
+def _sanitize_name(value: str, fallback: str = "unknown") -> str:
+    cleaned = _SAFE_SEGMENT_RE.sub("_", (value or "").strip()).strip(" ._")
+    return cleaned[:80] if cleaned else fallback
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class HouseholdVault:
+    """Single-copy CAS store with SQLite metadata catalog, reversible move journal, and multi-view trees."""
+
+    def __init__(
+        self,
+        vault_root: str = DEFAULT_VAULT_ROOT,
+        views_root: str = DEFAULT_VIEWS_ROOT,
+    ):
+        self.vault_root = os.path.abspath(os.path.expanduser(vault_root))
+        self.views_root = os.path.abspath(os.path.expanduser(views_root))
+        self.objects_dir = os.path.join(self.vault_root, "objects")
+        self.db_path = os.path.join(self.vault_root, "catalog.sqlite")
+        os.makedirs(self.objects_dir, exist_ok=True)
+        os.makedirs(self.views_root, exist_ok=True)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL;")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        cur = self.conn.cursor()
+        cur.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS objects (
+                sha256 TEXT PRIMARY KEY,
+                size_bytes INTEGER NOT NULL,
+                mime_type TEXT NOT NULL,
+                category TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT 'unknown',
+                title TEXT NOT NULL,
+                project TEXT NOT NULL DEFAULT 'general',
+                tags TEXT NOT NULL DEFAULT '[]',
+                access_count INTEGER NOT NULL DEFAULT 1,
+                last_accessed_at REAL NOT NULL,
+                local_cache_state TEXT NOT NULL DEFAULT 'cached',
+                remote_replicated INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS origins (
+                origin_path TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL,
+                mtime REAL NOT NULL,
+                folder_key TEXT NOT NULL DEFAULT 'manual',
+                FOREIGN KEY (sha256) REFERENCES objects(sha256)
+            );
+            CREATE TABLE IF NOT EXISTS move_journal (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                src_path TEXT NOT NULL,
+                dst_path TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                strategy TEXT NOT NULL,
+                reverted INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS offload_staging (
+                origin_path TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                age_days REAL NOT NULL,
+                staged_at REAL NOT NULL
+            );
+            """
+        )
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def object_path(self, sha256: str) -> str:
+        """Returns the local CAS object path for a SHA-256 hash."""
+        return os.path.join(self.objects_dir, sha256[:2], sha256)
+
+    def classify_file_metadata(
+        self,
+        filepath: str,
+        use_npu: bool = False,
+        npu_url: str = "http://192.168.1.229:52625/v1",
+        npu_model: str = "qwen3.5:2b",
+    ) -> Dict[str, Any]:
+        """Classifies category, author, title, project, and tags via fast rules (and optional Strix NPU)."""
+        p = Path(filepath)
+        ext = p.suffix.lower()
+        stem = p.stem
+        category = _EXT_CATEGORY_MAP.get(ext, "other")
+        mime_type, _ = mimetypes.guess_type(filepath)
+        mime_type = mime_type or "application/octet-stream"
+
+        author = "unknown"
+        title = stem
+        if " - " in stem:
+            parts = stem.split(" - ", 1)
+            if len(parts[0].strip()) >= 2 and len(parts[1].strip()) >= 2:
+                author = parts[0].strip()
+                title = parts[1].strip()
+
+        lower_name = p.name.lower()
+        tags: List[str] = []
+        if any(k in lower_name for k in ("receipt", "invoice", "bill", "tax")):
+            category = "receipts"
+            tags.append("paperless_candidate")
+        elif any(k in lower_name for k in ("manual", "datasheet", "warranty", "schematic")):
+            category = "manuals"
+            tags.extend(["paperless_candidate", "homebox_candidate"])
+
+        project = "general"
+        parts_lower = [part for part in p.parts if part not in ("/", "home")]
+        if "Projects" in p.parts:
+            idx = p.parts.index("Projects")
+            if idx + 1 < len(p.parts) - 1:
+                project = p.parts[idx + 1]
+        elif "mindforger-repository" in parts_lower:
+            project = "mindforger"
+            category = "notes"
+
+        if use_npu and category in ("documents", "notes", "books", "other"):
+            try:
+                prompt = (
+                    f"Filename: {p.name}\nParent: {p.parent.name}\n"
+                    'Reply ONLY JSON: {"category":"books|receipts|manuals|notes|documents|other","author":"...","project":"..."}'
+                )
+                with httpx.Client(timeout=2.5) as client:
+                    resp = client.post(
+                        f"{npu_url.rstrip('/')}/chat/completions",
+                        json={
+                            "model": npu_model,
+                            "messages": [{"role": "user", "content": prompt}],
+                            "max_tokens": 96,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        content = resp.json()["choices"][0]["message"]["content"]
+                        parsed = json.loads(content)
+                        if isinstance(parsed, dict):
+                            category = str(parsed.get("category") or category)
+                            author = str(parsed.get("author") or author)
+                            project = str(parsed.get("project") or project)
+            except Exception:
+                pass
+
+        return {
+            "mime_type": mime_type,
+            "category": _sanitize_name(category, "other").lower(),
+            "author": _sanitize_name(author, "unknown"),
+            "title": _sanitize_name(title, stem),
+            "project": _sanitize_name(project, "general"),
+            "tags": sorted(set(tags)),
+        }
+
+    def ingest_file(
+        self,
+        filepath: str,
+        folder_key: str = "manual",
+        copy_to_cas: bool = True,
+        use_npu: bool = False,
+    ) -> Dict[str, Any]:
+        """Ingests a single file into the CAS object store (deduplicated by SHA-256)."""
+        real_path = os.path.realpath(filepath)
+        st = os.stat(real_path)
+        sha256 = _sha256_file(real_path)
+        obj_path = self.object_path(sha256)
+        deduplicated = os.path.exists(obj_path)
+
+        if copy_to_cas and not deduplicated:
+            os.makedirs(os.path.dirname(obj_path), exist_ok=True)
+            tmp_obj = f"{obj_path}.tmp.{os.getpid()}"
+            shutil.copy2(real_path, tmp_obj)
+            os.replace(tmp_obj, obj_path)
+
+        meta = self.classify_file_metadata(real_path, use_npu=use_npu)
+        now = time.time()
+        cur = self.conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO objects (sha256, size_bytes, mime_type, category, author, title, project, tags, access_count, last_accessed_at, local_cache_state, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+            ON CONFLICT(sha256) DO UPDATE SET
+                access_count = objects.access_count + 1,
+                last_accessed_at = excluded.last_accessed_at
+            """,
+            (
+                sha256,
+                st.st_size,
+                meta["mime_type"],
+                meta["category"],
+                meta["author"],
+                meta["title"],
+                meta["project"],
+                json.dumps(meta["tags"]),
+                now,
+                "cached" if os.path.exists(obj_path) else "metadata_only",
+                now,
+            ),
+        )
+        cur.execute(
+            """
+            INSERT INTO origins (origin_path, sha256, mtime, folder_key)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(origin_path) DO UPDATE SET
+                sha256 = excluded.sha256,
+                mtime = excluded.mtime,
+                folder_key = excluded.folder_key
+            """,
+            (real_path, sha256, st.st_mtime, folder_key),
+        )
+        self.conn.commit()
+        return {
+            "sha256": sha256,
+            "origin_path": real_path,
+            "size_bytes": st.st_size,
+            "deduplicated": deduplicated,
+            **meta,
+        }
+
+    def scan_directory(
+        self,
+        directory: str,
+        folder_key: str = "manual",
+        exclude_globs: Optional[List[str]] = None,
+        copy_to_cas: bool = True,
+        max_files: int = 5000,
+    ) -> Dict[str, Any]:
+        """Walks a directory safely and ingests files into the single-copy CAS."""
+        root_dir = os.path.realpath(os.path.expanduser(directory))
+        excludes = set(
+            exclude_globs
+            or [".git", ".venv", "venv", "node_modules", "__pycache__", ".cache", "target", "build", "dist"]
+        )
+        scanned = 0
+        deduped = 0
+        total_bytes = 0
+        for cur_root, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = [d for d in dirnames if d not in excludes and not d.startswith(".")]
+            for fname in filenames:
+                if fname.startswith("."):
+                    continue
+                if scanned >= max_files:
+                    break
+                fpath = os.path.join(cur_root, fname)
+                if os.path.islink(fpath) or not os.path.isfile(fpath):
+                    continue
+                res = self.ingest_file(fpath, folder_key=folder_key, copy_to_cas=copy_to_cas)
+                scanned += 1
+                total_bytes += res["size_bytes"]
+                if res["deduplicated"]:
+                    deduped += 1
+            if scanned >= max_files:
+                break
+        return {
+            "directory": root_dir,
+            "scanned": scanned,
+            "deduplicated": deduped,
+            "total_bytes": total_bytes,
+        }
+
+    def materialize_views(self, views_root: Optional[str] = None) -> Dict[str, int]:
+        """Projects multi-view POSIX symlink trees from the single CAS store without duplicating files."""
+        root = os.path.abspath(os.path.expanduser(views_root or self.views_root))
+        view_names = ("by-category", "books-by-author", "app-library", "by-project", "by-usage")
+        for vname in view_names:
+            vdir = os.path.join(root, vname)
+            if os.path.exists(vdir):
+                shutil.rmtree(vdir)
+            os.makedirs(vdir, exist_ok=True)
+
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT o.sha256, o.category, o.author, o.title, o.project, o.access_count,
+                   MIN(orig.origin_path) AS sample_origin
+            FROM objects o
+            LEFT JOIN origins orig ON orig.sha256 = o.sha256
+            GROUP BY o.sha256
+            """
+        ).fetchall()
+
+        counts = {v: 0 for v in view_names}
+        for row in rows:
+            sha = row["sha256"]
+            cas_obj = self.object_path(sha)
+            target = cas_obj if os.path.exists(cas_obj) else (row["sample_origin"] or "")
+            if not target or not os.path.exists(target):
+                continue
+            ext = Path(row["sample_origin"] or "").suffix
+            filename = f"{_sanitize_name(row['title'], sha[:12])}{ext}"
+
+            def _link(rel_parts: List[str], view_key: str) -> None:
+                dest_dir = os.path.join(root, view_key, *rel_parts)
+                os.makedirs(dest_dir, exist_ok=True)
+                dest_file = os.path.join(dest_dir, filename)
+                if os.path.lexists(dest_file):
+                    dest_file = os.path.join(dest_dir, f"{_sanitize_name(row['title'])}_{sha[:6]}{ext}")
+                os.symlink(target, dest_file)
+                counts[view_key] += 1
+
+            _link([row["category"]], "by-category")
+            _link([row["project"], row["category"]], "by-project")
+            usage_bucket = "hot" if row["access_count"] >= 3 else "warm"
+            _link([usage_bucket], "by-usage")
+            if row["category"] == "books" or row["author"] != "unknown":
+                _link([row["author"]], "books-by-author")
+                _link(["Calibre_Import", row["author"]], "app-library")
+            else:
+                _link([row["category"]], "app-library")
+        return counts
+
+    def query(self, search_text: str = "", category: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """Searches indexed household objects by title, author, project, or origin path."""
+        cur = self.conn.cursor()
+        clauses = []
+        params: List[Any] = []
+        if category:
+            clauses.append("o.category = ?")
+            params.append(category)
+        if search_text.strip():
+            like = f"%{search_text.strip()}%"
+            clauses.append("(o.title LIKE ? OR o.author LIKE ? OR o.project LIKE ? OR orig.origin_path LIKE ?)")
+            params.extend([like, like, like, like])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT o.sha256, o.size_bytes, o.category, o.author, o.title, o.project, o.local_cache_state,
+                   o.remote_replicated, GROUP_CONCAT(orig.origin_path, '|') AS origins
+            FROM objects o
+            LEFT JOIN origins orig ON orig.sha256 = o.sha256
+            {where_sql}
+            GROUP BY o.sha256
+            ORDER BY o.last_accessed_at DESC
+            LIMIT ?
+        """
+        params.append(limit)
+        return [dict(r) for r in cur.execute(sql, params).fetchall()]
+
+    def sync_objects_to_remote(self, ssh_target: str, remote_dir: str) -> Dict[str, Any]:
+        """Replicates CAS objects to the cluster SeaweedFS household directory via rsync over SSH."""
+        remote_objects = f"{remote_dir.rstrip('/')}/objects/"
+        subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", ssh_target, f"mkdir -p '{remote_objects}'"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        res = subprocess.run(
+            ["rsync", "-az", f"{self.objects_dir}/", f"{ssh_target}:{remote_objects}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        cur = self.conn.cursor()
+        cur.execute("UPDATE objects SET remote_replicated = 1 WHERE local_cache_state = 'cached'")
+        self.conn.commit()
+        return {"remote": f"{ssh_target}:{remote_objects}", "returncode": res.returncode}
+
+    def offload_aged_files(
+        self,
+        folder_key: str,
+        strategy: OffloadStrategy,
+        min_age_days: int = 14,
+        min_size_mb: int = 100,
+        archive_dir: Optional[str] = None,
+        require_remote_replicated: bool = True,
+        dry_run: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Safely offloads aged/large files according to per-folder strategy with move_journal undo."""
+        now = time.time()
+        cutoff = now - (min_age_days * 86400)
+        min_bytes = min_size_mb * 1024 * 1024
+        arch_root = os.path.abspath(
+            os.path.expanduser(archive_dir or os.path.join(os.path.dirname(self.views_root), "Archive", folder_key))
+        )
+        cur = self.conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT orig.origin_path, orig.mtime, o.sha256, o.size_bytes, o.category, o.remote_replicated
+            FROM origins orig
+            JOIN objects o ON o.sha256 = orig.sha256
+            WHERE orig.folder_key = ?
+            """,
+            (folder_key,),
+        ).fetchall()
+
+        actions: List[Dict[str, Any]] = []
+        for row in rows:
+            origin = row["origin_path"]
+            if not os.path.isfile(origin) or os.path.islink(origin):
+                continue
+            if require_remote_replicated and not row["remote_replicated"]:
+                continue
+            if row["mtime"] > cutoff or row["size_bytes"] < min_bytes:
+                continue
+
+            age_days = round((now - row["mtime"]) / 86400.0, 1)
+            if strategy == OffloadStrategy.APPROVAL_DIGEST or dry_run:
+                if not dry_run:
+                    cur.execute(
+                        """
+                        INSERT OR REPLACE INTO offload_staging (origin_path, sha256, size_bytes, category, age_days, staged_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (origin, row["sha256"], row["size_bytes"], row["category"], age_days, now),
+                    )
+                actions.append(
+                    {
+                        "action": "staged",
+                        "origin_path": origin,
+                        "size_bytes": row["size_bytes"],
+                        "category": row["category"],
+                        "age_days": age_days,
+                    }
+                )
+                continue
+
+            dst_path = os.path.join(arch_root, row["category"], os.path.basename(origin))
+            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            shutil.move(origin, dst_path)
+            if strategy == OffloadStrategy.SYMLINK_STUB:
+                os.symlink(dst_path, origin)
+
+            cur.execute(
+                """
+                INSERT INTO move_journal (src_path, dst_path, sha256, strategy, reverted, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (origin, dst_path, row["sha256"], strategy.value, now),
+            )
+            actions.append(
+                {
+                    "action": strategy.value,
+                    "journal_id": cur.lastrowid,
+                    "src_path": origin,
+                    "dst_path": dst_path,
+                    "size_bytes": row["size_bytes"],
+                }
+            )
+        self.conn.commit()
+        return actions
+
+    def undo_move(self, journal_id: int) -> Dict[str, Any]:
+        """Reverses a recorded move_journal entry cleanly."""
+        cur = self.conn.cursor()
+        row = cur.execute(
+            "SELECT id, src_path, dst_path, strategy, reverted FROM move_journal WHERE id = ?",
+            (journal_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError(f"Journal entry {journal_id} not found")
+        if row["reverted"]:
+            return {"reverted": True, "already_reverted": True, "src_path": row["src_path"]}
+
+        src_path = row["src_path"]
+        dst_path = row["dst_path"]
+        if os.path.islink(src_path):
+            os.unlink(src_path)
+        os.makedirs(os.path.dirname(src_path), exist_ok=True)
+        shutil.move(dst_path, src_path)
+        cur.execute("UPDATE move_journal SET reverted = 1 WHERE id = ?", (journal_id,))
+        self.conn.commit()
+        return {"reverted": True, "journal_id": journal_id, "src_path": src_path}
+
+    def get_summary(self) -> Dict[str, Any]:
+        """Returns compact statistics across CAS objects, categories, and staged offloads."""
+        cur = self.conn.cursor()
+        totals = cur.execute(
+            "SELECT COUNT(*) AS objects, COALESCE(SUM(size_bytes), 0) AS unique_bytes, "
+            "COALESCE(SUM(CASE WHEN remote_replicated = 1 THEN 1 ELSE 0 END), 0) AS replicated_objects "
+            "FROM objects"
+        ).fetchone()
+        origin_count = cur.execute("SELECT COUNT(*) AS c FROM origins").fetchone()["c"]
+        staged = cur.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(size_bytes), 0) AS bytes FROM offload_staging"
+        ).fetchone()
+        cats = cur.execute(
+            "SELECT category, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes "
+            "FROM objects GROUP BY category ORDER BY count DESC"
+        ).fetchall()
+        return {
+            "vault_root": self.vault_root,
+            "views_root": self.views_root,
+            "unique_objects": totals["objects"],
+            "origin_paths": origin_count,
+            "unique_bytes": totals["unique_bytes"],
+            "replicated_objects": totals["replicated_objects"],
+            "staged_offloads": staged["c"],
+            "staged_offload_bytes": staged["bytes"],
+            "categories": [dict(r) for r in cats],
+        }
+
+
+def sync_profile_folders(
+    profile: Optional[FederationMachineProfile] = None,
+    vault: Optional[HouseholdVault] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Runs a non-destructive scan + multi-view materialization over configured folders."""
+    prof = profile or load_machine_profile()
+    v = vault or HouseholdVault()
+    scan_results = {}
+    for key, policy in prof.folders.items():
+        if policy.sync_mode.value == "off" or not os.path.isdir(policy.path):
+            continue
+        scan_results[key] = v.scan_directory(
+            policy.path,
+            folder_key=key,
+            exclude_globs=policy.exclude_globs,
+            copy_to_cas=(not dry_run),
+        )
+    views = v.materialize_views()
+    return {"scans": scan_results, "views": views, "summary": v.get_summary()}
