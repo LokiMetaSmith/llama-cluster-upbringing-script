@@ -26,13 +26,24 @@ Usage:
 from __future__ import annotations
 
 import io
+import json
 import os
+import random
 import re
+import select
 import shutil
 import socket
 import subprocess
 import sys
 import time
+from typing import Callable
+
+try:
+    import termios
+    import tty
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
 
 STATE_DIR = "/run/ramos-status"
 STATE_FILE = os.path.join(STATE_DIR, "state")
@@ -167,14 +178,63 @@ def _swarm_info() -> list[str]:
 
     gate = _read_kv_file(os.path.join(STATE_DIR, "enroll-gate.env"))
     if gate:
-        verdict = gate.get("ENROLL_DECISION") or gate.get("ENROLL_MODE") or "unknown"
-        swarm_id = gate.get("ENROLL_SWARM_ID") or ""
-        reason = gate.get("ENROLL_REASON") or ""
+        verdict = (
+            gate.get("ENROLL_DECISION")
+            or gate.get("DECISION")
+            or gate.get("ENROLL_MODE")
+            or "unknown"
+        )
+        swarm_id = gate.get("ENROLL_SWARM_ID") or gate.get("SWARM_ID") or ""
+        reason = gate.get("ENROLL_REASON") or gate.get("REASON") or ""
         detail = " | ".join(part for part in (verdict, swarm_id, reason) if part)
         lines.append(f"    gate:       {detail}")
     else:
         lines.append("    gate:       pending")
     return lines
+
+
+def _audit_info() -> list[str]:
+    """Summarize hardware audit results written by node-audit-report."""
+    audit_path = os.path.join(STATE_DIR, "audit.json")
+    try:
+        with open(audit_path, encoding="utf-8") as handle:
+            raw = handle.read().strip()
+        if not raw:
+            return ["    status:     pending (empty audit.json)"]
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return ["    status:     pending (no audit.json)"]
+
+    if not isinstance(data, dict):
+        return ["    status:     invalid audit.json"]
+
+    verdict = str(data.get("verdict") or "unknown")
+    reason = str(data.get("verdict_reason") or "").strip()
+    node = data.get("node") if isinstance(data.get("node"), dict) else {}
+    storage = data.get("storage") if isinstance(data.get("storage"), dict) else {}
+    drivers = data.get("drivers") if isinstance(data.get("drivers"), dict) else {}
+    os_info = data.get("os") if isinstance(data.get("os"), dict) else {}
+
+    cpu = str(node.get("cpu") or "unknown")
+    ram_mb = node.get("ram_mb")
+    ram_str = f"{ram_mb} MB" if isinstance(ram_mb, (int, float)) and ram_mb > 0 else "unknown RAM"
+    disk = str(storage.get("target_disk") or "none")
+    root_part = str(storage.get("root_partition") or "none")
+
+    ok_drivers = drivers.get("ok") if isinstance(drivers.get("ok"), list) else []
+    missing_drivers = drivers.get("missing") if isinstance(drivers.get("missing"), list) else []
+    missing_str = ", ".join(str(d) for d in missing_drivers) if missing_drivers else "none"
+
+    installed_ver = str(os_info.get("installed_version") or "none")
+    target_ver = str(os_info.get("target_version") or "unknown")
+
+    verdict_line = f"{verdict} ({reason})" if reason else verdict
+    return [
+        f"    verdict:    {verdict_line}",
+        f"    hardware:   {cpu} | {ram_str} | disk={disk} (root={root_part})",
+        f"    drivers:    ok={len(ok_drivers)}, missing={missing_str}",
+        f"    installed:  {installed_ver} (target={target_ver})",
+    ]
 
 
 def _ssh_config_effective() -> dict[str, str]:
@@ -300,19 +360,24 @@ def render(out=None, color: bool | None = None) -> str:
     lines.append("")
 
     # Stage checklist: completed stages keep their tick, the active one is
-    # marked in progress, the rest are pending.
+    # marked in progress, the rest are pending. An empty/unknown stage leaves
+    # all stages pending unless status is already "ok".
     current = state.get("STAGE", "").upper()
-    reached = STAGES.index(current) if current in STAGES else len(STAGES)
-    # A completed run has passed every stage, including the final one.
     done_all = status == "ok"
+    if current in STAGES:
+        reached = STAGES.index(current)
+    elif done_all:
+        reached = len(STAGES)
+    else:
+        reached = -1
     for index, stage in enumerate(STAGES):
-        if done_all or index < reached:
+        if done_all or (reached >= 0 and index < reached):
             mark, label = "[x]", stage
         elif index == reached:
             mark, label = "[>]", f"{stage} ..."
         else:
             mark, label = "[ ]", stage
-        if index == reached and status != "ok":
+        if index == reached and not done_all:
             line = f"  {mark} {label}"
         else:
             line = f"  {paint(mark, 'dim')} {label}"
@@ -325,22 +390,216 @@ def render(out=None, color: bool | None = None) -> str:
         "warning": "STATUS: WARNING",
     }[status]
     lines.append(paint(f"  {label}", status))
-    if state.get("MESSAGE"):
-        for chunk in _wrap(state["MESSAGE"], width - 2):
+    detail_msg = state.get("MESSAGE") or (
+        "Waiting for boot audit (ramos-audit.service)..." if not current and status == "working" else ""
+    )
+    if detail_msg:
+        for chunk in _wrap(detail_msg, width - 2):
             lines.append(f"    {chunk}")
 
     lines.append("")
+    lines.append(paint("  HARDWARE AUDIT", "bold"))
+    lines.extend(_audit_info())
     lines.append(paint("  NETWORK", "bold"))
     lines.extend(_network_info())
     lines.append(paint("  SWARM", "bold"))
     lines.extend(_swarm_info())
     lines.append(paint("  SSH", "bold"))
     lines.extend(_ssh_info())
+    lines.append(paint("  ACTIONS (press key)", "bold"))
+    lines.extend(_menu_lines())
 
     text = "\n".join(lines)
     out.write(f"\033[H\033[2J{text}\n")
     out.flush()
     return text
+
+
+MENU_ITEMS: tuple[tuple[str, str], ...] = (
+    ("1", "Install / Bootstrap (/opt/pipecat-cluster/bootstrap.sh)"),
+    ("2", "Node Health Check & Reimage (node-health-check)"),
+    ("3", "Re-run Hardware Audit (ramos-audit.service)"),
+    ("4", "Open Root Shell on tty1"),
+    ("5", "Reboot"),
+    ("6", "Poweroff"),
+)
+
+
+def _menu_lines() -> list[str]:
+    """Return formatted action menu lines for the console panel."""
+    return [
+        f"    [{key}] {desc}"
+        for key, desc in MENU_ITEMS[:4]
+    ] + [
+        "    [5] Reboot                  [6] Poweroff",
+    ]
+
+
+def _run_interactive_cmd(cmd: list[str], out=None, pause: bool = True) -> int:
+    """Run a foreground command on the console, optionally pausing for Enter."""
+    out = out or sys.stdout
+    out.write(f"\033[H\033[2JRunning: {' '.join(cmd)}\n\n")
+    out.flush()
+    rc = 1
+    try:
+        proc = subprocess.run(cmd, check=False)
+        rc = proc.returncode
+    except OSError as exc:
+        out.write(f"Failed to execute {cmd[0]}: {exc}\n")
+    if pause:
+        out.write(f"\n[exit={rc}] Press Enter to return to RAMOS status...")
+        out.flush()
+        try:
+            sys.stdin.readline()
+        except OSError:
+            pass
+    return rc
+
+
+def _confirm_prompt(prompt: str, out=None) -> bool:
+    out = out or sys.stdout
+    out.write(f"\033[H\033[2J{prompt} [y/N]: ")
+    out.flush()
+    try:
+        ans = sys.stdin.readline().strip().lower()
+    except OSError:
+        return False
+    return ans in ("y", "yes")
+
+
+def _dispatch_menu_key(
+    key: str,
+    out=None,
+    runner: Callable[..., int] | None = None,
+    confirmer: Callable[..., bool] | None = None,
+) -> bool:
+    """Handle a single menu keypress. Returns True if an action was executed."""
+    out = out or sys.stdout
+    run_fn = runner or _run_interactive_cmd
+    confirm_fn = confirmer or _confirm_prompt
+
+    if key == "1":
+        script = "/opt/pipecat-cluster/bootstrap.sh"
+        if os.path.isfile(script):
+            run_fn(["/bin/bash", script], out=out, pause=True)
+        else:
+            out.write(f"\033[H\033[2JInstaller not found at {script}.\nPress Enter to return...")
+            out.flush()
+            try:
+                sys.stdin.readline()
+            except OSError:
+                pass
+        return True
+    if key == "2":
+        binary = shutil.which("node-health-check") or "/usr/local/bin/node-health-check"
+        if os.path.isfile(binary):
+            run_fn([binary], out=out, pause=True)
+        else:
+            out.write("\033[H\033[2Jnode-health-check not found.\nPress Enter to return...")
+            out.flush()
+            try:
+                sys.stdin.readline()
+            except OSError:
+                pass
+        return True
+    if key == "3":
+        run_fn(["systemctl", "restart", "ramos-audit.service"], out=out, pause=False)
+        return True
+    if key == "4":
+        shell = os.environ.get("SHELL") or "/bin/bash"
+        run_fn([shell, "-l"], out=out, pause=False)
+        return True
+    if key == "5":
+        if confirm_fn("Reboot this machine now?", out=out):
+            run_fn(["systemctl", "reboot"], out=out, pause=False)
+        return True
+    if key == "6":
+        if confirm_fn("Power off this machine now?", out=out):
+            run_fn(["systemctl", "poweroff"], out=out, pause=False)
+        return True
+    return False
+
+
+def _wait_for_key(timeout: float) -> str | None:
+    """Wait up to `timeout` seconds for a keypress on stdin if it is a TTY."""
+    if not sys.stdin.isatty():
+        time.sleep(timeout)
+        return None
+    try:
+        ready, _, _ = select.select([sys.stdin], [], [], timeout)
+    except (OSError, ValueError):
+        time.sleep(timeout)
+        return None
+    if not ready:
+        return None
+    try:
+        return sys.stdin.read(1)
+    except OSError:
+        return None
+
+
+_MATRIX_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*+="
+_MATRIX_STATE: dict[str, object] = {"cols": 0, "drops": [], "lengths": []}
+
+
+def _render_matrix_frame(
+    frame: int,
+    out=None,
+    cols: int | None = None,
+    rows: int | None = None,
+) -> str:
+    """Render one ASCII/ANSI green Matrix waterfall frame for idle tty1."""
+    out = out or sys.stdout
+    term_cols, term_rows = shutil.get_terminal_size((80, 24))
+    width = max(20, min(cols or term_cols, 120))
+    height = max(8, min(rows or term_rows, 40))
+
+    drops: list[int] = _MATRIX_STATE["drops"]  # type: ignore[assignment]
+    lengths: list[int] = _MATRIX_STATE["lengths"]  # type: ignore[assignment]
+    if _MATRIX_STATE["cols"] != width or len(drops) != width:
+        rng = random.Random(42)
+        drops = [rng.randint(-height, height - 1) for _ in range(width)]
+        lengths = [rng.randint(4, max(5, height // 2)) for _ in range(width)]
+        _MATRIX_STATE["cols"] = width
+        _MATRIX_STATE["drops"] = drops
+        _MATRIX_STATE["lengths"] = lengths
+
+    grid_lines: list[str] = []
+    for y in range(height - 1):
+        row_chars: list[str] = []
+        for x in range(width):
+            head = drops[x]
+            tail = head - lengths[x]
+            if y == head:
+                ch = _MATRIX_CHARS[(frame * 7 + x * 13 + y * 5) % len(_MATRIX_CHARS)]
+                row_chars.append(f"\033[1;97m{ch}\033[0m")
+            elif tail <= y < head:
+                ch = _MATRIX_CHARS[(frame * 3 + x * 11 + y * 7) % len(_MATRIX_CHARS)]
+                if head - y <= 2:
+                    row_chars.append(f"\033[1;32m{ch}\033[0m")
+                else:
+                    row_chars.append(f"\033[2;32m{ch}\033[0m")
+            else:
+                row_chars.append(" ")
+        grid_lines.append("".join(row_chars))
+
+    hint = "RAMOS IDLE - PRESS ANY KEY"
+    grid_lines.append(f"\033[2;32m{hint[:width]:^{width}}\033[0m")
+
+    for x in range(width):
+        drops[x] += 1
+        if drops[x] - lengths[x] > height:
+            drops[x] = -((frame + x * 3) % max(4, height // 2))
+
+    rendered = "\033[H\033[2J" + "\n".join(grid_lines) + "\n"
+    out.write(rendered)
+    out.flush()
+    return rendered
+
+
+def _screensaver_mode() -> str:
+    mode = os.environ.get("RAMOS_SCREENSAVER_MODE", "matrix").strip().lower()
+    return mode if mode in ("matrix", "drift") else "matrix"
 
 
 def _screensaver_idle_secs() -> float:
@@ -432,32 +691,66 @@ def main(argv: list[str]) -> int:
         last_signature = None
         last_change = time.monotonic()
         saver_frame = 0
-        while True:
-            state = _read_state()
-            # An error is terminal for the display: keep the banner up so an
-            # operator who walks up to the machine sees it. Never sleep.
-            if state.get("STATUS") == "error":
-                if last == "error":
-                    time.sleep(interval)
-                    continue
-                render()
-                last = "error"
-                last_signature = (state.get("STAGE"), "error", state.get("MESSAGE"))
-                last_change = time.monotonic()
-                time.sleep(interval)
-                continue
-            signature = (state.get("STAGE"), state.get("STATUS"), state.get("MESSAGE"))
-            if signature != last_signature:
-                last_signature = signature
-                last_change = time.monotonic()
-            if idle_secs > 0 and time.monotonic() - last_change >= idle_secs:
-                _render_saver_frame(saver_frame)
-                saver_frame += 1
-            else:
-                render()
-                saver_frame = 0
-            last = state.get("STATUS")
-            time.sleep(interval)
+        saved_tty = None
+        is_tty = bool(termios and tty and sys.stdin.isatty())
+        if is_tty:
+            try:
+                saved_tty = termios.tcgetattr(sys.stdin.fileno())
+                tty.setcbreak(sys.stdin.fileno())
+            except (OSError, termios.error):
+                saved_tty = None
+        try:
+            while True:
+                state = _read_state()
+                # An error is terminal for the display: keep the banner up so an
+                # operator who walks up to the machine sees it. Never sleep.
+                if state.get("STATUS") == "error":
+                    if last != "error":
+                        render()
+                        last = "error"
+                        last_signature = (state.get("STAGE"), "error", state.get("MESSAGE"))
+                        last_change = time.monotonic()
+                else:
+                    signature = (state.get("STAGE"), state.get("STATUS"), state.get("MESSAGE"))
+                    if signature != last_signature:
+                        last_signature = signature
+                        last_change = time.monotonic()
+                    if idle_secs > 0 and time.monotonic() - last_change >= idle_secs:
+                        if _screensaver_mode() == "drift":
+                            _render_saver_frame(saver_frame)
+                        else:
+                            _render_matrix_frame(saver_frame)
+                        saver_frame += 1
+                    else:
+                        render()
+                        saver_frame = 0
+                    last = state.get("STATUS")
+
+                wait_timeout = min(interval, 0.15) if (
+                    state.get("STATUS") != "error"
+                    and idle_secs > 0
+                    and time.monotonic() - last_change >= idle_secs
+                    and _screensaver_mode() == "matrix"
+                ) else interval
+                key = _wait_for_key(wait_timeout)
+                if key is not None:
+                    last_change = time.monotonic()
+                    saver_frame = 0
+                    if key in {item[0] for item in MENU_ITEMS}:
+                        if saved_tty is not None and termios is not None:
+                            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved_tty)
+                        try:
+                            _dispatch_menu_key(key)
+                        finally:
+                            if saved_tty is not None and tty is not None:
+                                tty.setcbreak(sys.stdin.fileno())
+                        last = None
+        finally:
+            if saved_tty is not None and termios is not None:
+                try:
+                    termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved_tty)
+                except (OSError, termios.error):
+                    pass
 
     print(f"unknown command: {command}", file=sys.stderr)
     return 2

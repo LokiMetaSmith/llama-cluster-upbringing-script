@@ -76,3 +76,90 @@ def test_render_includes_network_swarm_and_ssh(tmp_path, monkeypatch):
     assert "SSH" in rendered
     assert "active | port=22 | pass_auth=no | root=no" in rendered
     assert "SHA256:abc123def456" in rendered
+    assert "ACTIONS (press key)" in rendered
+    assert "[1] Install / Bootstrap" in rendered
+    assert "[4] Open Root Shell on tty1" in rendered
+
+
+def test_uninitialized_state_leaves_stages_pending(tmp_path, monkeypatch):
+    mod = _load_ramos_status()
+    missing_state = tmp_path / "ramos-status" / "state"
+    monkeypatch.setattr(mod, "STATE_DIR", str(tmp_path / "ramos-status"))
+    monkeypatch.setattr(mod, "STATE_FILE", str(missing_state))
+    monkeypatch.setattr(mod, "_run_cmd", lambda args, timeout=2.0: "")
+    monkeypatch.setattr(mod, "_read_first_line", lambda path: "")
+    monkeypatch.setattr(
+        mod,
+        "_ssh_config_effective",
+        lambda: {"port": "22", "passwordauthentication": "no", "permitrootlogin": "no"},
+    )
+
+    buf = io.StringIO()
+    rendered = mod.render(out=buf, color=False)
+
+    assert "[ ] FETCH" in rendered
+    assert "[ ] VERIFY" in rendered
+    assert "[ ] AUDIT" in rendered
+    assert "[ ] VERDICT" in rendered
+    assert "[x]" not in rendered
+    assert "Waiting for boot audit (ramos-audit.service)..." in rendered
+
+
+def test_dispatch_menu_key_runs_expected_commands():
+    mod = _load_ramos_status()
+    calls = []
+
+    def fake_runner(cmd, out=None, pause=True):
+        calls.append((cmd, pause))
+        return 0
+
+    buf = io.StringIO()
+    assert mod._dispatch_menu_key("3", out=buf, runner=fake_runner) is True
+    assert mod._dispatch_menu_key("4", out=buf, runner=fake_runner) is True
+    assert mod._dispatch_menu_key("5", out=buf, runner=fake_runner, confirmer=lambda *a, **k: False) is True
+    assert mod._dispatch_menu_key("6", out=buf, runner=fake_runner, confirmer=lambda *a, **k: True) is True
+    assert mod._dispatch_menu_key("z", out=buf, runner=fake_runner) is False
+
+    assert calls[0] == (["systemctl", "restart", "ramos-audit.service"], False)
+    assert calls[1][0][1] == "-l"
+    assert calls[2] == (["systemctl", "poweroff"], False)
+    assert len(calls) == 3
+
+
+def test_render_includes_hardware_audit_and_unprefixed_gate(tmp_path, monkeypatch):
+    mod = _load_ramos_status()
+    state_dir = tmp_path / "ramos-status"
+    state_dir.mkdir()
+    (state_dir / "state").write_text("STAGE=VERDICT\nSTATUS=ok\nMESSAGE=Ready\n", encoding="utf-8")
+    (state_dir / "enroll-gate.env").write_text(
+        "DECISION=MANUAL_REQUIRED\nREASON=no_bundle\n",
+        encoding="utf-8",
+    )
+    (state_dir / "audit.json").write_text(
+        '{"verdict":"STAY_IN_RAM","verdict_reason":"No root partition",'
+        '"node":{"cpu":"Intel Xeon","ram_mb":16384},'
+        '"storage":{"target_disk":"/dev/nvme0n1","root_partition":""},'
+        '"drivers":{"ok":["nvme","e1000e"],"missing":["amdgpu"]},'
+        '"os":{"installed_version":"","target_version":"v1.27.0"}}',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(mod, "STATE_DIR", str(state_dir))
+    monkeypatch.setattr(mod, "STATE_FILE", str(state_dir / "state"))
+    monkeypatch.setattr(mod, "_run_cmd", lambda args, timeout=2.0: "")
+    monkeypatch.setattr(mod, "_read_first_line", lambda path: "")
+    monkeypatch.setattr(
+        mod,
+        "_ssh_config_effective",
+        lambda: {"port": "22", "passwordauthentication": "no", "permitrootlogin": "no"},
+    )
+
+    buf = io.StringIO()
+    rendered = mod.render(out=buf, color=False)
+
+    assert "HARDWARE AUDIT" in rendered
+    assert "STAY_IN_RAM (No root partition)" in rendered
+    assert "Intel Xeon | 16384 MB | disk=/dev/nvme0n1 (root=none)" in rendered
+    assert "ok=2, missing=amdgpu" in rendered
+    assert "none (target=v1.27.0)" in rendered
+    assert "MANUAL_REQUIRED | no_bundle" in rendered

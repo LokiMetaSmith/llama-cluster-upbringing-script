@@ -99,3 +99,22 @@ def test_plasma_skeleton_and_logind_idle_timeout():
     assert "Timeout=300" in rc and "Autolock=true" in rc
     common = (REPO_ROOT / "ansible/roles/common/tasks/main.yaml").read_text()
     assert "IdleActionSec=300" in common
+
+
+def test_matrix_waterfall_screensaver_animates_and_moves(monkeypatch):
+    mod = _load_ramos_status()
+    monkeypatch.delenv("RAMOS_SCREENSAVER_MODE", raising=False)
+    assert mod._screensaver_mode() == "matrix"
+    monkeypatch.setenv("RAMOS_SCREENSAVER_MODE", "drift")
+    assert mod._screensaver_mode() == "drift"
+
+    frames = []
+    for idx in range(4):
+        buf = io.StringIO()
+        mod._render_matrix_frame(idx, out=buf, cols=40, rows=12)
+        frames.append(buf.getvalue())
+
+    assert len(set(frames)) == 4
+    assert frames[0].startswith("\033[H\033[2J")
+    assert "\033[1;32m" in frames[0] or "\033[2;32m" in frames[0]
+    assert "RAMOS IDLE - PRESS ANY KEY" in frames[0]
