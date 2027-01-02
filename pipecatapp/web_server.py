@@ -794,6 +794,19 @@ async def get_cluster_ui(rate_limit: None = Depends(standard_limiter)):
 
 
 @app.get(
+    "/pxe",
+    summary="Serve PXE Monitor & Manager UI",
+    description="Serves the `pxe.html` file for PXE/RAMOS fleet monitoring, image builds, and remote options push.",
+    tags=["UI"],
+)
+async def get_pxe_ui(rate_limit: None = Depends(standard_limiter)):
+    """Serves the PXE monitor and management UI."""
+    pxe_html_path = os.path.join(static_dir, "pxe.html")
+    with open(pxe_html_path) as f:
+        return HTMLResponse(f.read())
+
+
+@app.get(
     "/cluster_viz",
     summary="Serve Cluster VR Viz",
     description="Serves the `cluster_viz.html` file for the 3D cluster visualization UI.",
@@ -1933,6 +1946,118 @@ async def list_cluster_nodes(rate_limit: None = Depends(standard_limiter)):
     }
 
 
+@app.get(
+    "/api/pxe/status",
+    summary="PXE & RAMOS Fleet Overview",
+    description="Returns active RAMOS counts, tracked nodes, queued commands, activity log, and image build state.",
+    tags=["PXE Recovery"],
+)
+async def get_pxe_status(
+    limit: int = 100,
+    rate_limit: None = Depends(standard_limiter),
+):
+    return {
+        "target_version": recovery_manager.get_target_version(),
+        "summary": recovery_manager.get_ramos_summary(),
+        "nodes": recovery_manager.list_nodes(),
+        "commands": recovery_manager.list_commands(limit=50),
+        "activity": recovery_manager.get_activity_log(limit=limit),
+        "image": recovery_manager.get_image_status(),
+        "build": recovery_manager.get_build_status(),
+    }
+
+
+@app.get(
+    "/api/pxe/image-status",
+    summary="PXE Image Status & Build Logs",
+    tags=["PXE Recovery"],
+)
+async def get_pxe_image_status(rate_limit: None = Depends(standard_limiter)):
+    return {
+        "image": recovery_manager.get_image_status(),
+        "build": recovery_manager.get_build_status(),
+    }
+
+
+@app.post(
+    "/api/pxe/build-image",
+    summary="Trigger PXE Image or Initrd Build",
+    tags=["PXE Recovery"],
+)
+async def trigger_pxe_image_build(
+    payload: Dict[str, Any] = Body(default={}),
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(strict_limiter),
+):
+    mode = str((payload or {}).get("mode") or "recovery").strip().lower()
+    try:
+        status = recovery_manager.trigger_image_build(mode=mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"status": "started", "build": status}
+
+
+@app.post(
+    "/api/pxe/node-command",
+    summary="Queue Install or Maintenance Command for RAMOS Node",
+    tags=["PXE Recovery"],
+)
+async def queue_pxe_node_command(
+    payload: Dict[str, Any] = Body(...),
+    api_key: Optional[str] = Security(get_optional_api_key),
+    rate_limit: None = Depends(strict_limiter),
+):
+    mac = str(payload.get("mac") or "").strip()
+    action = str(payload.get("action") or "").strip().lower()
+    options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+    try:
+        cmd = recovery_manager.queue_node_command(mac=mac, action=action, options=options)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "queued", "command": cmd}
+
+
+@app.get(
+    "/api/pxe/node-command",
+    summary="Poll Next Pending Command for RAMOS Node",
+    tags=["PXE Recovery"],
+)
+async def poll_pxe_node_command(
+    mac: str = "",
+    rate_limit: None = Depends(standard_limiter),
+):
+    if not mac.strip():
+        raise HTTPException(status_code=400, detail="mac query parameter is required")
+    cmd = recovery_manager.pop_pending_command(mac)
+    return {"command": cmd}
+
+
+@app.post(
+    "/api/pxe/node-command/ack",
+    summary="Acknowledge Executed RAMOS Command",
+    tags=["PXE Recovery"],
+)
+async def ack_pxe_node_command(
+    payload: Dict[str, Any] = Body(...),
+    rate_limit: None = Depends(standard_limiter),
+):
+    mac = str(payload.get("mac") or "").strip()
+    cmd_id = str(payload.get("cmd_id") or "").strip()
+    if not mac or not cmd_id:
+        raise HTTPException(status_code=400, detail="mac and cmd_id are required")
+    cmd = recovery_manager.ack_node_command(
+        mac=mac,
+        cmd_id=cmd_id,
+        result_status=str(payload.get("status") or "completed"),
+        output=str(payload.get("output") or ""),
+    )
+    if cmd is None:
+        raise HTTPException(status_code=404, detail="Command not found")
+    return {"status": "acked", "command": cmd}
+
+
 def _is_loopback_request(request: Request) -> bool:
     """Verifies that a request originated from or was targeted to the local loopback interface or local Consul scraper."""
     client_host = request.client.host if request.client else ""
@@ -2912,6 +3037,7 @@ DEFAULT_OUROBOROS_MEMBERS: List[Dict[str, str]] = [
     {"name": "Swarm Portal", "url": "/portal"},
     {"name": "Workflow Editor", "url": "/workflow"},
     {"name": "Workflow Monitor", "url": "/monitor"},
+    {"name": "PXE Manager", "url": "/pxe"},
     {"name": "Cluster Viz", "url": "/cluster"},
     {"name": "Cluster VR", "url": "/cluster_viz"},
     {"name": "3D Workflow", "url": "/workflow_3d"},

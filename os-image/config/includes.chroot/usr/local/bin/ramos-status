@@ -31,11 +31,15 @@ import os
 import random
 import re
 import select
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Callable
 
 try:
@@ -538,6 +542,162 @@ def _wait_for_key(timeout: float) -> str | None:
         return None
 
 
+def _controller_base_url() -> str:
+    """Resolve the controller Mission Control base URL for RAMOS heartbeats."""
+    env_url = os.environ.get("RAMOS_CONTROLLER_URL", "").strip().rstrip("/")
+    if env_url:
+        return env_url
+    controller_ip = _read_first_line("/etc/pipecat_controller_ip")
+    if not controller_ip:
+        cmdline = _read_first_line("/proc/cmdline")
+        match = re.search(r"fetch=https?://([^:/\s]+)", cmdline)
+        if match:
+            controller_ip = match.group(1)
+    if not controller_ip:
+        return ""
+    return f"http://{controller_ip}:8007"
+
+
+def _primary_mac_and_ip() -> tuple[str, str]:
+    """Return (mac, ipv4) of the primary non-loopback interface."""
+    mac = ""
+    ip_addr = ""
+    try:
+        for name in sorted(os.listdir("/sys/class/net")):
+            if name == "lo":
+                continue
+            addr = _read_first_line(f"/sys/class/net/{name}/address").lower()
+            if addr and addr != "00:00:00:00:00:00":
+                mac = addr
+                break
+    except OSError:
+        pass
+    out = _run_cmd(["ip", "-4", "-o", "addr", "show"])
+    for row in out.splitlines():
+        parts = row.split()
+        if len(parts) >= 4 and parts[1] != "lo":
+            ip_addr = parts[3].split("/")[0]
+            break
+    return mac, ip_addr
+
+
+def _http_json(url: str, payload: dict | None = None, timeout: float = 2.0) -> dict | None:
+    """Perform a short-timeout JSON GET or POST against the controller."""
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            return json.loads(raw) if raw else {}
+    except (urllib.error.URLError, json.JSONDecodeError, OSError, ValueError):
+        return None
+
+
+def _execute_remote_command(cmd: dict, out=None) -> tuple[str, str]:
+    """Execute a pushed remote command from /api/pxe/node-command safely."""
+    action = str(cmd.get("action") or "").strip().lower()
+    options = cmd.get("options") if isinstance(cmd.get("options"), dict) else {}
+    env = os.environ.copy()
+    if options.get("role"):
+        env["RAMOS_PUSH_ROLE"] = str(options["role"])
+    if options.get("controller_ip"):
+        env["RAMOS_PUSH_CONTROLLER_IP"] = str(options["controller_ip"])
+    extra_args: list[str] = []
+    if options.get("extra_args"):
+        try:
+            extra_args = shlex.split(str(options["extra_args"]))
+        except ValueError:
+            extra_args = []
+
+    argv: list[str] | None = None
+    if action == "bootstrap":
+        script = "/opt/pipecat-cluster/bootstrap.sh"
+        if os.path.isfile(script):
+            argv = ["/bin/bash", script, *extra_args]
+    elif action == "health_check":
+        binary = shutil.which("node-health-check") or "/usr/local/bin/node-health-check"
+        if os.path.isfile(binary):
+            argv = [binary, *extra_args]
+    elif action == "reimage":
+        binary = shutil.which("reimage-node") or "/usr/local/bin/reimage-node"
+        if os.path.isfile(binary):
+            argv = [binary, *extra_args]
+    elif action == "audit":
+        argv = ["systemctl", "restart", "ramos-audit.service"]
+    elif action == "reboot":
+        argv = ["systemctl", "reboot"]
+    elif action == "poweroff":
+        argv = ["systemctl", "poweroff"]
+
+    if not argv:
+        return "failed", f"Target binary not found for action '{action}'"
+
+    try:
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=600, check=False)
+        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-1500:]
+        return ("completed" if proc.returncode == 0 else "failed"), combined or f"rc={proc.returncode}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "failed", str(exc)
+
+
+def _sync_with_controller(out=None) -> None:
+    """Send RAMOS heartbeat and poll/execute any pushed controller command."""
+    base_url = _controller_base_url()
+    if not base_url:
+        return
+    mac, ip_addr = _primary_mac_and_ip()
+    if not mac:
+        return
+
+    state = _read_state()
+    audit_summary: dict = {}
+    try:
+        with open(os.path.join(STATE_DIR, "audit.json"), encoding="utf-8") as handle:
+            parsed = json.loads(handle.read())
+            if isinstance(parsed, dict):
+                node_d = parsed.get("node") if isinstance(parsed.get("node"), dict) else {}
+                storage_d = parsed.get("storage") if isinstance(parsed.get("storage"), dict) else {}
+                audit_summary = {
+                    "verdict": parsed.get("verdict"),
+                    "cpu": node_d.get("cpu"),
+                    "ram_mb": node_d.get("ram_mb"),
+                    "target_disk": storage_d.get("target_disk"),
+                }
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+
+    _http_json(
+        f"{base_url}/api/cluster/node-status",
+        payload={
+            "mac": mac,
+            "hostname": socket.gethostname(),
+            "status": "RAMOS",
+            "details": {
+                "running_in_ram": True,
+                "ip": ip_addr,
+                "stage": state.get("STAGE") or "",
+                "panel_status": state.get("STATUS") or "working",
+                "audit": audit_summary,
+            },
+        },
+    )
+
+    resp = _http_json(f"{base_url}/api/pxe/node-command?mac={urllib.parse.quote(mac)}")
+    cmd = resp.get("command") if isinstance(resp, dict) else None
+    if isinstance(cmd, dict) and cmd.get("id"):
+        result_status, output = _execute_remote_command(cmd, out=out)
+        _http_json(
+            f"{base_url}/api/pxe/node-command/ack",
+            payload={
+                "mac": mac,
+                "cmd_id": cmd["id"],
+                "status": result_status,
+                "output": output,
+            },
+        )
+
+
 _MATRIX_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%&*+="
 _MATRIX_STATE: dict[str, object] = {"cols": 0, "drops": [], "lengths": []}
 
@@ -690,6 +850,7 @@ def main(argv: list[str]) -> int:
         last = None
         last_signature = None
         last_change = time.monotonic()
+        last_sync = 0.0
         saver_frame = 0
         saved_tty = None
         is_tty = bool(termios and tty and sys.stdin.isatty())
@@ -732,6 +893,9 @@ def main(argv: list[str]) -> int:
                     and time.monotonic() - last_change >= idle_secs
                     and _screensaver_mode() == "matrix"
                 ) else interval
+                if time.monotonic() - last_sync >= 15.0:
+                    last_sync = time.monotonic()
+                    _sync_with_controller()
                 key = _wait_for_key(wait_timeout)
                 if key is not None:
                     last_change = time.monotonic()

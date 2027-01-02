@@ -19,6 +19,7 @@ TARGET=""
 HOST_IP="127.0.0.1"
 GPU_PORT="8080"
 NPU_PORT="52625"
+PROXY_PORT="8090"
 GPU_MODEL="Qwen4-35B-A3B-UD-Q4_K_XL"
 NPU_MODEL="qwen3.5:2b"
 MODELS_DIR="${HOME}/Models"
@@ -35,6 +36,7 @@ Options:
   --host <ip-or-hostname>     Strix Halo host IP for client config (default: 127.0.0.1)
   --gpu-port <port>           llama-server port (default: 8080)
   --npu-port <port>           flm serve port (default: 52625)
+  --proxy-port <port>         Async compaction proxy port (default: 8090)
   --npu-model <tag>           FastFlowLM NPU model tag (default: qwen3.5:2b)
   -h, --help                  Show this help
 EOF
@@ -46,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --host) HOST_IP="${2:-}"; shift 2 ;;
     --gpu-port) GPU_PORT="${2:-}"; shift 2 ;;
     --npu-port) NPU_PORT="${2:-}"; shift 2 ;;
+    --proxy-port) PROXY_PORT="${2:-}"; shift 2 ;;
     --npu-model) NPU_MODEL="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
@@ -153,8 +156,46 @@ WantedBy=default.target
 EOF
 
   sudo loginctl enable-linger "${USER}" || true
+
+  echo "=== [HOST] Installing hybrid-compaction-proxy (:${PROXY_PORT}) ==="
+  PROXY_DIR="${HOME}/.local/share/hybrid-compaction-proxy"
+  mkdir -p "${PROXY_DIR}"
+  REPO_PROXY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/pipecatapp/services/hybrid_compaction_proxy"
+  if [[ -f "${REPO_PROXY_DIR}/main.py" ]]; then
+    cp -f "${REPO_PROXY_DIR}/main.py" "${PROXY_DIR}/main.py"
+  fi
+  if [[ -f "${REPO_PROXY_DIR}/context_store.py" ]]; then
+    cp -f "${REPO_PROXY_DIR}/context_store.py" "${PROXY_DIR}/context_store.py"
+  fi
+  if [[ ! -d "${PROXY_DIR}/.venv" ]]; then
+    python3 -m venv "${PROXY_DIR}/.venv"
+    "${PROXY_DIR}/.venv/bin/pip" install -q fastapi uvicorn httpx sqlite-vec
+  fi
+  cat <<EOF > "${HOME}/.config/systemd/user/hybrid-compaction-proxy.service"
+[Unit]
+Description=Hybrid GPU-NPU Async Rolling Compaction Proxy
+After=llama-server.service flm-server.service
+Wants=llama-server.service flm-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=${PROXY_DIR}
+Environment=PRIMARY_BASE_URL=http://127.0.0.1:${GPU_PORT}
+Environment=COMPACTOR_BASE_URL=http://127.0.0.1:${NPU_PORT}
+Environment=COMPACTOR_MODEL=${NPU_MODEL}
+Environment=COMPACTOR_DELAY_S=0.25
+Environment=SWAP_WATERMARK_CHARS=32000
+Environment=CONTEXT_DB_PATH=${PROXY_DIR}/context_memory.db
+ExecStart=${PROXY_DIR}/.venv/bin/uvicorn main:app --host 0.0.0.0 --port ${PROXY_PORT}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+
   systemctl --user daemon-reload
-  systemctl --user enable --now llama-server.service flm-server.service
+  systemctl --user enable --now llama-server.service flm-server.service hybrid-compaction-proxy.service
   echo "=== [HOST] Done. Verify with: xrt-smi examine && flm validate ==="
 }
 
@@ -292,6 +333,30 @@ providers["strix-halo"] = {
         }
     ]
 }
+providers["strix-halo-compact"] = {
+    "baseUrl": "http://${HOST_IP}:${PROXY_PORT}/v1",
+    "api": "openai-completions",
+    "apiKey": "local",
+    "models": [
+        {
+            "id": "${GPU_MODEL}",
+            "name": "Qwen4 35B-A3B (Strix Halo Compacting Proxy)",
+            "reasoning": True,
+            "input": ["text", "image"],
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "compat": {
+                "supportsStore": False,
+                "supportsReasoningEffort": False,
+                "supportsUsageInStreaming": True,
+                "supportsStrictMode": False,
+                "maxTokensField": "max_tokens",
+                "thinkingFormat": "qwen-chat-template"
+            }
+        }
+    ]
+}
 providers["strix-halo-npu"] = {
     "baseUrl": "http://${HOST_IP}:${NPU_PORT}/v1",
     "api": "openai-completions",
@@ -316,8 +381,9 @@ PYEOF
   fi
 
   echo "=== [CLIENT] Verifying endpoints ==="
-  curl -sf -o /dev/null "http://${HOST_IP}:${GPU_PORT}/v1/models" && echo "iGPU :${GPU_PORT} ONLINE" || echo "iGPU :${GPU_PORT} UNREACHABLE"
-  curl -sf -o /dev/null "http://${HOST_IP}:${NPU_PORT}/v1/models" && echo "NPU  :${NPU_PORT} ONLINE" || echo "NPU  :${NPU_PORT} UNREACHABLE"
+  curl -sf -o /dev/null "http://${HOST_IP}:${GPU_PORT}/v1/models" && echo "iGPU  :${GPU_PORT} ONLINE" || echo "iGPU  :${GPU_PORT} UNREACHABLE"
+  curl -sf -o /dev/null "http://${HOST_IP}:${NPU_PORT}/v1/models" && echo "NPU   :${NPU_PORT} ONLINE" || echo "NPU   :${NPU_PORT} UNREACHABLE"
+  curl -sf -o /dev/null "http://${HOST_IP}:${PROXY_PORT}/health" && echo "Proxy :${PROXY_PORT} ONLINE" || echo "Proxy :${PROXY_PORT} UNREACHABLE"
 }
 
 case "$TARGET" in

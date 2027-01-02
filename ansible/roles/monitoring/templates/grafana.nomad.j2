@@ -52,6 +52,7 @@ job "grafana" {
 
       env {
         GF_SECURITY_ADMIN_PASSWORD = "{{ grafana_admin_password | default('admin') }}"
+        GF_SECURITY_ALLOW_EMBEDDING = "true"
         GF_USERS_ALLOW_SIGN_UP = "false"
         GF_AUTH_ANONYMOUS_ENABLED = "true"
         GF_AUTH_ANONYMOUS_ORG_ROLE = "Viewer"

@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pipecat PXE &amp; RAMOS Manager</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: #0d1117;
+            color: #c9d1d9;
+            margin: 0;
+            padding: 20px;
+        }
+        a { color: #58a6ff; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .container { max-width: 1400px; margin: 0 auto; }
+        .header {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            border-bottom: 1px solid #30363d;
+            padding-bottom: 14px;
+            margin-bottom: 20px;
+        }
+        .header h1 { margin: 0; font-size: 22px; color: #f0f6fc; }
+        .nav-links { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; align-items: center; }
+        .btn {
+            background: #21262d;
+            color: #c9d1d9;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .btn:hover { background: #30363d; }
+        .btn-primary { background: #1f6feb; border-color: #388bfd; color: #ffffff; }
+        .btn-primary:hover { background: #388bfd; }
+        .btn-warn { background: #9e6a03; border-color: #d29922; color: #ffffff; }
+        .btn-danger { background: #da3633; border-color: #f85149; color: #ffffff; }
+        .btn-sm { padding: 3px 8px; font-size: 12px; }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+        .kpi-card, .card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 8px;
+            padding: 14px 16px;
+        }
+        .kpi-label { font-size: 12px; color: #8b949e; text-transform: uppercase; letter-spacing: 0.4px; }
+        .kpi-value { font-size: 26px; font-weight: 700; margin-top: 6px; color: #f0f6fc; }
+        .grid-2 {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+        .card h2 {
+            margin: 0 0 12px 0;
+            font-size: 16px;
+            color: #f0f6fc;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { padding: 8px 6px; border-bottom: 1px solid #21262d; text-align: left; vertical-align: top; }
+        th { color: #8b949e; font-weight: 600; font-size: 12px; }
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 600;
+            background: #30363d;
+            color: #c9d1d9;
+        }
+        .badge-ok { background: #238636; color: #ffffff; }
+        .badge-ramos { background: #1f6feb; color: #ffffff; }
+        .badge-warn { background: #9e6a03; color: #ffffff; }
+        .badge-err { background: #da3633; color: #ffffff; }
+        input, select, textarea {
+            background: #0d1117;
+            color: #c9d1d9;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 6px 10px;
+            font-size: 13px;
+        }
+        .form-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
+        .form-row label { font-size: 12px; color: #8b949e; min-width: 95px; }
+        pre {
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 10px;
+            font-size: 12px;
+            max-height: 220px;
+            overflow: auto;
+            white-space: pre-wrap;
+            margin: 10px 0 0 0;
+        }
+        .muted { color: #8b949e; font-size: 12px; }
+        .toast {
+            position: fixed;
+            bottom: 18px;
+            right: 18px;
+            background: #1f6feb;
+            color: #fff;
+            padding: 10px 16px;
+            border-radius: 8px;
+            font-size: 13px;
+            display: none;
+            z-index: 1000;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <div>
+            <h1>PXE &amp; RAMOS Fleet Manager</h1>
+            <div class="muted" id="last-updated">Loading...</div>
+        </div>
+        <div class="nav-links">
+            <a href="/webring/prev?from=/pxe" target="_top" class="btn" title="Previous member in the Ouroboros Webring">&laquo; Prev</a>
+            <a href="/webring/random" target="_top" class="btn" title="Random member in the Ouroboros Webring">Random</a>
+            <a href="/webring/next?from=/pxe" target="_top" class="btn" title="Next member in the Ouroboros Webring">Next &raquo;</a>
+            <a href="/static/webring.html?target=%2Fpxe" target="_top" class="btn" title="Open framed Ouroboros Webring viewer">Ring Viewer</a>
+            <a href="/">Mission Control</a>
+            <a href="/portal">Swarm Portal</a>
+            <a href="/monitor">Workflow Monitor</a>
+            <a href="/cluster">Cluster Viz</a>
+            <button class="btn" onclick="refreshAll()">Refresh</button>
+        </div>
+    </div>
+
+    <div class="kpi-grid">
+        <div class="kpi-card">
+            <div class="kpi-label">Active RAMOS Nodes</div>
+            <div class="kpi-value" id="kpi-ramos" style="color:#58a6ff;">0</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Total Tracked Nodes</div>
+            <div class="kpi-value" id="kpi-total">0</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Healthy Installed</div>
+            <div class="kpi-value" id="kpi-healthy" style="color:#7ee787;">0</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Quarantined</div>
+            <div class="kpi-value" id="kpi-quarantined" style="color:#ff7b72;">0</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">Target OS Version</div>
+            <div style="display:flex; gap:6px; margin-top:6px;">
+                <input id="target-version-input" style="width:100%; min-width:90px;" placeholder="v1.x.y">
+                <button class="btn btn-sm" onclick="saveTargetVersion()">Set</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <h2>
+                <span>PXE Image &amp; Build</span>
+                <span id="build-badge" class="badge">idle</span>
+            </h2>
+            <div class="form-row">
+                <button class="btn btn-primary" onclick="triggerBuild('recovery')">Rebuild Recovery Kernel/Initrd</button>
+                <button class="btn btn-warn" onclick="triggerBuild('iso')">Build Full RAMOS ISO</button>
+            </div>
+            <table>
+                <thead>
+                    <tr><th>Asset</th><th>Status</th><th>Size</th><th>Updated (UTC)</th></tr>
+                </thead>
+                <tbody id="image-table-body"></tbody>
+            </table>
+            <pre id="build-log">No image build run yet.</pre>
+        </div>
+
+        <div class="card">
+            <h2><span>Push Install / Maintenance Options</span></h2>
+            <div class="form-row">
+                <label>Target Node</label>
+                <select id="cmd-target" style="flex:1;">
+                    <option value="*">All Active RAMOS Nodes (*)</option>
+                </select>
+            </div>
+            <div class="form-row">
+                <label>Action</label>
+                <select id="cmd-action" style="flex:1;">
+                    <option value="bootstrap">Install / Bootstrap (bootstrap.sh)</option>
+                    <option value="health_check">Node Health Check &amp; Reimage</option>
+                    <option value="reimage">Force Reimage Node</option>
+                    <option value="audit">Re-run Hardware Audit</option>
+                    <option value="reboot">Reboot Machine</option>
+                    <option value="poweroff">Poweroff Machine</option>
+                </select>
+            </div>
+            <div class="form-row">
+                <label>Cluster Role</label>
+                <select id="cmd-role" style="flex:1;">
+                    <option value="">Default (auto)</option>
+                    <option value="worker">Worker Node</option>
+                    <option value="controller">Controller Node</option>
+                </select>
+            </div>
+            <div class="form-row">
+                <label>Controller IP</label>
+                <input id="cmd-controller" style="flex:1;" placeholder="Optional override (e.g. 192.168.1.148)">
+            </div>
+            <div class="form-row">
+                <label>Extra Flags</label>
+                <input id="cmd-extra" style="flex:1;" placeholder="Optional flags (e.g. --non-interactive)">
+                <button class="btn btn-primary" onclick="pushCommand()">Push Command</button>
+            </div>
+            <div class="muted" style="margin-top:8px;">Recent Pushed Commands</div>
+            <table>
+                <thead>
+                    <tr><th>Target</th><th>Action</th><th>Status</th><th>Options / Output</th></tr>
+                </thead>
+                <tbody id="commands-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card" style="margin-bottom:20px;">
+        <h2><span>RAMOS &amp; Cluster Nodes</span></h2>
+        <table>
+            <thead>
+                <tr>
+                    <th>Hostname</th>
+                    <th>MAC</th>
+                    <th>Status</th>
+                    <th>Hardware &amp; Audit</th>
+                    <th>Last Seen</th>
+                    <th>Quick Actions</th>
+                </tr>
+            </thead>
+            <tbody id="nodes-table-body"></tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h2><span>PXE &amp; RAMOS Activity Log</span></h2>
+        <table>
+            <thead>
+                <tr><th>Time (UTC)</th><th>Event</th><th>Node</th><th>Message</th></tr>
+            </thead>
+            <tbody id="activity-table-body"></tbody>
+        </table>
+    </div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+function escapeHtml(val) {
+    return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function showToast(msg, isError) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.style.background = isError ? '#da3633' : '#1f6feb';
+    el.style.display = 'block';
+    setTimeout(() => { el.style.display = 'none'; }, 3500);
+}
+
+function formatBytes(bytes) {
+    if (!bytes) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let i = 0, val = bytes;
+    while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
+    return val.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+}
+
+function formatTs(ts) {
+    if (!ts) return 'never';
+    return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function statusBadge(st) {
+    const s = String(st || 'UNKNOWN').toUpperCase();
+    let cls = 'badge';
+    if (s === 'HEALTHY' || s === 'COMPLETED') cls += ' badge-ok';
+    else if (s === 'RAMOS' || s === 'DISPATCHED' || s === 'RUNNING') cls += ' badge-ramos';
+    else if (s === 'QUARANTINED' || s === 'FAILED') cls += ' badge-err';
+    else if (s === 'PENDING' || s === 'EVICTING' || s === 'AUDIT_RECOVER') cls += ' badge-warn';
+    return `<span class="${cls}">${escapeHtml(s)}</span>`;
+}
+
+async function refreshAll() {
+    try {
+        const res = await fetch('/api/pxe/status');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        renderStatus(data);
+        document.getElementById('last-updated').textContent = 'Last updated: ' + new Date().toLocaleTimeString();
+    } catch (err) {
+        showToast('Failed to load PXE status: ' + err.message, true);
+    }
+}
+
+function renderStatus(data) {
+    const sum = data.summary || {};
+    document.getElementById('kpi-ramos').textContent = sum.ramos_active ?? 0;
+    document.getElementById('kpi-total').textContent = sum.total_nodes ?? 0;
+    document.getElementById('kpi-healthy').textContent = sum.healthy ?? 0;
+    document.getElementById('kpi-quarantined').textContent = sum.quarantined ?? 0;
+
+    const tvInput = document.getElementById('target-version-input');
+    if (document.activeElement !== tvInput) {
+        tvInput.value = data.target_version || '';
+    }
+
+    const imgRows = Object.entries(data.image || {}).map(([name, info]) => {
+        const badge = info.exists ? '<span class="badge badge-ok">present</span>' : '<span class="badge badge-warn">missing</span>';
+        const mtime = info.mtime ? escapeHtml(info.mtime.replace('T', ' ').slice(0, 19)) : '-';
+        return `<tr><td><code>${escapeHtml(name)}</code></td><td>${badge}</td><td>${formatBytes(info.size_bytes)}</td><td class="muted">${mtime}</td></tr>`;
+    }).join('');
+    document.getElementById('image-table-body').innerHTML = imgRows;
+
+    const build = data.build || {};
+    const buildBadge = document.getElementById('build-badge');
+    if (build.running) {
+        buildBadge.className = 'badge badge-ramos';
+        buildBadge.textContent = `building (${build.mode})`;
+    } else if (build.returncode === 0) {
+        buildBadge.className = 'badge badge-ok';
+        buildBadge.textContent = `last: ok (${build.mode})`;
+    } else if (build.returncode !== null && build.returncode !== undefined) {
+        buildBadge.className = 'badge badge-err';
+        buildBadge.textContent = `failed rc=${build.returncode}`;
+    } else {
+        buildBadge.className = 'badge';
+        buildBadge.textContent = 'idle';
+    }
+    const logs = (build.log_lines || []).join('\n');
+    document.getElementById('build-log').textContent = logs || 'No image build run yet.';
+
+    const nodes = data.nodes || [];
+    const targetSel = document.getElementById('cmd-target');
+    const prevSel = targetSel.value;
+    targetSel.innerHTML = '<option value="*">All Active RAMOS Nodes (*)</option>' +
+        nodes.map(n => `<option value="${escapeHtml(n.mac)}">${escapeHtml(n.hostname || n.mac)} (${escapeHtml(n.mac)})</option>`).join('');
+    if ([...targetSel.options].some(o => o.value === prevSel)) targetSel.value = prevSel;
+
+    document.getElementById('nodes-table-body').innerHTML = nodes.length ? nodes.map(n => {
+        const d = n.details || {};
+        const audit = d.audit || {};
+        const hw = [
+            d.ip ? `ip=${d.ip}` : '',
+            d.stage ? `stage=${d.stage}` : '',
+            audit.verdict ? `verdict=${audit.verdict}` : '',
+            audit.cpu ? audit.cpu : '',
+            audit.ram_mb ? `${audit.ram_mb}MB` : '',
+            audit.target_disk ? `disk=${audit.target_disk}` : '',
+        ].filter(Boolean).join(' | ') || escapeHtml(n.quarantine_reason || '-');
+        const macEsc = escapeHtml(n.mac);
+        return `<tr>
+            <td><strong>${escapeHtml(n.hostname || '-')}</strong></td>
+            <td><code>${macEsc}</code></td>
+            <td>${statusBadge(n.status)}</td>
+            <td class="muted">${escapeHtml(hw)}</td>
+            <td class="muted">${formatTs(n.last_seen)}</td>
+            <td>
+                <button class="btn btn-sm btn-primary" onclick="quickCmd('${macEsc}', 'bootstrap')">Install</button>
+                <button class="btn btn-sm" onclick="quickCmd('${macEsc}', 'audit')">Audit</button>
+                <button class="btn btn-sm btn-warn" onclick="quickCmd('${macEsc}', 'reboot')">Reboot</button>
+            </td>
+        </tr>`;
+    }).join('') : '<tr><td colspan="6" class="muted">No nodes tracked yet.</td></tr>';
+
+    const cmds = data.commands || [];
+    document.getElementById('commands-table-body').innerHTML = cmds.length ? cmds.slice(0, 10).map(c => {
+        const opt = c.options && Object.keys(c.options).length ? JSON.stringify(c.options) : '';
+        const info = [opt, c.output].filter(Boolean).join(' — ');
+        return `<tr>
+            <td><code>${escapeHtml(c.mac)}</code></td>
+            <td><code>${escapeHtml(c.action)}</code></td>
+            <td>${statusBadge(c.status)}</td>
+            <td class="muted">${escapeHtml(info || '-')}</td>
+        </tr>`;
+    }).join('') : '<tr><td colspan="4" class="muted">No commands queued.</td></tr>';
+
+    const acts = data.activity || [];
+    document.getElementById('activity-table-body').innerHTML = acts.length ? acts.slice(0, 40).map(a => `
+        <tr>
+            <td class="muted">${escapeHtml((a.iso_time || '').replace('T', ' ').slice(0, 19))}</td>
+            <td><code>${escapeHtml(a.type)}</code></td>
+            <td><code>${escapeHtml(a.hostname || a.mac || '-')}</code></td>
+            <td>${escapeHtml(a.message)}</td>
+        </tr>`).join('') : '<tr><td colspan="4" class="muted">No activity recorded yet.</td></tr>';
+}
+
+async function saveTargetVersion() {
+    const version = document.getElementById('target-version-input').value.trim();
+    if (!version) return showToast('Enter a version string', true);
+    const res = await fetch('/api/cluster/target-version', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({version}),
+    });
+    if (!res.ok) return showToast('Failed to update target version', true);
+    showToast('Target version updated to ' + version);
+    refreshAll();
+}
+
+async function triggerBuild(mode) {
+    const res = await fetch('/api/pxe/build-image', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({mode}),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(body.detail || 'Build failed to start', true);
+    showToast(`Started ${mode} image build`);
+    refreshAll();
+}
+
+async function pushCommand(macOverride, actionOverride) {
+    const mac = macOverride || document.getElementById('cmd-target').value;
+    const action = actionOverride || document.getElementById('cmd-action').value;
+    const options = {};
+    const role = document.getElementById('cmd-role').value.trim();
+    const controller = document.getElementById('cmd-controller').value.trim();
+    const extra = document.getElementById('cmd-extra').value.trim();
+    if (role) options.role = role;
+    if (controller) options.controller_ip = controller;
+    if (extra) options.extra_args = extra;
+
+    const res = await fetch('/api/pxe/node-command', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({mac, action, options}),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(body.detail || 'Failed to queue command', true);
+    showToast(`Queued '${action}' for ${mac}`);
+    refreshAll();
+}
+
+function quickCmd(mac, action) {
+    pushCommand(mac, action);
+}
+
+refreshAll();
+setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>

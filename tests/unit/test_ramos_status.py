@@ -163,3 +163,36 @@ def test_render_includes_hardware_audit_and_unprefixed_gate(tmp_path, monkeypatc
     assert "ok=2, missing=amdgpu" in rendered
     assert "none (target=v1.27.0)" in rendered
     assert "MANUAL_REQUIRED | no_bundle" in rendered
+
+
+def test_sync_with_controller_sends_heartbeat_and_acks_command(tmp_path, monkeypatch):
+    mod = _load_ramos_status()
+    state_dir = tmp_path / "ramos-status"
+    state_dir.mkdir()
+    (state_dir / "state").write_text("STAGE=VERDICT\nSTATUS=ok\nMESSAGE=Ready\n", encoding="utf-8")
+    monkeypatch.setattr(mod, "STATE_DIR", str(state_dir))
+    monkeypatch.setattr(mod, "STATE_FILE", str(state_dir / "state"))
+    monkeypatch.setenv("RAMOS_CONTROLLER_URL", "http://192.168.1.148:8007")
+    monkeypatch.setattr(mod, "_primary_mac_and_ip", lambda: ("00:11:22:33:44:55", "192.168.1.205"))
+
+    calls = []
+
+    def fake_http_json(url, payload=None, timeout=2.0):
+        calls.append((url, payload))
+        if "/api/pxe/node-command?" in url:
+            return {"command": {"id": "cmd123", "action": "audit", "options": {}}}
+        return {"status": "ok"}
+
+    monkeypatch.setattr(mod, "_http_json", fake_http_json)
+    monkeypatch.setattr(mod, "_execute_remote_command", lambda cmd, out=None: ("completed", "rc=0"))
+
+    mod._sync_with_controller()
+
+    assert len(calls) == 3
+    assert calls[0][0].endswith("/api/cluster/node-status")
+    assert calls[0][1]["status"] == "RAMOS"
+    assert calls[0][1]["details"]["running_in_ram"] is True
+    assert "/api/pxe/node-command?mac=" in calls[1][0]
+    assert calls[2][0].endswith("/api/pxe/node-command/ack")
+    assert calls[2][1]["cmd_id"] == "cmd123"
+    assert calls[2][1]["status"] == "completed"

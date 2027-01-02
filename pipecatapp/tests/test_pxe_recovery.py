@@ -129,3 +129,73 @@ def test_api_evict_and_quarantine_endpoints():
     matched = [n for n in nodes if n["mac"] == mac]
     assert len(matched) == 1
     assert matched[0]["status"] == "QUARANTINED"
+
+
+def test_pxe_ui_and_status_endpoints():
+    ui_resp = client.get("/pxe")
+    assert ui_resp.status_code == 200
+    assert "PXE &amp; RAMOS Fleet Manager" in ui_resp.text
+    assert "/webring/next?from=/pxe" in ui_resp.text
+
+    webring_resp = client.get("/api/webring/members")
+    assert webring_resp.status_code == 200
+    assert any(m.get("url") == "/pxe" for m in webring_resp.json())
+
+    mac = "de:ad:be:ef:00:01"
+    hb = client.post(
+        "/api/cluster/node-status",
+        json={
+            "mac": mac,
+            "hostname": "pipecat-test1",
+            "status": "RAMOS",
+            "details": {"running_in_ram": True, "ip": "192.168.1.201"},
+        },
+    )
+    assert hb.status_code == 200
+
+    status_resp = client.get("/api/pxe/status")
+    assert status_resp.status_code == 200
+    data = status_resp.json()
+    assert data["summary"]["ramos_active"] >= 1
+    assert isinstance(data["activity"], list) and len(data["activity"]) >= 1
+    assert "http_squashfs" in data["image"]
+
+    img_resp = client.get("/api/pxe/image-status")
+    assert img_resp.status_code == 200
+    assert "build" in img_resp.json()
+
+
+def test_pxe_node_command_queue_poll_and_ack():
+    mac = "de:ad:be:ef:00:02"
+
+    bad_cmd = client.post("/api/pxe/node-command", json={"mac": mac, "action": "rm_rf"})
+    assert bad_cmd.status_code == 400
+
+    queued = client.post(
+        "/api/pxe/node-command",
+        json={"mac": mac, "action": "bootstrap", "options": {"role": "worker"}},
+    )
+    assert queued.status_code == 200
+    cmd_id = queued.json()["command"]["id"]
+
+    polled = client.get(f"/api/pxe/node-command?mac={mac}")
+    assert polled.status_code == 200
+    assert polled.json()["command"]["id"] == cmd_id
+    assert polled.json()["command"]["options"]["role"] == "worker"
+
+    # Second poll returns None because command was already dispatched
+    polled_again = client.get(f"/api/pxe/node-command?mac={mac}")
+    assert polled_again.status_code == 200
+    assert polled_again.json()["command"] is None
+
+    acked = client.post(
+        "/api/pxe/node-command/ack",
+        json={"mac": mac, "cmd_id": cmd_id, "status": "completed", "output": "ok"},
+    )
+    assert acked.status_code == 200
+    assert acked.json()["command"]["status"] == "completed"
+
+
+def test_pxe_build_image_validation():
+    bad = client.post("/api/pxe/build-image", json={"mode": "invalid"})
+    assert bad.status_code == 400

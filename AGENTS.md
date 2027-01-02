@@ -49,6 +49,17 @@ Agents working in this repository frequently fall into an "agent loop" (fixing a
 
 The repository is a Distributed Conversational AI Pipeline: A stateful, embodied AI agent pipeline on a cluster of legacy computers, powered by Ansible, Nomad, Consul, and Pipecat.
 You must consult and strictly adhere to the `docs/BEST_PRACTICES.md` document. It contains the ground-truth reference for architectural boundaries, directory structures, testing requirements, and specific system memory rules (like zero-copy Rust DMA, ephemeral Tailscale keys, and `uv pip install` caching) that govern development in this repository
+
+## 🔓 Vendor Lock-In / Harness-Agnostic Rules
+
+Lock-in lives in harnesses, hidden memory, and hosted ecosystem features — not in the model. See `docs/ANTI_LOCKIN.md`.
+
+* **State in the repo only:** Specs, decisions, and learnings go to version-controlled Markdown (`AGENTS.md`, `TODO.md`, `docs/`). **Turn off / ignore vendor-cloud memory tools** — never rely on chat history, hosted artifacts, or scheduled tasks for project knowledge.
+* **`AGENTS.md` is canonical.** `GEMINI.md`, `CLAUDE.md`, and `.opencode/opencode.json` are thin shims pointing here; update `AGENTS.md`, never just a shim.
+* **Providers via routers, local fallback always:** Use the LiteLLM/OpenRouter router configured in `group_vars/`; never hardcode a vendor API key or base URL in app code. Keep the llama.cpp/vLLM open-weight fallback (`ansible/roles/llama_cpp`, `ansible/roles/vllm`) working — 3 models / 2 providers / 1 open-weight.
+* **CLI over MCP** for repo automation (plain scripts with `--help`). Prefer deterministic code over recurring prompts; use cross-vendor review.
+* **Migrate, don't rebuild:** Switch harnesses via `scripts/agent_worktree.sh` and point the new harness at `AGENTS.md` plus any old harness config folder.
+* **Oracle:** `python3 scripts/harness_inventory.py --strict` must pass before submitting.
 ---
 
 ## Project structure

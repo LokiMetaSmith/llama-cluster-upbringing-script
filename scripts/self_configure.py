@@ -33,6 +33,7 @@ NEUTRAL_STATUSES = frozenset({"rate_limited", "dry_run", "no_changes", "wip_limi
 ORACLE_UNCHECKED_STATUSES = frozenset({"no_changes", "pi_failed", "rate_limited", "healthy_noop", "wip_limit_reached", "deferred_no_capable_model"})
 
 DEFAULT_ENDPOINTS_SPEC = (
+    "strix-halo-compact=http://192.168.1.229:8090/v1,"
     "strix-halo=http://192.168.1.229:8080/v1,"
     "cluster-local=http://100.64.0.1:8091/v1"
 )
@@ -503,7 +504,9 @@ def _rank_strong_candidates(
         ordered.append(primary_strong)
         seen.add(primary_strong)
 
-    if "strix-halo" in providers and providers["strix-halo"].get("models"):
+    if "strix-halo-compact" in providers and providers["strix-halo-compact"].get("models"):
+        provider_items = [("strix-halo-compact", providers["strix-halo-compact"])]
+    elif "strix-halo" in providers and providers["strix-halo"].get("models"):
         provider_items = [("strix-halo", providers["strix-halo"])]
     else:
         provider_items = [
@@ -560,7 +563,9 @@ def _pick_models(
     if "cluster-local" in providers and providers["cluster-local"]["models"]:
         small_model = f"cluster-local/{providers['cluster-local']['models'][0]['id']}"
 
-    if "strix-halo" in providers and providers["strix-halo"]["models"]:
+    if "strix-halo-compact" in providers and providers["strix-halo-compact"]["models"]:
+        strong_model = f"strix-halo-compact/{providers['strix-halo-compact']['models'][0]['id']}"
+    elif "strix-halo" in providers and providers["strix-halo"]["models"]:
         strong_model = f"strix-halo/{providers['strix-halo']['models'][0]['id']}"
 
     all_models: List[str] = []

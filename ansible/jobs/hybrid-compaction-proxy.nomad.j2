@@ -1,0 +1,56 @@
+job "hybrid-compaction-proxy" {
+  datacenters = {{ nomad_datacenters | default(['dc1']) | to_json }}
+  namespace   = "{{ nomad_namespace | default('default') }}"
+  type        = "service"
+
+  group "proxy" {
+    count = 1
+
+    network {
+      mode = "host"
+      port "http" {
+        static = {{ hybrid_compaction_proxy_port | default(8090) }}
+      }
+    }
+
+    task "hybrid-compaction-proxy" {
+      driver = "raw_exec"
+      user   = "{{ target_user | default('pipecatapp') }}"
+
+      config {
+        command = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}/.venv/bin/uvicorn"
+        args = [
+          "pipecatapp.services.hybrid_compaction_proxy.main:app",
+          "--host", "0.0.0.0",
+          "--port", "{{ hybrid_compaction_proxy_port | default(8090) }}",
+        ]
+      }
+
+      env {
+        PYTHONPATH            = "{{ pipecat_repo_dir | default('/home/pipecatapp/llama-cluster-upbringing-script') }}"
+        PRIMARY_BASE_URL      = "{{ hybrid_compaction_primary_url | default('http://127.0.0.1:8080') }}"
+        COMPACTOR_BASE_URL    = "{{ hybrid_compaction_compactor_url | default('http://' ~ (cluster_ip | default('100.64.0.1')) ~ ':8091') }}"
+        COMPACTOR_MODEL       = "{{ hybrid_compaction_compactor_model | default('LFM2.5-1.2B') }}"
+        COMPACTOR_TIMEOUT_S   = "{{ hybrid_compaction_timeout_s | default('120.0') }}"
+        SWAP_WATERMARK_CHARS  = "{{ hybrid_compaction_swap_watermark_chars | default('32000') }}"
+      }
+
+      resources {
+        cpu    = 200
+        memory = 256
+      }
+
+      service {
+        name = "hybrid-compaction-proxy"
+        port = "http"
+
+        check {
+          type     = "http"
+          path     = "/health"
+          interval = "15s"
+          timeout  = "3s"
+        }
+      }
+    }
+  }
+}

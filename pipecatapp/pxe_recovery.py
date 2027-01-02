@@ -8,9 +8,12 @@ and swarm identity de-registration across the cluster.
 import os
 import re
 import json
+import subprocess
 import time
 import logging
 import threading
+import uuid
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 
 logger = logging.getLogger("pxe_recovery")
@@ -18,6 +21,12 @@ logger = logging.getLogger("pxe_recovery")
 DEFAULT_TARGET_VERSION = os.getenv("TARGET_CLUSTER_VERSION", "2026.10.06-v1")
 FLAPPING_THRESHOLD_COUNT = 3
 FLAPPING_WINDOW_SECONDS = 3600  # 1 hour
+MAX_ACTIVITY_LOG = 200
+MAX_COMMANDS_PER_NODE = 50
+RAMOS_ACTIVE_TTL_SECONDS = 180
+ALLOWED_PXE_COMMANDS = frozenset(
+    {"bootstrap", "health_check", "reimage", "audit", "reboot", "poweroff"}
+)
 
 
 def normalize_mac(mac: Optional[str]) -> str:
@@ -41,6 +50,17 @@ class PXERecoveryManager:
         self.state_file = state_file
         self._lock = threading.Lock()
         self._nodes: Dict[str, Dict[str, Any]] = {}
+        self._activity_log: List[Dict[str, Any]] = []
+        self._commands: Dict[str, List[Dict[str, Any]]] = {}
+        self._build_lock = threading.Lock()
+        self._build_state: Dict[str, Any] = {
+            "running": False,
+            "mode": None,
+            "started_at": None,
+            "finished_at": None,
+            "returncode": None,
+            "log_lines": [],
+        }
         self._target_version = DEFAULT_TARGET_VERSION
         self._load_state()
 
@@ -52,6 +72,10 @@ class PXERecoveryManager:
                     data = json.load(f)
                     self._nodes = data.get("nodes", {})
                     self._target_version = data.get("target_version", DEFAULT_TARGET_VERSION)
+                    if isinstance(data.get("activity_log"), list):
+                        self._activity_log = data["activity_log"][-MAX_ACTIVITY_LOG:]
+                    if isinstance(data.get("commands"), dict):
+                        self._commands = data["commands"]
             except Exception as e:
                 logger.error(f"Error loading PXE recovery state from {self.state_file}: {e}")
 
@@ -65,6 +89,8 @@ class PXERecoveryManager:
                         "target_version": self._target_version,
                         "updated_at": time.time(),
                         "nodes": self._nodes,
+                        "activity_log": self._activity_log[-MAX_ACTIVITY_LOG:],
+                        "commands": self._commands,
                     },
                     f,
                     indent=2,
@@ -72,6 +98,36 @@ class PXERecoveryManager:
             os.replace(tmp_file, self.state_file)
         except Exception as e:
             logger.error(f"Error persisting PXE recovery state to {self.state_file}: {e}")
+
+    def _append_activity(
+        self,
+        event_type: str,
+        message: str,
+        mac: Optional[str] = None,
+        hostname: Optional[str] = None,
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Append an activity entry (caller must hold self._lock)."""
+        entry: Dict[str, Any] = {
+            "timestamp": time.time(),
+            "iso_time": datetime.now(timezone.utc).isoformat(),
+            "type": event_type,
+            "message": message,
+        }
+        if mac:
+            entry["mac"] = mac
+        if hostname:
+            entry["hostname"] = hostname
+        if meta:
+            entry["meta"] = meta
+        self._activity_log.append(entry)
+        if len(self._activity_log) > MAX_ACTIVITY_LOG:
+            self._activity_log = self._activity_log[-MAX_ACTIVITY_LOG:]
+
+    def get_activity_log(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Return recent PXE/RAMOS activity entries, newest first."""
+        with self._lock:
+            return list(reversed(self._activity_log[-max(1, limit):]))
 
     def get_target_version(self) -> str:
         """Return the current cluster target image version."""
@@ -82,6 +138,7 @@ class PXERecoveryManager:
         """Set a new target image version across the cluster."""
         with self._lock:
             self._target_version = version.strip()
+            self._append_activity("target_version", f"Target version set to {self._target_version}")
             self._save_state()
             return self._target_version
 
@@ -159,6 +216,13 @@ class PXERecoveryManager:
                             logger.warning(f"Could not remove {mac_cfg}: {e}")
 
             self._nodes[norm_mac] = node
+            self._append_activity(
+                "node_status",
+                f"Node {node.get('hostname', norm_mac)} reported status {node['status']}",
+                mac=norm_mac,
+                hostname=node.get("hostname"),
+                meta={"status": node["status"]},
+            )
             self._save_state()
             return node
 
@@ -232,6 +296,13 @@ sanboot --no-describe --drive 0x80 || exit 1
 """
 
         # Default fallback for new/unverified/recovering nodes: Boot RAMOS audit environment
+        with self._lock:
+            self._append_activity(
+                "pxe_boot",
+                f"iPXE boot-decision -> RAMOS for {norm_mac or 'unknown'} (status={status})",
+                mac=norm_mac or None,
+            )
+            self._save_state()
         return f"""#!ipxe
 echo ==============================================================================
 echo  Pipecat Autonomous Recovery & Health Audit
@@ -242,6 +313,256 @@ kernel http://{server_ip}:{http_port}/live/vmlinuz boot=live components fetch=ht
 initrd http://{server_ip}:{http_port}/live/initrd.img
 boot
 """
+
+    def queue_node_command(
+        self,
+        mac: str,
+        action: str,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Queue a remote install/maintenance command for a RAMOS node or '*'."""
+        clean_action = (action or "").strip().lower()
+        if clean_action not in ALLOWED_PXE_COMMANDS:
+            raise ValueError(f"Unsupported action '{action}'. Allowed: {sorted(ALLOWED_PXE_COMMANDS)}")
+
+        target_key = "*" if str(mac).strip() == "*" else normalize_mac(mac)
+        if not target_key:
+            raise ValueError("MAC address or '*' is required")
+
+        cmd: Dict[str, Any] = {
+            "id": uuid.uuid4().hex[:12],
+            "mac": target_key,
+            "action": clean_action,
+            "options": options if isinstance(options, dict) else {},
+            "status": "pending",
+            "created_at": time.time(),
+            "dispatched_at": None,
+            "completed_at": None,
+            "output": "",
+            "acked_by": [],
+        }
+
+        with self._lock:
+            queue = self._commands.setdefault(target_key, [])
+            queue.append(cmd)
+            if len(queue) > MAX_COMMANDS_PER_NODE:
+                self._commands[target_key] = queue[-MAX_COMMANDS_PER_NODE:]
+            self._append_activity(
+                "command_queued",
+                f"Queued '{clean_action}' for {target_key}",
+                mac=None if target_key == "*" else target_key,
+                meta={"cmd_id": cmd["id"], "options": cmd["options"]},
+            )
+            self._save_state()
+        return cmd
+
+    def pop_pending_command(self, mac: str) -> Optional[Dict[str, Any]]:
+        """Return the next pending command for `mac` (checking node queue then broadcast '*')."""
+        norm_mac = normalize_mac(mac)
+        if not norm_mac:
+            return None
+        now = time.time()
+        with self._lock:
+            for cmd in self._commands.get(norm_mac, []):
+                if cmd.get("status") == "pending":
+                    cmd["status"] = "dispatched"
+                    cmd["dispatched_at"] = now
+                    self._append_activity(
+                        "command_dispatched",
+                        f"Dispatched '{cmd['action']}' to {norm_mac}",
+                        mac=norm_mac,
+                        meta={"cmd_id": cmd["id"]},
+                    )
+                    self._save_state()
+                    return dict(cmd)
+
+            for cmd in self._commands.get("*", []):
+                acked_by = cmd.setdefault("acked_by", [])
+                if norm_mac not in acked_by and cmd.get("status") in ("pending", "dispatched"):
+                    acked_by.append(norm_mac)
+                    cmd["status"] = "dispatched"
+                    cmd["dispatched_at"] = now
+                    self._append_activity(
+                        "command_dispatched",
+                        f"Dispatched broadcast '{cmd['action']}' to {norm_mac}",
+                        mac=norm_mac,
+                        meta={"cmd_id": cmd["id"]},
+                    )
+                    self._save_state()
+                    return dict(cmd)
+        return None
+
+    def ack_node_command(
+        self,
+        mac: str,
+        cmd_id: str,
+        result_status: str = "completed",
+        output: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Mark a dispatched command as completed or failed."""
+        norm_mac = normalize_mac(mac)
+        now = time.time()
+        final_status = "completed" if result_status in ("ok", "completed", "success") else "failed"
+        with self._lock:
+            for key in (norm_mac, "*"):
+                for cmd in self._commands.get(key, []):
+                    if cmd.get("id") == cmd_id:
+                        if key != "*":
+                            cmd["status"] = final_status
+                        cmd["completed_at"] = now
+                        cmd["output"] = (output or "")[:2000]
+                        self._append_activity(
+                            "command_ack",
+                            f"Command '{cmd['action']}' {final_status} on {norm_mac}",
+                            mac=norm_mac,
+                            meta={"cmd_id": cmd_id, "status": final_status},
+                        )
+                        self._save_state()
+                        return dict(cmd)
+        return None
+
+    def list_commands(self, mac: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """List recent queued/dispatched/completed commands."""
+        with self._lock:
+            if mac:
+                key = "*" if mac.strip() == "*" else normalize_mac(mac)
+                items = list(self._commands.get(key, []))
+            else:
+                items = [cmd for q in self._commands.values() for cmd in q]
+            items.sort(key=lambda c: c.get("created_at") or 0, reverse=True)
+            return items[:max(1, limit)]
+
+    def get_ramos_summary(self) -> Dict[str, Any]:
+        """Compute fleet counts including active RAMOS nodes."""
+        now = time.time()
+        with self._lock:
+            nodes = list(self._nodes.values())
+        ramos_active = 0
+        healthy = 0
+        quarantined = 0
+        for node in nodes:
+            st = str(node.get("status") or "").upper()
+            details = node.get("details") if isinstance(node.get("details"), dict) else {}
+            last_seen = float(node.get("last_seen") or 0)
+            is_fresh = (now - last_seen) <= RAMOS_ACTIVE_TTL_SECONDS
+            if st == "HEALTHY":
+                healthy += 1
+            elif st == "QUARANTINED":
+                quarantined += 1
+            if (details.get("running_in_ram") or st in ("RAMOS", "AUDIT_RECOVER", "EVICTING")) and is_fresh:
+                ramos_active += 1
+        return {
+            "total_nodes": len(nodes),
+            "ramos_active": ramos_active,
+            "healthy": healthy,
+            "quarantined": quarantined,
+        }
+
+    def get_image_status(self) -> Dict[str, Any]:
+        """Inspect published PXE live assets and built ISO metadata."""
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        targets = {
+            "http_squashfs": "/var/www/html/live/filesystem.squashfs",
+            "http_vmlinuz": "/var/www/html/live/vmlinuz",
+            "http_initrd": "/var/www/html/live/initrd.img",
+            "tftp_vmlinuz": "/srv/tftp/live/vmlinuz",
+            "tftp_initrd": "/srv/tftp/live/initrd.img",
+            "iso": os.path.join(repo_root, "os-image", "pipecat-installer-amd64.iso"),
+        }
+        files: Dict[str, Dict[str, Any]] = {}
+        for label, path in targets.items():
+            if os.path.isfile(path):
+                st = os.stat(path)
+                files[label] = {
+                    "exists": True,
+                    "path": path,
+                    "size_bytes": st.st_size,
+                    "mtime": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                }
+            else:
+                files[label] = {"exists": False, "path": path, "size_bytes": 0, "mtime": None}
+        return files
+
+    def get_build_status(self) -> Dict[str, Any]:
+        """Return current/last PXE image build state and log tail."""
+        with self._build_lock:
+            return {
+                "running": self._build_state["running"],
+                "mode": self._build_state["mode"],
+                "started_at": self._build_state["started_at"],
+                "finished_at": self._build_state["finished_at"],
+                "returncode": self._build_state["returncode"],
+                "log_lines": list(self._build_state["log_lines"]),
+            }
+
+    def trigger_image_build(self, mode: str = "recovery") -> Dict[str, Any]:
+        """Start an asynchronous PXE image/initrd build if none is running."""
+        clean_mode = (mode or "recovery").strip().lower()
+        if clean_mode not in ("recovery", "iso"):
+            raise ValueError("Build mode must be 'recovery' or 'iso'")
+
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        if clean_mode == "recovery":
+            cmd = ["/bin/bash", os.path.join(repo_root, "scripts", "build_recovery_ramos.sh")]
+            cwd = repo_root
+        else:
+            cmd = ["/bin/bash", os.path.join(repo_root, "os-image", "build_iso.sh"), "--keep-cache"]
+            cwd = os.path.join(repo_root, "os-image")
+
+        with self._build_lock:
+            if self._build_state["running"]:
+                raise RuntimeError("An image build is already in progress")
+            self._build_state = {
+                "running": True,
+                "mode": clean_mode,
+                "started_at": time.time(),
+                "finished_at": None,
+                "returncode": None,
+                "log_lines": [f"Starting {clean_mode} build: {' '.join(cmd)}"],
+            }
+
+        with self._lock:
+            self._append_activity("image_build", f"Started PXE image build ({clean_mode})")
+            self._save_state()
+
+        def _worker() -> None:
+            rc = 1
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=cwd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    line = raw.rstrip("\n")
+                    with self._build_lock:
+                        lines = self._build_state["log_lines"]
+                        lines.append(line)
+                        if len(lines) > 200:
+                            self._build_state["log_lines"] = lines[-200:]
+                rc = proc.wait()
+            except Exception as exc:
+                with self._build_lock:
+                    self._build_state["log_lines"].append(f"Build error: {exc}")
+            finally:
+                with self._build_lock:
+                    self._build_state["running"] = False
+                    self._build_state["finished_at"] = time.time()
+                    self._build_state["returncode"] = rc
+                with self._lock:
+                    self._append_activity(
+                        "image_build",
+                        f"PXE image build ({clean_mode}) finished with rc={rc}",
+                        meta={"mode": clean_mode, "returncode": rc},
+                    )
+                    self._save_state()
+
+        threading.Thread(target=_worker, name=f"pxe-build-{clean_mode}", daemon=True).start()
+        return self.get_build_status()
 
 
 # Global singleton instance for web_server

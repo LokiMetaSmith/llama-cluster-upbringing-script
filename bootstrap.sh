@@ -77,6 +77,7 @@ show_help() {
     echo "  --force-pxe                  Force the node to boot into PXE on reset during recovery."
     echo "  --pxe-server-ip <ip>         IP address of the PXE server to check before forcing PXE."
     echo "  --build-ramos                Build and publish the console-only RAMOS PXE image to /var/www/html/live."
+    echo "  --update-pxe                 Build/publish the RAMOS image, update the PXE server, and verify PXE status."
     echo "  --ramos-with-desktop         Include optional Plasma/CommandDeck desktop packages when building RAMOS."
     echo ""
     echo "Autonomous Recovery Options (Opt-In):"
@@ -115,6 +116,7 @@ IPMI_PASSWORD=""
 FORCE_PXE=false
 PXE_SERVER_IP=""
 DO_BUILD_RAMOS=false
+DO_UPDATE_PXE=false
 RAMOS_WITH_DESKTOP=false
 CLI_AGENT_API_BASE=""
 CLI_AGENT_MODEL=""
@@ -548,6 +550,9 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
             ;;
         --build-ramos)
             DO_BUILD_RAMOS=true
+            ;;
+        --update-pxe)
+            DO_UPDATE_PXE=true
             ;;
         --ramos-with-desktop)
             DO_BUILD_RAMOS=true
@@ -1178,6 +1183,19 @@ ensure_ramos_pxe_assets() {
 if [ "$DO_BUILD_RAMOS" = true ]; then
     ensure_ramos_pxe_assets true
     exit $?
+fi
+
+if [ "$DO_UPDATE_PXE" = true ]; then
+    ensure_ramos_pxe_assets true || exit $?
+    if [ -f "scripts/setup_pxe_server.sh" ]; then
+        echo -e "\n${BOLD}${CYAN}🛰️  Updating PXE server configuration...${NC}"
+        bash scripts/setup_pxe_server.sh debian || exit $?
+    fi
+    if [ -f "scripts/verify_pxe_server.sh" ]; then
+        echo -e "\n${BOLD}${CYAN}🔍 Verifying PXE server status...${NC}"
+        sudo bash scripts/verify_pxe_server.sh status || exit $?
+    fi
+    exit 0
 fi
 
 # --- Execute Cleanup Actions ---
